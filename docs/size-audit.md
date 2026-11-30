@@ -193,6 +193,14 @@ Also corrected: there are **5 `try` blocks but only 2 `except`** (both in `dos/m
 recovery or the leak-safe `finally`s. **Recommendation: keep them.** (`-Ci-` alone is only −80 B,
 because the frames are pulled by the `try`s, not by IO-checking.)
 
+> **➡ AMENDED (pass 2) [M]: "keep the blocks" still stands, but this item measured the wrong lever.**
+> You do not have to *remove* a `try` to save bytes. Changing only the clause
+> `on E: TObject do … E.ClassName` to a bare `except` saves **−386 B**, and combined with
+> de-classing the engine's two classes it saves **−3,590 B**, because `VMT_TOBJECT` is what holds
+> the whole `TObject` family in the link — and it is pulled by that clause. The catch-all still
+> catches runtime errors (verified natively). Deferred only because the exception *class name* is
+> the live diagnostic for the open export bug. See `rules.md` item 0c (pass 2, 6c–6e) / master to-do **T15**.
+
 ### 6. `Tags: array[0..61] of string` — the current form is already the compact one
 **[M]** Trying the "obvious" fix — `array[0..61] of ShortString` — **fails to link**:
 `DGROUP too large (exceeds 64k by 13520 bytes)`, because a constant array of shortstrings stores
@@ -201,6 +209,12 @@ ansistrings stores pointers + per-string overhead, which is why it fits today. A
 single-`Char`-blob rewrite would save only a few hundred bytes; the same wiki page's advice
 ("avoid defining strings in constant arrays") is honoured by the blob rewrite, not by ShortString.
 Low value — deprioritise.
+
+> **➡ REOPENED AND SOLVED (pass 2, 2026-11-30) [M].** The blob rewrite is worth **−890 B file and
+> −778 B DGROUP**, not "a few hundred bytes", and it is **652/652 with zero behaviour change**.
+> Variant `blobtags`: one `|`-delimited blob + `Pos('|'+S+'|', Blob)`. `ShortString` is still
+> correctly rejected. The DGROUP half matters more than the file half, because of the 64 KB
+> ceiling that frames this audit. See `rules.md` item 0c (pass 2, 6a) / master to-do **T3**.
 
 ### 7. Dead — remove from the list
 * **`uses cmem`** (C malloc): **not available for our target.** No `cmem` unit exists under
