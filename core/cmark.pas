@@ -1931,132 +1931,159 @@ end;
 { ===================== HTML5 named entity table ===================== }
 { The 2125 HTML5 named character references (ENT_DATA, see entities.inc) are
   searched IN PLACE in the packed blob: nothing is parsed into strings and
-  nothing is allocated, so the table costs exactly the bytes it is stored in
-  (an earlier version built 4,250 heap strings here on the first lookup).
+  nothing is allocated, so the table costs exactly the bytes it is stored in.
+  (The previous version built 4,250 heap strings here — ~101 KB — on the first
+  lookup in any document.)
 
   Blob layout: a run of  PREFIXCHAR NAMESUFFIX ENT_SEP HEXREPL  entries in
   byte-wise sorted name order. PREFIXCHAR says how many leading bytes a name
-  shares with the previous name (0..15) and is forced to 0 whenever the first
-  letter changes, so the run splits into contiguous first-letter buckets that
-  each begin with a complete name. gEntBucket[c] holds the 1-based offset of the
-  first entry whose first letter is >= c (end-of-blob if there is none), so a
-  lookup scans one bucket and stops as soon as it has passed the target.
-  ENT_PREFIX_OF and ENT_SEP are emitted by tools/gen_entities.awk together with
-  the blob, so the data and its decode table cannot drift apart. }
+  shares with the previous name (0..15). Every ENT_BLOCK_SIZE-th entry is
+  forced to store its name in full and its offset is listed in ENT_BLOCK_OF;
+  both are emitted by tools/gen_entities.awk, so the data and its index cannot
+  drift apart. That is what makes the blob searchable with nothing built up
+  front: binary search the block starts, then walk at most one block of
+  delta-coded names. Worst case is ~7 block probes plus 16 entries, and a miss
+  stops as soon as it passes the target in sort order. }
 
 const
-  ENT_NAME_MAX  = 31;  { longest entity name; the generator asserts the same }
-  ENT_REPL_MAX  = 16;  { longest replacement in bytes (generator allows <= 7) }
-  ENT_NAMECHAR  = -1;  { ENT_PREFIX_OF value of an ordinary name/hex byte }
-  ENT_ISSEP     = -2;  { ENT_PREFIX_OF value of ENT_SEP }
+  ENT_NAME_MAX = 31;   { longest entity name; the generator asserts the same }
+  ENT_REPL_MAX = 16;   { longest replacement in bytes (the generator allows 7) }
+  ENT_NAMECHAR = -1;   { ENT_PREFIX_OF value of an ordinary name/hex byte }
+  ENT_ISSEP    = -2;   { ENT_PREFIX_OF value of ENT_SEP }
+  ENT_BLOCKS   = (ENT_COUNT + ENT_BLOCK_SIZE - 1) div ENT_BLOCK_SIZE;
 
-var
-  gEntBucket: array[0..128] of Word;  { [128] = end-of-blob sentinel }
-  gEntReady: Boolean = False;
+type
+  TEntName = array[0..ENT_NAME_MAX] of AnsiChar;
 
-{ One pass over the blob recording where each first letter starts. It only
-  skips fields — no name is reconstructed — so it is cheap and lazy. }
-procedure BuildEntityBuckets;
-var
-  L, p, start, nxt: Word;
-  c: Integer;
-  first: AnsiChar;
+{ The blob is ~25 KB, so Word offsets into it are safe; the generator prints the
+  size and 64 KB is the hard ceiling for this format. }
+function EntBlobLen: Word;
 begin
-  L := Length(ENT_DATA);          { blob is ~24 KB; the Word offsets cap it at 64 KB }
-  for c := 0 to 127 do gEntBucket[c] := 0;
-  p := 1;
-  first := #0;
-  while p <= L do
+  EntBlobLen := Length(ENT_DATA);
+end;
+
+{ Decode the name of the entry starting at APos. APre/APreLen are the previous
+  entry's name and are unused when the entry stores its name in full (prefix 0).
+  Returns the name length, or ENT_NAME_MAX + 1 when it does not fit the buffer,
+  and sets ASep to the offset of the entry's ENT_SEP. }
+function EntDecodeName(APos: Word; const APre: TEntName; APreLen: Integer;
+  var ANm: TEntName; var ASep: Word): Integer;
+var
+  n, pre: Integer;
+  L: Word;
+begin
+  L := EntBlobLen;
+  pre := ENT_PREFIX_OF[ENT_DATA[APos]];
+  if pre > APreLen then pre := APreLen;     { never trust the data over the state }
+  n := pre;
+  if n > 0 then Move(APre[0], ANm[0], n);
+  Inc(APos);
+  while (APos <= L) and (ENT_PREFIX_OF[ENT_DATA[APos]] = ENT_NAMECHAR) do
   begin
-    start := p;
-    if ENT_PREFIX_OF[ENT_DATA[p]] = 0 then first := ENT_DATA[p + 1];
-    if (Ord(first) < 128) and (gEntBucket[Ord(first)] = 0) then
-      gEntBucket[Ord(first)] := start;
-    Inc(p);                                                  { step over PREFIXCHAR }
-    while (p <= L) and (ENT_PREFIX_OF[ENT_DATA[p]] = ENT_NAMECHAR) do Inc(p);
-    if (p <= L) and (ENT_PREFIX_OF[ENT_DATA[p]] = ENT_ISSEP) then Inc(p);
-    while (p <= L) and (ENT_PREFIX_OF[ENT_DATA[p]] < 0) do Inc(p);
+    if n <= ENT_NAME_MAX then ANm[n] := ENT_DATA[APos];
+    Inc(n);
+    Inc(APos);
   end;
-  { Cumulative fill: a letter with no entries inherits the next bucket's start,
-    which makes its scan range empty and rejects it without touching the blob. }
-  nxt := L;
-  Inc(nxt);
-  for c := 127 downto 0 do
+  ASep := APos;
+  if n > ENT_NAME_MAX then Result := ENT_NAME_MAX + 1
+  else Result := n;
+end;
+
+{ Byte-wise 3-way comparison of ANm[0..ALen-1] against AName. }
+function EntCmp(const ANm: TEntName; ALen: Integer; const AName: string): Integer;
+var
+  i, m, al: Integer;
+begin
+  al := Length(AName);
+  m := ALen;
+  if al < m then m := al;
+  Result := 0;
+  i := 0;
+  while (i < m) and (Result = 0) do
   begin
-    if gEntBucket[c] <> 0 then nxt := gEntBucket[c];
-    gEntBucket[c] := nxt;
+    if ANm[i] < AName[i + 1] then Result := -1
+    else if ANm[i] > AName[i + 1] then Result := 1;
+    Inc(i);
   end;
-  gEntBucket[128] := nxt;
-  gEntReady := True;
+  if Result = 0 then
+    if ALen < al then Result := -1
+    else if ALen > al then Result := 1;
+end;
+
+{ The matched entry's hex replacement, decoded to raw UTF-8 bytes. ASep is the
+  offset of that entry's ENT_SEP. }
+procedure EntTakeRepl(ASep: Word; out ARepl: string);
+var
+  L, q: Word;
+  k: Integer;
+  raw: array[0..ENT_REPL_MAX - 1] of Byte;
+begin
+  L := EntBlobLen;
+  k := 0;
+  q := ASep;
+  Inc(q);                                   { step over ENT_SEP }
+  while (q <= L) and (ENT_PREFIX_OF[ENT_DATA[q]] < 0) and (k < ENT_REPL_MAX) do
+  begin
+    raw[k] := Byte(HexVal(ENT_DATA[q]) * 16 + HexVal(ENT_DATA[q + 1]));
+    Inc(k);
+    Inc(q, 2);
+  end;
+  SetLength(ARepl, k);
+  if k > 0 then Move(raw, ARepl[1], k);
 end;
 
 { Look up AName (an entity name, without '&' and ';'). On success sets ARepl to
   the raw UTF-8 replacement bytes and returns True. }
 function EntityLookup(const AName: string; out ARepl: string): Boolean;
 var
-  L, p, limit, q: Word;
-  al, nl, m, i, cmp, k, c: Integer;
-  nm: array[0..ENT_NAME_MAX] of AnsiChar;
-  raw: array[0..ENT_REPL_MAX - 1] of Byte;
+  lo, hi, mid, nlen, plen, k, cmp: Integer;
+  p, sep: Word;
+  nm, prev: TEntName;
 begin
   Result := False;
   ARepl := '';
-  al := Length(AName);
-  if (al = 0) or (al > ENT_NAME_MAX) then Exit;
-  if not gEntReady then BuildEntityBuckets;
-  c := Ord(AName[1]);
-  if c > 127 then Exit;
-  p := gEntBucket[c];
-  limit := gEntBucket[c + 1];
-  L := Length(ENT_DATA);
-  while p < limit do
+  if (Length(AName) = 0) or (Length(AName) > ENT_NAME_MAX) then Exit;
+
+  { 1. binary search the block starts — each one stores its name in full }
+  prev[0] := #0;
+  lo := 0;
+  hi := ENT_BLOCKS - 1;
+  while lo <= hi do
   begin
-    { rebuild the name: shared prefix from the previous entry, then the suffix }
-    nl := ENT_PREFIX_OF[ENT_DATA[p]];
-    Inc(p);
-    while (p <= L) and (ENT_PREFIX_OF[ENT_DATA[p]] = ENT_NAMECHAR) do
-    begin
-      if nl <= ENT_NAME_MAX then nm[nl] := ENT_DATA[p];
-      Inc(nl);
-      Inc(p);
-    end;
-    { p now sits on ENT_SEP; the hex replacement follows it }
-    cmp := 0;
-    if nl > ENT_NAME_MAX then
-      cmp := -1                    { cannot match anything we accept; keep going }
-    else
-    begin
-      m := nl;
-      if al < m then m := al;
-      i := 0;
-      while (i < m) and (cmp = 0) do
-      begin
-        if nm[i] < AName[i + 1] then cmp := -1
-        else if nm[i] > AName[i + 1] then cmp := 1;
-        Inc(i);
-      end;
-      if cmp = 0 then
-        if nl < al then cmp := -1
-        else if nl > al then cmp := 1;
-    end;
+    mid := (lo + hi) shr 1;
+    nlen := EntDecodeName(ENT_BLOCK_OF[mid], prev, 0, nm, sep);
+    cmp := EntCmp(nm, nlen, AName);
     if cmp = 0 then
     begin
-      q := p;
-      Inc(q);                      { step over ENT_SEP }
-      k := 0;
-      while (q <= L) and (ENT_PREFIX_OF[ENT_DATA[q]] < 0) and (k < ENT_REPL_MAX) do
-      begin
-        raw[k] := Byte(HexVal(ENT_DATA[q]) * 16 + HexVal(ENT_DATA[q + 1]));
-        Inc(k);
-        Inc(q, 2);
-      end;
-      SetLength(ARepl, k);
-      if k > 0 then Move(raw, ARepl[1], k);
+      EntTakeRepl(sep, ARepl);
       Exit(True);
     end;
-    if cmp > 0 then Exit(False);   { sorted run: the name cannot come later }
-    { step over ENT_SEP and the hex field to the next PREFIXCHAR }
-    while (p <= L) and (ENT_PREFIX_OF[ENT_DATA[p]] < 0) do Inc(p);
+    if cmp < 0 then lo := mid + 1
+    else hi := mid - 1;
+  end;
+
+  { 2. the target can only live in the last block that starts at or before it }
+  if hi < 0 then hi := 0;
+  p := ENT_BLOCK_OF[hi];
+  plen := 0;                                { block start: absolute name }
+  k := 0;
+  while k < ENT_BLOCK_SIZE do
+  begin
+    nlen := EntDecodeName(p, prev, plen, nm, sep);
+    if nlen > ENT_NAME_MAX then Exit(False);  { longer than anything we can match }
+    cmp := EntCmp(nm, nlen, AName);
+    if cmp = 0 then
+    begin
+      EntTakeRepl(sep, ARepl);
+      Exit(True);
+    end;
+    if cmp > 0 then Exit(False);              { sorted run: cannot appear later }
+    prev := nm;                               { the next entry deltas off this one }
+    plen := nlen;
+    p := sep;
+    while (p <= EntBlobLen) and (ENT_PREFIX_OF[ENT_DATA[p]] < 0) do Inc(p);
+    if p > EntBlobLen then Exit(False);
+    Inc(k);
   end;
 end;
 

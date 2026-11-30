@@ -83,7 +83,7 @@ const
     from the PIT latch read to INT 1Ah (the PIT numbers did not add up); the
     PIT value is still displayed as 'pit' to cross-check it. }
   APP_VERSION = 'v0.1.0';
-  APP_BUILD   = 16;
+  APP_BUILD   = 17;
 
   COLS = 80;
   ROWS = 25;
