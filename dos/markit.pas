@@ -83,7 +83,7 @@ const
     from the PIT latch read to INT 1Ah (the PIT numbers did not add up); the
     PIT value is still displayed as 'pit' to cross-check it. }
   APP_VERSION = 'v0.1.0';
-  APP_BUILD   = 18;
+  APP_BUILD   = 19;
 
   COLS = 80;
   ROWS = 25;
@@ -258,6 +258,8 @@ var
   KeyScan: Byte;
   KeyFlags: Byte;   { INT 16h flag byte (bit1=right shift, bit3=left shift) }
   ExportErrName: string; { class name of the exception that killed the last export }
+  ExportErrKind: Byte;    { which EXP_* below describes the last failure }
+  ExportErrCode: Integer; { raw IOResult code, when the failure was an I/O error }
   ReadBuf: array[0..4095] of Byte;
 
 const
@@ -1409,6 +1411,37 @@ begin
   Result := reg.AL;
 end;
 
+{ Drive number of a path ('B:\X\Y' -> 1); the current drive if it has no
+  drive letter. } 
+function PathDrive(const path: string): Byte;
+begin
+  if (Length(path) >= 2) and (path[2] = ':') and
+     (UpCase(path[1]) >= 'A') and (UpCase(path[1]) <= 'Z') then
+    PathDrive := Byte(Ord(UpCase(path[1])) - 65)
+  else
+    PathDrive := GetDrive;
+end;
+
+{ Free bytes on a drive (0=A), or -1 if it cannot be queried.
+  Uses the RTL's own DiskFree (system unit - no SysUtils) rather than a
+  hand-rolled INT 21h AH=36H. Measured reason (probe4, DOS 3.3 in the test
+  DOSBox): the raw 36H call came back through Intr() with values that do not
+  add up - on a 360K disk with 8,192 B free it reported CX=512 BX=2790 DX=2847,
+  whose product is -228,084,736. A NEGATIVE free-space count silently disabled
+  the pre-flight (it is skipped when free < 0, the invalid-drive case), so the
+  export ran into a full disk and DOS answered with its own "Abort, Retry,
+  Fail?" prompt. Lesson for this codebase: prefer the RTL call over hand-
+  rolling the interrupt, and never trust a hand-rolled 16-bit register product. } 
+function FreeBytesOn(d: Byte): LongInt;
+begin
+  { DiskFree takes a Byte drive NUMBER where 0 = default drive, 1 = A:, 2 = B:, 
+    so our 0-based drive number is d + 1. } 
+  if d > 25 then
+    FreeBytesOn := -1
+  else
+    FreeBytesOn := DiskFree(Byte(d + 1));
+end;
+
 { Normalize a path the user gave us (command line or browser name field).
   "B:FILE" is a DRIVE-RELATIVE path: DOS resolves it against that drive's
   current directory, which we never set for a drive we never selected, and
@@ -1569,6 +1602,18 @@ end;
   touches the heap zero times. }
 const
   HtmlBufSize = 512;
+  { Why an export failed. There is deliberately NO "disk full" detection after
+    the write: MS-DOS 3.3 (our min spec) has no such INT 21h error code - the
+    MS-DOS 3.3 Programmer's Guide Table 1.15 lists codes 1..35 and marks 36..49
+    "Reserved", and "insufficient disk space" (39) exists only as a DOS 4.0+
+    extended-error code. Disk-full is therefore caught BEFORE anything is
+    created, by the free-space pre-flight in ExportHtml; code 39 is still
+    recognised for DOS 4.0+ if a write fails that way anyway. }
+  EXP_OK        = 0;
+  EXP_NOFILE    = 1;   { could not create the file }
+  EXP_DISKFULL  = 2;   { free-space pre-flight refused (or IOResult 39) }
+  EXP_WRITE     = 3;   { a write or the close failed }
+  EXP_EXCEPTION = 4;   { the engine raised; ExportErrName has the class }
 var
   OutFile: file of Byte;
   OutOpen, OutFailed: Boolean;
@@ -1577,11 +1622,23 @@ var
 
 procedure OutFlush;
 var
-  n: LongInt;
+  n, err: LongInt;
 begin
   if (OutLen = 0) or not OutOpen then Exit;
+  { I/O checking is switched OFF around the write below on purpose: under the
+    default (checking ON) a write error RAISES, and this final flush happens
+    outside the try..except around parse/render, so a full or unreadable disk
+    would kill the editor instead of reporting "Export failed". Capture the
+    code and let the caller decide. }
+  {$I-}
   BlockWrite(OutFile, OutBuf, OutLen, n);
-  if (n <> OutLen) or (IoResult <> 0) then OutFailed := True;
+  err := IoResult;
+  {$I+}
+  if (n <> OutLen) or (err <> 0) then
+  begin
+    OutFailed := True;
+    if ExportErrCode = 0 then ExportErrCode := err;
+  end;
   OutLen := 0;
 end;
 
@@ -1656,14 +1713,36 @@ var
   p: TParser;
   root: PBlock;
   body, title: string;
-  i, total, pos, ln: Integer;
+  i, total, pos, ln, err: Integer;
+  free, need: LongInt;
 begin
   Result := False;
+  ExportErrKind := EXP_OK;
   ExportErrName := '';
-  { Join the lines ONCE, at the exact final size. "body := body + line" in a
-    loop is the same quadratic trap the output buffer fell into. }
+  ExportErrCode := 0;
+  OutFailed := False;
+
   total := 0;
   for i := 0 to High(Lines) do Inc(total, Length(Lines[i]) + 1);
+
+  { Space pre-flight, BEFORE anything is created or truncated. A full disk has
+    no reliable error code on DOS 3.3 (see the EXP_* comment above), so this is
+    the only place it can be reported honestly - and checking first means a
+    failed export never leaves a 0-byte or half-written file behind. The
+    estimate is deliberately generous: HTML is always larger than the Markdown
+    it came from (tags, plus & escaping), and a document that has to fit in
+    conventional RAM is small enough that 2x plus slack is never a false alarm
+    on a disk with room for it. } 
+  need := LongInt(total) * 2 + 2048;
+  free := FreeBytesOn(PathDrive(path));
+  if (free >= 0) and (free < need) then
+  begin
+    ExportErrKind := EXP_DISKFULL;
+    Exit;
+  end;
+
+  { Join the lines ONCE, at the exact final size. "body := body + line" in a
+    loop is the same quadratic trap the output buffer fell into. }
   SetLength(body, total);
   pos := 1;
   for i := 0 to High(Lines) do
@@ -1690,10 +1769,15 @@ begin
   Assign(OutFile, NormPath(path));
   {$I-}
   Rewrite(OutFile);
+  err := IoResult;      { read it ONCE - a second read returns 0 }
   {$I+}
-  if IoResult <> 0 then Exit;
+  if err <> 0 then
+  begin
+    ExportErrKind := EXP_NOFILE;
+    ExportErrCode := err;
+    Exit;               { nothing was created, so nothing to clean up }
+  end;
   OutOpen := True;
-  OutFailed := False;
   OutLen := 0;
 
   OutRaw('<!DOCTYPE html>'#10'<html>'#10'<head>'#10'<meta charset="utf-8">'#10'<title>');
@@ -1717,23 +1801,60 @@ begin
       { The app is SysUtils-free on purpose, so the Exception class is not in
         scope; every exception object descends from TObject, and ClassName is a
         TObject method, so this names the class without pulling in a unit. }
-      on E: TObject do ExportErrName := E.ClassName;
+      on E: TObject do
+      begin
+        ExportErrKind := EXP_EXCEPTION;
+        ExportErrName := E.ClassName;
+      end;
     end;
   finally
     p.Destroy;
   end;
-  body := '';
+  body := '';   { release the document copy before the last flush }
 
   OutRaw(#10'</body>'#10'</html>'#10);
   OutFlush;
   OutOpen := False;
   {$I-}
   Close(OutFile);
+  err := IoResult;
   {$I+}
-  if IoResult <> 0 then OutFailed := True;
+  if err <> 0 then
+  begin
+    OutFailed := True;
+    if ExportErrCode = 0 then ExportErrCode := err;
+  end;
 
-  if (ExportErrName <> '') or OutFailed then Exit;
+  if OutFailed and (ExportErrKind = EXP_OK) then
+    if ExportErrCode = 39 then ExportErrKind := EXP_DISKFULL
+    else ExportErrKind := EXP_WRITE;
+
+  if ExportErrKind <> EXP_OK then
+  begin
+    { Never leave a 0-byte or truncated file behind - the user keeps whatever
+      was there instead of a corrupt "export". (The file was already truncated
+      by Rewrite, so deleting it is the honest outcome of a failed write.) }
+    {$I-}
+    Erase(OutFile);
+    {$I+}
+    Exit;
+  end;
   Result := True;
+end;
+
+{ Human-readable reason for a failed export, built from what ExportHtml
+  recorded. Status line is 80 columns; the longest of these is ~40. }
+function ExportFailMsg: string;
+begin
+  case ExportErrKind of
+    EXP_NOFILE:    ExportFailMsg := 'Export failed: cannot create file';
+    EXP_DISKFULL:  ExportFailMsg := 'Export failed: not enough space on disk';
+    EXP_WRITE:     ExportFailMsg := 'Export failed: write error ' +
+                                    IntToStr(ExportErrCode);
+    EXP_EXCEPTION: ExportFailMsg := 'Export failed: ' + ExportErrName;
+  else
+    ExportFailMsg := 'Export failed';
+  end;
 end;
 
 { ============================ browser ============================ }
@@ -1832,13 +1953,44 @@ begin
   end;
 end;
 
-procedure BeginBrowser(mode: Byte);
+{ Opens the file browser. seedFile is optional: when given, it is a full path
+  (or a bare name) used to pre-fill the drive, the directory and the File Name
+  field, so a "save a copy as..." dialog opens where the user already is with
+  the obvious name in place. FreeDOS-EDIT behaviour. The name is clipped to
+  what the field can draw (columns 23..68). }
+procedure BeginBrowser(mode: Byte; const seedFile: string = '');
+var
+  d, i: Integer;
+  dir: string;
 begin
   InBrowser   := True;
   BrowserMode := mode;
   BDrive      := GetDrive;
   BPath       := '\';
   BName       := '';
+  if seedFile <> '' then
+  begin
+    if (Length(seedFile) >= 2) and (seedFile[2] = ':') and
+       (UpCase(seedFile[1]) >= 'A') and (UpCase(seedFile[1]) <= 'Z') then
+    begin
+      d := Ord(UpCase(seedFile[1])) - 65;
+      if (d >= 0) and (d <= 25) then BDrive := Byte(d);
+    end;
+    i := Length(seedFile);
+    while (i > 0) and (seedFile[i] <> '\') and (seedFile[i] <> '/') do Dec(i);
+    if i > 0 then
+    begin
+      dir := Copy(seedFile, 1, i - 1);
+      if Length(dir) >= 2 then
+        if dir[2] = ':' then Delete(dir, 1, 2);   { keep just the directory }
+      if (dir = '') or (dir[1] <> '\') then dir := '\' + dir;
+      BPath := dir;
+      BName := Copy(seedFile, i + 1, Length(seedFile) - i);
+    end
+    else
+      BName := seedFile;   { bare name: current drive and root are kept }
+    if Length(BName) > 46 then SetLength(BName, 46);
+  end;
   BFileSel    := 0;
   BDirSel     := 0;
   BFocus      := 0;   { open with focus in the File Name field (FreeDOS-EDIT style) }
@@ -1945,21 +2097,17 @@ begin
   end;
 end;
 
+{ Export ALWAYS asks where to write. It used to silently write file.html next
+  to a named document with no say for the user; now it opens the browser on the
+  document's own drive and directory with the derived .html name already in the
+  File Name field, which can be edited or replaced. The export itself runs in
+  the browser's completion handler (BrowserMode 3). } 
 procedure DoExport;
-var path: string;
 begin
   if CurFile = '' then
-    BeginBrowser(3)
+    BeginBrowser(3, 'UNTITLED.HTML')
   else
-  begin
-    path := ChangeExt(CurFile, '.html');
-    if ExportHtml(path) then
-      StatusMsg := 'Exported ' + ExtractFileName(path)
-    else if ExportErrName <> '' then
-      StatusMsg := 'Export failed: ' + ExportErrName
-    else
-      StatusMsg := 'Export failed';
-  end;
+    BeginBrowser(3, ChangeExt(CurFile, '.html'));
 end;
 
 { ============================ drawing ============================ }
@@ -2977,8 +3125,10 @@ begin
                else StatusMsg := 'Save failed';
              end;
           3: begin
-               if ExportHtml(BResult) then StatusMsg := 'Exported'
-               else StatusMsg := 'Export failed';
+               if ExportHtml(BResult) then
+                 StatusMsg := 'Exported ' + ExtractFileName(BResult)
+               else
+                 StatusMsg := ExportFailMsg;
              end;
         end;
       end;
