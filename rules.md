@@ -5,7 +5,7 @@
 
 ## ⛔ HARD CONSTRAINTS (do NOT violate)
 - **Do NOT install ANY software on the local Mac without explicit permission** (compilers, emulators, package managers, Homebrew/pip/uv, SDKs). Ask first. Log every grant in the **Permissions Log** at the bottom.
-- **No Python scripts on the host Mac without asking.** No one-off helper binaries scattered around either — use the sanctioned Xcode MCP route for window/screen work (see the 86Box loop).
+- **No Python scripts on the host Mac without asking.** No one-off helper binaries scattered around either. **Window/screen work on 86Box VMs has a fixed procedure — see "86Box agent loop — THE TESTED PROCEDURE" below and use it as written.** It needs no Xcode and no new permissions (the only local tool is the ~15-line window-rect helper, built into the scratchpad).
 - **Test-env snapshots live LOCALLY, never in Dropbox** — don't sync a 550 GB sparse container disk.
 - **GPU is the user's #1 concern** (not CPU). The container must be **STOPPED when not needed**. Starting it briefly for a compile only (just `sleep infinity`, **no DOSBox/VNC stack**) is fine.
 - **Do NOT touch the hand-test floppy (`markit35.DSK`) — no in-guest writes, no host-side `mcopy`, no remount experiments — unless the user gives an EXPLICIT deploy order.** A: writes in the test DOSBox are erratic (they sometimes land on the mounted image), so never write to A: in guest tests; verify on **C:** instead.
@@ -15,7 +15,7 @@
 - **Read screenshots with your own vision.** Do not ask the user to read a screen you have already captured.
 - **⚠ Scope discipline:** when the user approves ONE change, make that one change. Do not bundle in extra "improvements" or "corrections" found nearby, and do not act beyond what was asked. Report anything else you noticed and let the user decide.
 - The user is **impatient with long operations** — short timeouts, batch your work, concise replies, no needless pausing. If an approach fails twice, stop, re-read this file, and change strategy rather than looping.
-- **⏱ Wait protocol for MS-DOS commands (USER-DEFINED, 2026-11-30 — the user had to ask twice).** Never block for minutes on a DOS command, an injected keystroke, or an emulator/API call. **Use 10-second waits**, and if the command hasn't visibly completed, **retry twice more (3 × 10 s, 30 s total) and then report the state with a screenshot** — do NOT escalate to 30/45/60/120 s sleeps. Applies to the container REST API, the 86Box System Events loop, and the Xcode MCP bridge. A long `sleep` inside a bridge pipe blocks the whole call for that duration and just looks hung (a `sleep 50` bridge call got cancelled this way). Pattern: start the call in the background writing to a file, then poll that file every 10 s, max 3 polls.
+- **⏱ Wait protocol for MS-DOS commands (USER-DEFINED, 2026-11-30 — the user had to ask twice).** Never block for minutes on a DOS command, an injected keystroke, or an emulator/API call. **Use 10-second waits**, and if the command hasn't visibly completed, **retry twice more (3 × 10 s, 30 s total) and then report the state with a screenshot** — do NOT escalate to 30/45/60/120 s sleeps. Applies to the container REST API and the 86Box System Events loop. A long `sleep` inside a bridge pipe blocks the whole call for that duration and just looks hung (a `sleep 50` bridge call got cancelled this way). Pattern: start the call in the background writing to a file, then poll that file every 10 s, max 3 polls.
 - **Do not edit anything under `~/.lmstudio/` with file tools** — it is protected and the refusal cannot be worked around; don't route around it with shell writes. Global skills are managed with `bionic_tool(name="skill.install", args=["--skill-folder-path", "<staged folder in the scratchpad>"])`, which validates, overwrites, and asks the user to approve.
 
 ## What this file deliberately does NOT contain
@@ -26,6 +26,7 @@
 - **Claims about what real hardware does.** Anything here describing an outcome ("renders correctly on CGA", "verified on the real VM") is a test result, not a hardware explanation.
 
 ## Screenshot preference (USER-DEFINED — follow EXACTLY; the user has had to ask repeatedly)
+**For an 86Box VM use Step 3 of the agent loop below** (region capture + 4× nearest-neighbour upscale). That is readable at the user's current window size — **do not ask the user to resize, move, or focus the window.** The numbered steps below are the DOSBox-container path.
 When asked for a screenshot of the DOS screen:
 1. Capture the PNG frame — via the container REST `GET /api/v1/video/frame`, or `screencapture` for an 86Box window.
 2. Copy it to the session scratchpad.
@@ -130,47 +131,89 @@ When asked for a screenshot of the DOS screen:
 - **Snapshots:** `~/markit-dos33-snapshot/` (clean baseline, no toolchain) and `~/markit-dos33-devready/` (**use this for normal reverts** — baseline + FPC cross-compiler + mtools + helper scripts). **Both predate recent work:** reverting loses the current `/root/tui` sources and helpers — always re-stage sources from the repo after a revert.
 - A reproducible in-repo Dockerfile baseline is still worth adding; the COW-clone is the quick ad-hoc checkpoint.
 
-## 86Box real-hardware agent loop (PROVEN — the sanctioned way, via Xcode MCP)
+## 86Box agent loop — THE TESTED PROCEDURE (2026-11-30). Follow it verbatim; do NOT re-derive it.
 **The VM set belongs to the user and gets changed — no current VM names are recorded here on purpose.** Never assume a VM name, CPU class, RAM size, guest DOS version, display adapter, or which guest drive letter holds the scratch floppy: **ask the user which VMs are available for the task**, then confirm the drive letters in-guest (`dir b:` etc.) before relying on them. Config lives at `~/Library/Application Support/86Box/Virtual Machines/<name>/86box.cfg` — **read-only, never edit** (see the ban at the top).
 - **Relaunch (MUST include `--nohook`; substitute the VM the user names for you):**
   `open -n -a 86Box --args --vmpath "/Users/andrew/Library/Application Support/86Box/Virtual Machines/<vmname>" --vmname <vmname> --nohook --noconfirm`
-- **`--nohook` is mandatory for the loop:** without it the VM window lives on another Space and cannot be captured. With it the window is on the active Space while the user is on that Space, which is what makes *capture* possible. Input no longer depends on it — see *Input* below. (The old "System Events reaches DOS without stealing focus" claim was wrong: System Events needs the process frontmost, which **does** activate 86Box.)
+- **`--nohook` is mandatory:** without it the VM window lives on another Space and cannot be captured at all. It has nothing to do with input — input always needs the process frontmost (Step 4).
 - **Kill only our VM:** `kill -9 <vmpid>` (SIGTERM is ignored). Find it with `pgrep -fl "vmname <vmname>"` (list first, confirm it is one of ours, then kill that pid). The 86Box manager process must stay alive, and the user's other VMs must not be touched.
-- **Xcode MCP (the sanctioned route for window discovery — do not write helper binaries):** `xcrun mcpbridge` is a stdio JSON-RPC bridge to Xcode's `xcode-tools` server. Xcode must be running. **Approval flow (2026-11-30, this is what blocks a fresh session):** call **`XcodeOpenWorkspace`** with the argument named **`path`** (NOT `workspacePath` — wrong names fail with a misleading "can't be put in front of the user for approval") pointing at the throwaway snippet host, and use the **real** path `/private/tmp/mcpbench/mcpbench.xcodeproj` (`/tmp/...` is rejected as not a plain absolute path). It pops an Xcode dialog the user must allow, then returns `workspaceIdentifier` (e.g. `workspace-pDlqjMrele`) which **changes every Xcode session**. **`RunCodeSnippet` REQUIRES `workspaceIdentifier` on this Xcode** (omitting it fails — the old "it is optional" note was wrong). If the agent is not approved, `RunCodeSnippet` answers "This agent isn't approved to use Xcode's tools yet. Call XcodeOpenWorkspace…" — re-run the open call. Batch many requests per bridge session.
-  - **⚠ The bridge must be a DIRECT child of the shell command.** Piping into `xcrun mcpbridge` from inside a helper `.sh` script broke agent identity mid-session ("This agent isn't approved to use Xcode's tools yet") while the identical inline pipeline worked seconds later. Keep the bridge invocation inline in the shell command; a helper script may hold the *Swift* file, not the bridge call.
-  - **Snippet build quirks (each cost a round trip):** the runner builds with a pre-14 deployment target (`if #available(macOS 14.0, *)` guards are required for newer APIs) · `NSWorkspace` needs `import AppKit` · it is `CGEventFlags.maskShift`, not `.shift` · `SCRunningApplication.applicationName` (no `processName`/`localizedName`) · `@_silgen_name` is rejected (top-level code is function scope) — use `dlsym`. **`xcrun swiftc -typecheck <file>` on the host before sending** catches most of these for free and saves a ~12 s bridge round trip.
-  - **Timing:** one bridge call ≈ 10 s wall (≈4 s of it is the pipe needing a reader alive while Xcode builds and runs the snippet). Keep each call to one command + its keys; `sleep` in the pipe, never minutes (see the wait protocol at the top).
-- **Screen capture — the trap: `screencapture -l<windowID>` returns a STALE, frozen frame whenever the 86Box window is not on the active Space or is covered by another window** (86Box renders to a surface WindowServer does not keep a live snapshot of). Three captures in a row returned byte-identical PNGs while the guest was typing, and the same frame differed from a live region capture of the same moment. **Never conclude "the app hung" from a `-l` capture.**
-  - **Freshness test:** `CGWindowListCopyWindowInfo(.optionOnScreenOnly, …)` — if our window number is absent, the window is off the active Space and *any* capture of it is stale. (Full-screen apps like Slack put the whole desktop away.) Also sanity-check by md5: identical bytes across a command that must have changed the screen = stale, not idle.
-  - **Live capture only works when the window is visible on the active Space:** capture the *screen region* at the window bounds — `screencapture -x -R<x,y,w,h> out.png` (points, from `CGWindowListCopyWindowInfo` or the AX window `kAXPosition`/`kAXSize`). A freshly launched VM window is frontmost, so capture early in a run. If the user's own VM window sits on top, the region capture shows *their* VM — check the title bar in the image before believing anything.
-  - **`CGWindowListCreateImage` is dead on this macOS (always nil). ScreenCaptureKit (`SCScreenshotManager`) is not reachable from `RunCodeSnippet`** (its deployment target is < 14; wrapping in `if #available(macOS 14)` compiles but `SCShareableContent` returned nothing) — do not spend more time on it until someone proves it.
-  - **Crop geometry (verified 2026-11-30, 960×683 pt window → 1920×1366 px capture):** the DOS screen is the full width at **y = 144, height = 1066** (25 lines × 42.6 px). The previously-recorded offset 180 **cut the top text line in half and included the status bar**. `sips -c <h> <w> --cropOffset <y> <x>` **silently does nothing if the crop region touches the bottom edge** of the image — shrink it and re-check `pixelHeight`.
-  - Write captures to the scratchpad, not `/tmp` (`view_images` has no access to `/tmp`).
-- **Input — PROVEN 2026-11-30: keystrokes do NOT need the window focused or even on the current Space.**
-  **Primary route (focus-free): `AXUIElementPostKeyboardEvent` targeted at the VM's pid**, run as an Xcode `RunCodeSnippet`. It is deprecated since 10.9 and therefore *unavailable in Swift*, so resolve it at runtime:
-  ```swift
-  typealias PostFn = @convention(c) (UnsafeRawPointer?, UInt16, UInt16, UInt8) -> Int32
-  let axf = unsafeBitCast(dlsym(dlopen(nil, RTLD_LAZY), "AXUIElementPostKeyboardEvent")!, to: PostFn.self)
-  let raw = Unmanaged.passUnretained(AXUIElementCreateApplication(pid)).toOpaque()
-  axf(raw, /*keyChar*/ 104, /*Mac virtual key*/ 4, true);  usleep(60_000)
-  axf(raw, 104, 4, false)
-  ```
-  `0` return = delivered. Verified: `echo hello` + Enter executed in the guest while the frontmost app was something else. ~200–250 ms per key is safe on the 8088.
-  **Limitations:** the API takes **no modifier flags**. Plain letters/digits/space/Enter/arrows/F-keys work. `:` `>` `<` `_` `"` `|` `~` and capitals need Shift — holding Shift with extra AX down/up posts is **not yet proven**, and System Events `keystroke ":"` arrives as `;`. Until that is settled, commands that need `:` (every drive switch, `a:`) or `>` (every redirection) are the risky ones. See *Open harness questions*.
-  - **System Events fallback** (works, but **activates 86Box = steals focus** — do not use it casually):
-    ```applescript
-    tell application "System Events"
-      tell (first process whose unix id is <vmpid>)
-        set frontmost to true
-        keystroke "markit"
-        key code 36                -- Enter
-      end tell
-    end tell
-    ```
-    Must be inside `tell (process…)`; `keystroke "x" to process` is a syntax error. **Without `set frontmost to true`, System Events keystrokes go to whatever app is frontmost and never reach the guest** (verified: they silently vanished / landed elsewhere).
-  - **`CGEvent.postToPid` is NOT a working input path here** (re-confirmed 2026-11-30: a whole `echo hi > out.txt` burst produced no file and no screen change). Do not build on it.
-  - **`AXRaise` / raising the window is NOT a capture trick:** it returns 0 but **activates the app and steals focus**. Use it never.
-  - **⚠ Every keystroke call must target OUR VM's pid.** 86Box runs each VM as its own process and the user's own VMs are separate pids (e.g. a `8088-622-base` process was running alongside during this session). Confirm the target by reading the window title first (`AXUIElementCopyAttributeValue(app, kAXWindowsAttribute)` → `kAXTitleAttribute`, e.g. `"8088-dos3-cga-agent - 86Box 6.0 [build 9001]"`) — the pid list changes every session.
+### Step 1 — start the VM and get its pid
+```
+open -n -a 86Box --args --vmpath "$HOME/Library/Application Support/86Box/Virtual Machines/<vm>" --vmname <vm> --nohook --noconfirm
+sleep 8; pgrep -fl "vmname <vm>"          # -> <vmpid>; DOS prompt appears ~25-40 s after launch
+```
+- **Kill only our VM:** `kill -9 <vmpid>` (SIGTERM is ignored). `pgrep -fl "MacOS/86Box"` first — every VM is its own process and **the user's own VMs are in that same list**. Never kill the 86Box manager (the process with no `--vmpath`) and never a VM the user did not assign.
+
+### Step 2 — find the window rectangle (no special permission needed)
+`CGWindowListCopyWindowInfo` works from any process, so one tiny local tool is enough — compile it into the **scratchpad** once per session:
+```swift
+// rect.swift —  xcrun swiftc -O -o rect rect.swift   then:  ./rect <vmpid>
+import CoreGraphics
+import Foundation
+let pid = Int(CommandLine.arguments[1]) ?? -1
+let all = CGWindowListCopyWindowInfo([.optionAll], kCGNullWindowID) as? [[String: Any]] ?? []
+let live = Set((CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? [])
+    .compactMap { $0[kCGWindowNumber as String] as? Int })
+var best = ""; var area = 0.0
+for w in all where ((w[kCGWindowOwnerPID as String] as? Int) ?? -1) == pid {
+    let b = (w[kCGWindowBounds as String] as? [String: Any]) ?? [:]
+    let ww = (b["Width"] as? Double) ?? 0, hh = (b["Height"] as? Double) ?? 0
+    if ww * hh > area && hh > 150 {
+        area = ww * hh
+        best = "RECT=\(Int((b["X"] as? Double) ?? 0)),\(Int((b["Y"] as? Double) ?? 0)),\(Int(ww)),\(Int(hh)) id=\((w[kCGWindowNumber as String] as? Int) ?? -1) onscreen=\(live.contains((w[kCGWindowNumber as String] as? Int) ?? -1))"
+    }
+}
+print(best.isEmpty ? "NOWINDOW" : best)
+```
+- **`onscreen=true` is the pre-check for everything.** If it is `false`, the window is not on the active Space (the user is in a full-screen app) and **no capture can show live content** — say so and stop, instead of trying capture tricks.
+
+### Step 3 — read the screen: region capture, then upscale 4×
+```
+screencapture -x -R<x,y,w,h> shot.png                     # LIVE capture. Always -R, never -l.
+```
+Then upscale before reading (this is the step that makes the text easy to read — do it, don't ask the user for a bigger window):
+- best: `run_python` with `stage_files: [shot.png]`, `Image.open("/inputs/shot.png")`, crop the chrome (`top ≈ 0.185 × height`), `resize((w*4, h*4), Image.NEAREST)`, save to `/outputs/`.
+- quick: `sips -z <h*4> <w*4> shot.png --out big.png` (bilinear — still readable).
+- **Verified at the user's current window size** (320×283 pt window → 640×566 px capture, i.e. the emulator *downscales* 720→640): a 4× nearest-neighbour upscale is comfortably readable — a full `dir a:` listing (filenames, sizes, dates, `7 File(s)  798208 bytes free`) was read off it correctly. **Do not ask the user to resize or move the window.**
+- ⛔ **`screencapture -l<windowID>` is BANNED.** It returns a **stale, frozen frame** whenever the window is off the active Space or covered — it produced byte-identical "screenshots" while the guest was actively typing, and cost most of two sessions. `CGWindowListCreateImage` is always nil on this macOS; ScreenCaptureKit is unreachable from a snippet runner. There is no occlusion-proof capture path.
+- When in doubt, read the window **title bar** in the image: the user's own VM windows can sit exactly on top of ours, and a region capture then shows *their* VM.
+- `sips -c h w --cropOffset y x` silently does nothing if the crop touches the image's bottom edge — re-check `pixelHeight`.
+
+### Step 4 — type into the guest: System Events, process frontmost, ONE CHARACTER AT A TIME
+```
+osascript <<'EOF'
+tell application "System Events"
+  tell (first process whose unix id is <vmpid>)
+    set frontmost to true
+    delay 0.5
+    repeat with c in (characters of "a:memprobe")
+      keystroke (c as text)
+      delay 0.25
+    end repeat
+    key code 36                    -- Enter
+  end tell
+end tell
+EOF
+```
+- **This is the only input path that works.** It activates 86Box for the duration of the burst, so **tell the user not to type elsewhere while a run is in progress** and keep runs to a few minutes. Re-issue `set frontmost to true` at the start of each burst.
+- **One character at a time, ~0.25 s apart.** A single `keystroke "type config.sys"` arrived as `tygsys` — the 8088 keyboard ring overflows and characters are silently dropped. Short strings (<10 chars) survive, which is why some tests appeared to work.
+- **Shifted characters are fine here:** `keystroke "dir a:"` delivered the colon correctly and the command ran. (`>` for redirection is expected to behave the same but has not been re-confirmed since this was established.)
+- Enter = `key code 36`; wait 1.5–3 s after Enter before capturing. Alt combos: `keystroke "f" using option down`; arrows 123–126; F-keys f1=122, f10=109.
+
+### Step 5 — DEAD ENDS. Do not spend a single call on any of these (all re-tested 2026-11-30)
+- **`AXUIElementPostKeyboardEvent`** — including the "focus-free keystrokes" recipe via Xcode `RunCodeSnippet` + `dlsym`: **returns 0 and delivers nothing.** The earlier note claiming it was "proven (`echo hello` landed)" was **wrong** — that keystroke was a *delayed* System Events delivery from an earlier test. Re-tested twice on a fresh VM: `SENT 7 errs=0`, screen unchanged, both with and without the VM frontmost.
+- **`CGEvent.postToPid`** — does not deliver.
+- **A locally compiled helper posting AX** — `kAXErrorAPIDisabled` (-25202): only Xcode's runner is Accessibility-trusted. (And the AX API does not work here anyway, above.)
+- **`AXRaise` / raising the window** — activates the app (steals focus) and still does not fix capture.
+- **Xcode MCP is no longer part of this loop at all** (capture is `screencapture`, rect is a local tool, input is System Events). If another task needs it: `XcodeOpenWorkspace`'s argument is `path`; `RunCodeSnippet` **requires** `workspaceIdentifier`; the bridge must be a **direct child of the shell command** (calling it from a helper script breaks agent approval); and its preview service dies intermittently (`Preview service no longer running`, `mcpbench crashed`) — never build the VM loop on it.
+- **Swift + AX memory rule (this caused a SIGTRAP):** bind the element first — `let app = AXUIElementCreateApplication(pid)` then `Unmanaged.passUnretained(app).toOpaque()`. Inlining it lets ARC release the object and the next AX call traps in `_AXUIElementValidate`.
+- **Do not compare frames by md5 to detect change** — the blinking cursor rewrites the frame. View the PNG.
+
+### Step 6 — guest-side facts that cost time
+- Diagnostic programs (`MEMPROBE.COM`, `TICKWAIT.COM`, `CPUSPEED.COM`) live on the **scratch floppy**, so from `C:\>` they must be run as **`a:memprobe`** — bare `memprobe` gives `Bad command or file name`. Confirm contents with `dir a:` first.
+- DOS 3.3 has **no `MEM` command**; `dir /p` and `more` swallow injected keystrokes — use plain `dir`.
+- The floppy image **cannot be hot-updated while a VM is running**: kill VM → `mcopy` → relaunch. Never `mcopy` into an image a VM has open.
+
 - **Harness input rules — do NOT chase these as app bugs:**
   - **Type slowly.** ~0.3 s per character and 1.5–2.5 s after Enter; instant injection floods the guest's small keyboard buffer and commands replay.
   - **A bare Alt must be a HOLD:** `key down 58`, hold ~1.2–1.5 s, `key up 58`. An instant `key code 58` lands only sporadically — which can misleadingly look like "the harness can't press Alt at all". It can. `keystroke "f" using option down` (Alt+F) is reliable; arrows (123–126) and Enter (36) arrive fine.
@@ -183,10 +226,10 @@ When asked for a screenshot of the DOS screen:
 - **A tiny standalone probe program that reports through BIOS teletype output is far faster than app-level guessing** when display detection goes wrong — it is readable in any mode on any adapter, where direct framebuffer writes are invisible. Prototype kept at `scratchpad/tu/vmdiag.pas` (re-stage into the container, build small-model).
 - **What this loop has proven:** the CGA black screen (fixed and verified), the bare-Alt menu behaviour (verified at build 16), plain Save writing correct bytes to B:, clean exit restoring a normal prompt, correct rendering on CGA/EGA/mono, and that the harness — not the app — was responsible for two earlier "bugs" (bare Alt, keypad digits).
 
-### Open harness questions (settled before the next VM run, not during it)
-1. **Shifted characters through the focus-free AX path.** Needed for `:` (drive switches), `>` (redirection), `_`, and capitals. Options, in order of preference: (a) AX Shift-down + key + Shift-up — **untested**, the one test that would have answered it failed to compile; (b) prove it blind with a **file oracle**: type `echo hi > a:out1.txt` + Enter, `kill -9` our VM (flushes the floppy image), then `mdir`/`mtype` the image on the host — if `OUT1.TXT` appears, shift works; if `A;OUT1.TXT`-ish garbage appears, it does not; (c) fall back to one short System Events burst per command (focus flash, then restore).
-2. **A capture path that survives the window being off-Space.** Today there is none: `screencapture -l` freezes, `CGWindowListCreateImage` is nil, ScreenCaptureKit is unreachable from the snippet runner. Until one exists, **a VM run needs the agent VM window visible on the user's active Space** — say so up front rather than discovering it mid-run (2026-11-30: a whole session's measurement run was blocked because the user was in full-screen Slack on another Space and their own `8088-622-base` VM window sat on top of ours).
-3. **MEMPROBE output goes to the screen, not to a handle** (BIOS teletype), so `memprobe > file` captures nothing — a RAM probe that *writes a file* is needed for any blind/headless RAM measurement.
+### Still open (harness)
+1. **Free RAM *while the app runs* cannot be measured** — DOS 3.3 is single-tasking and `MEMPROBE` prints through BIOS teletype, so `memprobe > file` captures nothing. Either add ~3 lines to the app's `/P` telemetry to print `MemAvail`, or write a diagnostic `.COM` that writes free RAM to a file on the scratch floppy (then kill the VM to flush the image before reading it).
+2. **`>` redirection through the harness** is expected to work now that Shift is proven (Step 4) but has not been re-confirmed since.
+3. **No occlusion-proof capture exists.** The only defence is the `onscreen=true` pre-check in Step 2 — use it *before* typing anything, and tell the user rather than working blind.
 
 ## Binary composition + performance (MEASURED 2026-11-29, build 16 — use this instead of guessing)
 **Reproduce (no guest needed, ~40 s):** compile with **`-Xm`** to emit a link map, then aggregate by unit/segment. (`-vmm` is not a valid option on this compiler.) In the map, CODE sections list size/owner on the *following* line while RODATA/DATA/BSS put them on the *same* line — parse both or totals come out wrong.
