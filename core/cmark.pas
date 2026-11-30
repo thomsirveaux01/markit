@@ -1930,66 +1930,133 @@ end;
 
 { ===================== HTML5 named entity table ===================== }
 { The 2125 HTML5 named character references (ENT_DATA, see entities.inc) are
-  parsed once into sorted parallel arrays and looked up by binary search. } 
-var
-  gEntInited: Boolean = False;
-  gEntNames: array of string;
-  gEntRepls: array of string;
+  searched IN PLACE in the packed blob: nothing is parsed into strings and
+  nothing is allocated, so the table costs exactly the bytes it is stored in
+  (an earlier version built 4,250 heap strings here on the first lookup).
 
-procedure InitEntities;
+  Blob layout: a run of  PREFIXCHAR NAMESUFFIX ENT_SEP HEXREPL  entries in
+  byte-wise sorted name order. PREFIXCHAR says how many leading bytes a name
+  shares with the previous name (0..15) and is forced to 0 whenever the first
+  letter changes, so the run splits into contiguous first-letter buckets that
+  each begin with a complete name. gEntBucket[c] holds the 1-based offset of the
+  first entry whose first letter is >= c (end-of-blob if there is none), so a
+  lookup scans one bucket and stops as soon as it has passed the target.
+  ENT_PREFIX_OF and ENT_SEP are emitted by tools/gen_entities.awk together with
+  the blob, so the data and its decode table cannot drift apart. }
+
+const
+  ENT_NAME_MAX  = 31;  { longest entity name; the generator asserts the same }
+  ENT_REPL_MAX  = 16;  { longest replacement in bytes (generator allows <= 7) }
+  ENT_NAMECHAR  = -1;  { ENT_PREFIX_OF value of an ordinary name/hex byte }
+  ENT_ISSEP     = -2;  { ENT_PREFIX_OF value of ENT_SEP }
+
 var
-  i, n, pos: Integer;
-  token: string;
-  repl: string;
-  hi: Byte;
+  gEntBucket: array[0..128] of Word;  { [128] = end-of-blob sentinel }
+  gEntReady: Boolean = False;
+
+{ One pass over the blob recording where each first letter starts. It only
+  skips fields — no name is reconstructed — so it is cheap and lazy. }
+procedure BuildEntityBuckets;
+var
+  L, p, start, nxt: Word;
+  c: Integer;
+  first: AnsiChar;
 begin
-  if gEntInited then Exit;
-  SetLength(gEntNames, ENT_COUNT);
-  SetLength(gEntRepls, ENT_COUNT);
-  n := 0;
-  pos := 1;
-  while n < ENT_COUNT do
+  L := Length(ENT_DATA);          { blob is ~24 KB; the Word offsets cap it at 64 KB }
+  for c := 0 to 127 do gEntBucket[c] := 0;
+  p := 1;
+  first := #0;
+  while p <= L do
   begin
-    { name (up to ';') } 
-    i := pos;
-    while (i <= Length(ENT_DATA)) and (ENT_DATA[i] <> ';') do Inc(i);
-    gEntNames[n] := Copy(ENT_DATA, pos, i - pos);
-    pos := i + 1;
-    { hex replacement (up to ';') } 
-    i := pos;
-    while (i <= Length(ENT_DATA)) and (ENT_DATA[i] <> ';') do Inc(i);
-    token := Copy(ENT_DATA, pos, i - pos);
-    pos := i + 1;
-    { decode hex -> utf-8 bytes } 
-    repl := '';
-    i := 1;
-    while i + 1 <= Length(token) do
-    begin
-      hi := Byte(HexVal(token[i]) * 16 + HexVal(token[i + 1]));
-      repl := repl + AnsiChar(hi);
-      Inc(i, 2);
-    end;
-    gEntRepls[n] := repl;
-    Inc(n);
+    start := p;
+    if ENT_PREFIX_OF[ENT_DATA[p]] = 0 then first := ENT_DATA[p + 1];
+    if (Ord(first) < 128) and (gEntBucket[Ord(first)] = 0) then
+      gEntBucket[Ord(first)] := start;
+    Inc(p);                                                  { step over PREFIXCHAR }
+    while (p <= L) and (ENT_PREFIX_OF[ENT_DATA[p]] = ENT_NAMECHAR) do Inc(p);
+    if (p <= L) and (ENT_PREFIX_OF[ENT_DATA[p]] = ENT_ISSEP) then Inc(p);
+    while (p <= L) and (ENT_PREFIX_OF[ENT_DATA[p]] < 0) do Inc(p);
   end;
-  gEntInited := True;
+  { Cumulative fill: a letter with no entries inherits the next bucket's start,
+    which makes its scan range empty and rejects it without touching the blob. }
+  nxt := L;
+  Inc(nxt);
+  for c := 127 downto 0 do
+  begin
+    if gEntBucket[c] <> 0 then nxt := gEntBucket[c];
+    gEntBucket[c] := nxt;
+  end;
+  gEntBucket[128] := nxt;
+  gEntReady := True;
 end;
 
-{ Binary search for AName in the sorted entity names; index or -1. } 
-function FindEntity(const AName: string): Integer;
+{ Look up AName (an entity name, without '&' and ';'). On success sets ARepl to
+  the raw UTF-8 replacement bytes and returns True. }
+function EntityLookup(const AName: string; out ARepl: string): Boolean;
 var
-  lo, hi, mid: Integer;
+  L, p, limit, q: Word;
+  al, nl, m, i, cmp, k, c: Integer;
+  nm: array[0..ENT_NAME_MAX] of AnsiChar;
+  raw: array[0..ENT_REPL_MAX - 1] of Byte;
 begin
-  Result := -1;
-  if not gEntInited then InitEntities;
-  lo := 0;
-  hi := ENT_COUNT - 1;
-  while lo <= hi do
+  Result := False;
+  ARepl := '';
+  al := Length(AName);
+  if (al = 0) or (al > ENT_NAME_MAX) then Exit;
+  if not gEntReady then BuildEntityBuckets;
+  c := Ord(AName[1]);
+  if c > 127 then Exit;
+  p := gEntBucket[c];
+  limit := gEntBucket[c + 1];
+  L := Length(ENT_DATA);
+  while p < limit do
   begin
-    mid := (lo + hi) shr 1;
-    if gEntNames[mid] = AName then Exit(mid);
-    if gEntNames[mid] < AName then lo := mid + 1
-    else hi := mid - 1;
+    { rebuild the name: shared prefix from the previous entry, then the suffix }
+    nl := ENT_PREFIX_OF[ENT_DATA[p]];
+    Inc(p);
+    while (p <= L) and (ENT_PREFIX_OF[ENT_DATA[p]] = ENT_NAMECHAR) do
+    begin
+      if nl <= ENT_NAME_MAX then nm[nl] := ENT_DATA[p];
+      Inc(nl);
+      Inc(p);
+    end;
+    { p now sits on ENT_SEP; the hex replacement follows it }
+    cmp := 0;
+    if nl > ENT_NAME_MAX then
+      cmp := -1                    { cannot match anything we accept; keep going }
+    else
+    begin
+      m := nl;
+      if al < m then m := al;
+      i := 0;
+      while (i < m) and (cmp = 0) do
+      begin
+        if nm[i] < AName[i + 1] then cmp := -1
+        else if nm[i] > AName[i + 1] then cmp := 1;
+        Inc(i);
+      end;
+      if cmp = 0 then
+        if nl < al then cmp := -1
+        else if nl > al then cmp := 1;
+    end;
+    if cmp = 0 then
+    begin
+      q := p;
+      Inc(q);                      { step over ENT_SEP }
+      k := 0;
+      while (q <= L) and (ENT_PREFIX_OF[ENT_DATA[q]] < 0) and (k < ENT_REPL_MAX) do
+      begin
+        raw[k] := Byte(HexVal(ENT_DATA[q]) * 16 + HexVal(ENT_DATA[q + 1]));
+        Inc(k);
+        Inc(q, 2);
+      end;
+      SetLength(ARepl, k);
+      if k > 0 then Move(raw, ARepl[1], k);
+      Exit(True);
+    end;
+    if cmp > 0 then Exit(False);   { sorted run: the name cannot come later }
+    { step over ENT_SEP and the hex field to the next PREFIXCHAR }
+    while (p <= L) and (ENT_PREFIX_OF[ENT_DATA[p]] < 0) do Inc(p);
   end;
 end;
 
@@ -2004,7 +2071,6 @@ var
   name: string;
   ok: Boolean;
   ch: Char;
-  idx: Integer;
 begin
   Result := 0;
   Value := '';
@@ -2055,9 +2121,7 @@ begin
     Inc(j);
   end;
   if (j > Length(S)) or (S[j] <> ';') then Exit(0);
-  idx := FindEntity(name);
-  if idx < 0 then Exit(0);
-  Value := gEntRepls[idx];
+  if not EntityLookup(name, Value) then Exit(0);
   Result := j - pos + 1;
 end;
 
