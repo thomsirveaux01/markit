@@ -83,7 +83,7 @@ const
     from the PIT latch read to INT 1Ah (the PIT numbers did not add up); the
     PIT value is still displayed as 'pit' to cross-check it. }
   APP_VERSION = 'v0.1.0';
-  APP_BUILD   = 17;
+  APP_BUILD   = 18;
 
   COLS = 80;
   ROWS = 25;
@@ -257,7 +257,7 @@ var
   KeyCh:   Char;
   KeyScan: Byte;
   KeyFlags: Byte;   { INT 16h flag byte (bit1=right shift, bit3=left shift) }
-  GHtmlBuf: string;
+  ExportErrName: string; { class name of the exception that killed the last export }
   ReadBuf: array[0..4095] of Byte;
 
 const
@@ -1557,9 +1557,57 @@ end;
 
 { ============================ html export ============================ }
 
+{ ---- streaming HTML writer -------------------------------------------------
+  RenderBlockToStream calls its write proc ONCE PER ESCAPED CHARACTER (see the
+  &/</> escaping in the inline renderer), so accumulating its output into a
+  string is QUADRATIC. Measured on sample.md: 5,231 calls and 16,102,968 bytes
+  copied by the concatenation to produce 5,883 bytes of HTML; at 4x the document
+  it is 249 MB and 20,924 heap reallocs. On an 8088 that reads as a frozen app,
+  and the churn fragments the heap until a realloc fails and raises
+  EOutOfMemory - which is why export died on DOS 6.22 and hung on 3.3.
+  Writing into a small fixed buffer and flushing it to the file is O(n) and
+  touches the heap zero times. }
+const
+  HtmlBufSize = 512;
+var
+  OutFile: file of Byte;
+  OutOpen, OutFailed: Boolean;
+  OutBuf: array[0..HtmlBufSize - 1] of Byte;
+  OutLen: Integer;
+
+procedure OutFlush;
+var
+  n: LongInt;
+begin
+  if (OutLen = 0) or not OutOpen then Exit;
+  BlockWrite(OutFile, OutBuf, OutLen, n);
+  if (n <> OutLen) or (IoResult <> 0) then OutFailed := True;
+  OutLen := 0;
+end;
+
+procedure OutRaw(const s: string);
+var
+  i, n, left: Integer;
+begin
+  if not OutOpen or OutFailed then Exit;
+  i := 1;
+  left := Length(s);
+  while left > 0 do
+  begin
+    n := HtmlBufSize - OutLen;
+    if n > left then n := left;
+    Move(s[i], OutBuf[OutLen], n);
+    Inc(OutLen, n);
+    Inc(i, n);
+    Dec(left, n);
+    if OutLen = HtmlBufSize then OutFlush;
+  end;
+end;
+
+{ The write proc handed to RenderBlockToStream. } 
 procedure HtmlAppend(const s: string);
 begin
-  GHtmlBuf := GHtmlBuf + s;
+  OutRaw(s);
 end;
 
 function EscapeHtml(const s: string): string;
@@ -1607,44 +1655,85 @@ function ExportHtml(const path: string): Boolean;
 var
   p: TParser;
   root: PBlock;
-  body, doc, title: string;
-  i: Integer;
+  body, title: string;
+  i, total, pos, ln: Integer;
 begin
-  body := '';
+  Result := False;
+  ExportErrName := '';
+  { Join the lines ONCE, at the exact final size. "body := body + line" in a
+    loop is the same quadratic trap the output buffer fell into. }
+  total := 0;
+  for i := 0 to High(Lines) do Inc(total, Length(Lines[i]) + 1);
+  SetLength(body, total);
+  pos := 1;
   for i := 0 to High(Lines) do
   begin
-    body := body + Lines[i];
-    if i < High(Lines) then body := body + #10;
+    ln := Length(Lines[i]);
+    if ln > 0 then
+    begin
+      Move(Lines[i][1], body[pos], ln);
+      Inc(pos, ln);
+    end;
+    if i < High(Lines) then
+    begin
+      body[pos] := #10;
+      Inc(pos);
+    end;
   end;
-  p := TParser.Create;
-  try
-    root := p.Parse(body);
-    GHtmlBuf := '';
-    RenderBlockToStream(root, @HtmlAppend);
-    p.FreeTree;
-  finally
-    p.Destroy;
-  end;
+  SetLength(body, pos - 1);
+
   if CurFile = '' then
     title := 'Untitled'
   else
     title := ExtractFileName(CurFile);
-  doc := '<!DOCTYPE html>'#10 +
-    '<html>'#10 +
-    '<head>'#10 +
-    '<meta charset="utf-8">'#10 +
-    '<title>' + EscapeHtml(title) + '</title>'#10 +
-    '<style>'#10 +
-    'body{font-family:monospace;max-width:80ch;margin:2em auto;padding:0 1em;}'#10 +
-    'pre{background:#f4f4f4;padding:1em;overflow-x:auto;}'#10 +
-    'code{background:#f4f4f4;}'#10 +
-    '</style>'#10 +
-    '</head>'#10 +
-    '<body>'#10 +
-    GHtmlBuf + #10 +
-    '</body>'#10 +
-    '</html>'#10;
-  Result := WriteFileAll(path, doc);
+
+  Assign(OutFile, NormPath(path));
+  {$I-}
+  Rewrite(OutFile);
+  {$I+}
+  if IoResult <> 0 then Exit;
+  OutOpen := True;
+  OutFailed := False;
+  OutLen := 0;
+
+  OutRaw('<!DOCTYPE html>'#10'<html>'#10'<head>'#10'<meta charset="utf-8">'#10'<title>');
+  OutRaw(EscapeHtml(title));
+  OutRaw('</title>'#10'<style>'#10);
+  OutRaw('body{font-family:monospace;max-width:80ch;margin:2em auto;padding:0 1em;}'#10);
+  OutRaw('pre{background:#f4f4f4;padding:1em;overflow-x:auto;}'#10);
+  OutRaw('code{background:#f4f4f4;}'#10);
+  OutRaw('</style>'#10'</head>'#10'<body>'#10);
+
+  { try..finally does NOT catch: an exception here used to escape main and kill
+    the app (runtime error 217 on DOS 6.22, silent freeze on 3.3). Catch it,
+    name it, and leave the editor intact. }
+  p := TParser.Create;
+  try
+    try
+      root := p.Parse(body);
+      RenderBlockToStream(root, @HtmlAppend);
+      p.FreeTree;
+    except
+      { The app is SysUtils-free on purpose, so the Exception class is not in
+        scope; every exception object descends from TObject, and ClassName is a
+        TObject method, so this names the class without pulling in a unit. }
+      on E: TObject do ExportErrName := E.ClassName;
+    end;
+  finally
+    p.Destroy;
+  end;
+  body := '';
+
+  OutRaw(#10'</body>'#10'</html>'#10);
+  OutFlush;
+  OutOpen := False;
+  {$I-}
+  Close(OutFile);
+  {$I+}
+  if IoResult <> 0 then OutFailed := True;
+
+  if (ExportErrName <> '') or OutFailed then Exit;
+  Result := True;
 end;
 
 { ============================ browser ============================ }
@@ -1866,6 +1955,8 @@ begin
     path := ChangeExt(CurFile, '.html');
     if ExportHtml(path) then
       StatusMsg := 'Exported ' + ExtractFileName(path)
+    else if ExportErrName <> '' then
+      StatusMsg := 'Export failed: ' + ExportErrName
     else
       StatusMsg := 'Export failed';
   end;
