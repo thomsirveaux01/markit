@@ -247,16 +247,15 @@ Low value — deprioritise.
 The user already declined −42 KB of tables to keep 652/652. These are the spec, not fat.
 Note the Raw-HTML trio is *code* (not DGROUP), so cutting it does not help the 64 KB data limit.
 
-## Suggested order (each needs its own approval)
-1. **Entity repack + in-place search** — item 1. Helps file, DGROUP headroom, RAM and the input path.
-2. **`-O2 -Os`** with a full VM validation pass.
-3. **Stack probe**, then `-Cs8192` / `{$M}`.
-4. **Document-buffer pooling** — its own project.
+## Suggested order — **REMOVED**
+Work order lives in exactly one place: **`rules.md` → 🧭 MASTER TO-DO**. This document is the
+*measurement record*, not the plan.
 
 Realistic outcome of 1 + 2: **198,240 → ~176–182 KB**, **~101 KB of conventional RAM back**, and
 **~8–14 KB of DGROUP headroom** — without touching compliance, features, or the exception handling.
 
-## Must measure (still never done)
+## Must measure (still never done) — these are *measurements owed*, tracked as **T2 / T13** in the
+master to-do; kept here because they are open questions, not tasks:
 * **Resident conventional-RAM footprint in-guest**: free RAM at prompt → after launch → with
   `SAMPLE.MD` open → **before and after a document containing entities** (isolates item 1).
   **Always record the guest's `CONFIG.SYS` alongside the number.** On 8088 there is no HMA/UMB/XMS/EMS
@@ -309,3 +308,96 @@ Realistic outcome of 1 + 2: **198,240 → ~176–182 KB**, **~101 KB of conventi
   [TSystemCodePage = Word](https://www.freepascal.org/docs-html/rtl/system/tsystemcodepage.html) ·
   [FPC source `fixes_3_2` rtl/inc](https://gitlab.com/freepascal.org/fpc/source/-/tree/fixes_3_2/rtl/inc) ·
   [TDE on the FreeDOS mirror](https://ibiblio.org/pub/micro/pc-stuff/freedos/files/edit/tde/5.1v/)
+
+---
+
+# Size programme — measurement record (2026-11-30, passes 1 and 2)
+
+All numbers are real `-O2 -Os -Xm` DOS builds of **build-19 source in fresh directories [M]**, plus
+the native 652-example harness. **Baseline build 19 = 188,308 B, DGROUP 59,980** (headroom 5,556 of the 64 KB ceiling).
+Working tree: `~/markit-size-2026-11-30/` (local, deliberately **not** Dropbox) — `variants/<name>/`
+complete buildable trees, `ablations/`, `tables/`, `generators/`, `logs/` (maps + build logs).
+Rig scripts live in the container at `/root/p2/` (`build.sh`, `dg.py`, `syms.py`, `graph.py`,
+`who.py`, `netdiff.py`) — **the container is throwaway; copy these out if the programme continues.**
+
+## Measured, zero behaviour change
+| variant | size | Δ | DGROUP | 652 | note |
+|---|---|---|---|---|---|
+| `cfr` case-fold → arithmetic ranges | 179,608 | −8,700 | — | ✅ | proven exhaustively |
+| `psfull` P/S → full-coverage range table | 188,312 | **+4** | 61,856 | ✅ | astral coverage is free |
+| **`bothfull`** = cfr + psfull | **179,612** | **−8,696** | **52,740** | ✅ | **recommended** |
+| `blobtags` `IsBlockTagName` → `|`-blob + `Pos` | 187,418 | −890 | 59,202 | ✅ | also −778 DGROUP |
+| `htmlbt` `HtmlBlockType` type-6 dedup | 188,020 | −288 | 59,980 | ✅ | |
+| `declass` `class` → `object` | 187,720 | −588 | 59,712 | ✅ | net −267 by symbol diff |
+| `noexcept` bare `except` | 187,922 | −386 | 59,994 | — | loses class name |
+| **`dcne`** declass + noexcept | **184,718** | **−3,590** | 59,590 | — | **conditional** |
+| `norefdef1` step 8 → `TryRefDefAt` | 186,244 | −2,064 | 59,980 | ❌ 651 | fails example 210 |
+| `both` (P/S trimmed to BMP-only) | 178,308 | −10,000 | 51,660 | ✅ | **rejected — behaviour change** |
+
+* **Case folding → arithmetic range encoding, −8,700 B.** The 1,559-entry UAX#15 table is really
+  **198 arithmetic ranges** (`folded = cp + delta`, stride 1 or 2; 186 BMP + 12 astral) **+ 104
+  exception folds**: 11,622 B → **2,505 B**. **Proven equivalent exhaustively over all 131,072 code
+  points U+0000…U+1FFFF** — 0 mismatches, 0 false folds, ranges disjoint (the old table's code-point
+  field is 17 bits, so U+1FFFF is its ceiling anyway).
+* **Punctuation/symbol → range table, full Unicode, net −4 B.** `IsPunctOrSymbolCP` is a 334-clause
+  boolean expression costing **2,335 B of code**; as sorted `Word` (199 BMP ranges) + `LongWord`
+  (135 astral ranges) tables it is **1,876 B of data**. **Astral coverage is FREE once the data is a
+  range table** — trimming it buys only 1,304 B more and *does* change behaviour (`_a_`+U+1F600 →
+  `<em>a</em>😀` full vs literal `_a_😀` trimmed). Rejected.
+* **Entity blob hex → raw bytes: −6,216 B [A]**, all 2,125 entities kept; length-driven walk replaces
+  sentinel scanning. Bit-packing the 12-bit header adds ~1,062 B more.
+* **`IsBlockTagName`** — see item 6. **Best bytes-per-risk in the whole programme.**
+* **The class tax is an interaction, not a lever.** De-classing alone is −588 B, *not* the 3.4–4.5 KB
+  a two-trivial-class probe suggested: `VMT_$SYSTEM_$$_TOBJECT` is linked anyway — pulled by
+  **`ExportHtml`'s `on E: TObject` / `E.ClassName`** — and that VMT references `Dispatch`,
+  `DispatchStr`, `NewInstance`, `Destroy`, `CleanupInstance`, `InitInterfacePointers`, `ToString`,
+  `Equals`, `GetHashCode`, `SafeCallException`, `AfterConstruction`, `BeforeDestruction`,
+  `FreeInstance`. Only removing **both** the classes *and* the `TObject` clause frees them
+  (truly-unlinked 5,215 B − newly-linked 2,215 B = net 3,000 B). **A bare `except` still catches
+  runtime errors** (verified natively: divide-by-zero → `TRUE`; `fpc_raiseexception` 244,
+  `HANDLE_I8086_ERROR` 275, `PUSHEXCEPT*` 590, `FPC_RUNERROR` 88 all stay linked) — the only loss is
+  naming the exception class.
+* **`TryRefDefAt` unification is not a delete-one-call job.** Naive routing fails spec **example 210**
+  (`[foo]: /url` + `"title" ok` → `<p>&quot;title&quot; ok</p>`): `TryLinkRefDef` is single-line/`Boolean`,
+  `TryRefDefAt` returns a next-line index, and `OpenNewBlocks` cannot tell `Parse` to skip lines.
+* **`fpc_ansistr_concat_multi` 1,167 B** — sole referencers are our own objects (`RenderBlock` +
+  nine `markit` members). `a+b+c` → `(a+b)+c` is semantically identical and calls the 2-operand
+  helper, but **all ~12 sites must change in one step or nothing unlinks**. `shortstr_concat_multi`
+  (482) is also referenced by `dos0s30.o`/`system0s64.o`, so it may be unreachable by us.
+* **The RTL is multi-source: single-site kills are weak.** Of 39.6 KB of RTL, only **2,013 B** is
+  referenced by exactly one of our objects. Biggest helper `SYSREALLOCMEM` 2,412.
+  `SETUP_ARGUMENTS` 961 + `SETUP_ENVIRONMENT` 289 are pulled **only** by `ParamCount`/`ParamStr` in
+  `_main` (~1.25 KB, but changes quoting semantics — declined).
+* **Flag sweep is dry:** `-O3 -Os` −32; `-Cr- -Co- -Ci-` −128 (removes checking we need); `-G/-Gn/-Ga/-Gh/-Gr`
+  **all fail on i8086**; `-Cg-`, `-b-` no change.
+* **Not ours to cut:** RTL Unicode/widestring machinery (2,801 B) and the text-output family are
+  pulled by the RTL's own startup and runtime-error printer; our sources contain no `WriteLn`,
+  `SetCodePage`, `UTF8Encode` or `UnicodeString`. Only untyped-file I/O (≈ 1,800 B) is ours.
+
+## Price list — what each *feature cut* costs (native 652 ablations)
+case fold → ASCII-only: **2** (206, 540) · punct-or-symbol → ASCII-only: **1** (354) · drop *named*
+entities: **7** (25, 32, 33, 34, 41, 503, 506) · drop all entities: **13** · drop URL `%%`-encoding:
+16 · inline raw HTML: 27 · HTML blocks: 46 · all HTML: 72 · link reference definitions: 77.
+Context: **only 14 of 652 examples contain any non-ASCII byte**; the spec uses **12 real named
+entities**. **None of these cuts is in the plan.**
+
+## Corrections to earlier estimates
+* **`FindRef` "duplicated verbatim, −280 B" is WRONG — it costs nothing.** `TParser.FindRef` is
+  absent from the link map; smartlinking already discards the unreferenced copy. **General rule: if a
+  copy is unreachable it is already free — test before estimating any "duplicate code" saving.**
+  Duplicate-grammar total revised ≈ −6,000 → **≈ −5,700 B** (the two HTML pairs and the code-span
+  pair *are* both linked, so those remain live).
+* **Item 6 overturned** (blob rewrite worth −890/−778, not "a few hundred bytes").
+* **Item 5 amended** (the lever is the exception *clause*, not removing the `try` blocks).
+* De-classing 3.4–4.5 KB → **−588 B**; the probe lacked an exception handler.
+
+## Methodology (pass 2) — three map traps that cost an hour
+* The map's **reference graph** is in the **`Removing unreferenced sections`** block
+  (`Keeping <obj>(<section>) N references` then `References <SYM> in <archive>(<member>)(<seg>)`),
+  **not** in `Archive member included because of file (symbol)` — parsing the latter attributes every
+  reference to one member and gives nonsense.
+* Symbol names appear in **mixed case** for the same symbol → compare case-insensitively.
+* Always report the **net** (truly-unlinked minus newly-linked): `declass` looked like −4,756 B gross
+  but is **−267 B net**, because constructors reappear under a different mangled name.
+* Plus the standing rules: **fresh directory per build** (stale `.ppu` produced a bogus −7,256 B twice),
+  `-Xm` takes no filename, and re-run the exhaustive equivalence check for any table re-encoding.
