@@ -1,0 +1,22 @@
+# --- macOS ---
+.DS_Store
+
+# --- FPC / build artefacts (all reproducible from source) ---
+*.ppu
+*.o
+*.a
+*.compiled
+*.lps
+*.lpi
+*.exe
+*.map
+link.map
+out/
+
+# --- Emulator disk images: large binaries, not source ---
+# VM disks are user-managed and change outside this repo; the .DSK images are
+# built by the deploy workflow (see rules.md). Re-add deliberately with:
+#   git add -f markit35.DSK
+*.vhd
+*.DSK
+*.img

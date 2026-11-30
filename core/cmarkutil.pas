@@ -1,0 +1,405 @@
+(*!
+ * cmarkutil.pas — char / string / UTF-8 / case-folding helpers for the
+ * CommonMark parser core. Split out of cmark.pas so the DOS large-model
+ * (far data) build keeps every code segment under the 16-bit 64KB limit.
+ * Self-contained: no cmark types, SysUtils-free.
+ *!*)
+{$mode objfpc}{$H+}
+unit cmarkutil;
+
+interface
+
+function IsSpace(c: Char): Boolean;
+function IsBlankChar(c: Char): Boolean;
+function IsPunct(c: Char): Boolean;
+function IsDigit(c: Char): Boolean;
+function IsAlpha(c: Char): Boolean;
+function IndentFrom(const S: string; SC: Integer): Integer;
+function StripCols(const S: string; SC, N: Integer): string;
+function StripSpacesUpTo(const S: string; N: Integer): string;
+function TrimRight(const S: string): string;
+function TrimLeft(const S: string): string;
+function TrimStr(const S: string): string;
+function IsBlankLine(const S: string): Boolean;
+function IntToStrLocal(v: LongInt): string;
+function IsHexDigit(c: Char): Boolean;
+function IsAlnum(c: Char): Boolean;
+function HexVal(c: Char): Integer;
+function ValidCodePoint(code: LongInt): Boolean;
+function CodePointToUtf8(code: LongInt): string;
+function DecodeUtf8Char(const S: string; pos: Integer; out code: LongInt;
+  out len: Integer): Boolean;
+function CaseFold(const S: string): string;
+function NormalizeLabel(const S: string): string;
+function IsSpaceCP(cp: LongInt): Boolean;
+function IsPunctOrSymbolCP(cp: Integer): Boolean;
+
+implementation
+
+{ UAX#15 full case-folding table (cmark 0.31.2 src/case_fold.inc). } 
+{$I casefold.inc}
+
+{ ===================== char / string helpers ===================== }
+
+function IsSpace(c: Char): Boolean;
+begin
+  Result := (c = ' ') or (c = #9) or (c = #10) or (c = #13) or (c = #146);
+end;
+
+function IsBlankChar(c: Char): Boolean;
+begin
+  Result := (c = ' ') or (c = #9);
+end;
+
+function IsPunct(c: Char): Boolean;
+var
+  b: Byte;
+begin
+  { Full ASCII punctuation set (CommonMark's set is a Unicode superset; the
+    high-byte range is a known v1 simplification). Ranges:
+    21-2F !"#$%&'()*+,-./  3A-3F :;<=>?  40 @  5B-60 [\\]^_`  7B-7E {|}~ } 
+  b := Ord(c);
+  Result := (b in [$21..$2F]) or (b in [$3A..$3F]) or (b = $40) or
+            (b in [$5B..$60]) or (b in [$7B..$7E]);
+end;
+
+{ Unicode whitespace + P/S category (cmark 0.31.2 utf8.c), for emphasis. }
+{$I punctsym.inc}
+
+function IsDigit(c: Char): Boolean;
+begin
+  Result := c in ['0'..'9'];
+end;
+
+function IsAlpha(c: Char): Boolean;
+begin
+  Result := (c in ['a'..'z','A'..'Z']);
+end;
+
+{ Columns of leading whitespace in S, where S starts at absolute column SC
+  (tabs expand to the next tab stop of 4 from the absolute column). } 
+function IndentFrom(const S: string; SC: Integer): Integer;
+var
+  i, c: Integer;
+begin
+  c := SC - 1; i := 1;
+  while i <= Length(S) do
+  begin
+    if S[i] = ' ' then Inc(c)
+    else if S[i] = #9 then c := ((c div 4) + 1) * 4
+    else Break;
+    Inc(i);
+  end;
+  Result := c - (SC - 1);
+end;
+
+{ Strip exactly N columns of leading whitespace from S (S starts at absolute
+  column SC). A tab that straddles the strip boundary is replaced by the
+  spaces it would occupy after the boundary. Requires IndentFrom(S, SC) >= N. } 
+function StripCols(const S: string; SC, N: Integer): string;
+var
+  i, c, tabEnd, boundary: Integer;
+begin
+  if N <= 0 then Exit(S);
+  boundary := (SC - 1) + N;
+  i := 1; c := SC - 1;
+  while i <= Length(S) do
+  begin
+    if c >= boundary then
+    begin
+      Result := Copy(S, i, Length(S) - i + 1);
+      Exit;
+    end;
+    if S[i] = #9 then
+    begin
+      tabEnd := ((c div 4) + 1) * 4;
+      if tabEnd <= boundary then
+      begin
+        c := tabEnd;
+        Inc(i);
+      end
+      else
+      begin
+        Result := StringOfChar(' ', tabEnd - boundary) +
+                 Copy(S, i + 1, Length(S) - i);
+        Exit;
+      end;
+    end
+    else
+    begin
+      Inc(c);
+      Inc(i);
+    end;
+  end;
+  Result := '';
+end;
+
+{ Strip up to N leading SPACES (tabs do not count) from S. } 
+function StripSpacesUpTo(const S: string; N: Integer): string;
+var
+  i, cnt: Integer;
+begin
+  i := 1; cnt := 0;
+  while (i <= Length(S)) and (S[i] = ' ') and (cnt < N) do begin Inc(i); Inc(cnt); end;
+  Result := Copy(S, i, Length(S) - i + 1);
+end;
+
+function TrimRight(const S: string): string;
+var
+  i: Integer;
+begin
+  i := Length(S);
+  while (i > 0) and IsBlankChar(S[i]) do Dec(i);
+  Result := Copy(S, 1, i);
+end;
+
+function TrimLeft(const S: string): string;
+var
+  i: Integer;
+begin
+  i := 1;
+  while (i <= Length(S)) and IsBlankChar(S[i]) do Inc(i);
+  if i > Length(S) then Result := '' else Result := Copy(S, i, Length(S) - i + 1);
+end;
+
+function TrimStr(const S: string): string;
+begin
+  Result := TrimRight(TrimLeft(S));
+end;
+
+function IsBlankLine(const S: string): Boolean;
+var
+  i: Integer;
+begin
+  for i := 1 to Length(S) do
+    if not IsBlankChar(S[i]) then Exit(False);
+  Result := True;
+end;
+
+function IntToStrLocal(v: LongInt): string;
+var
+  buf: array[0..20] of Char;
+  i: Integer;
+  neg: Boolean;
+begin
+  if v = 0 then Exit('0');
+  neg := v < 0;
+  if neg then v := -v;
+  i := 0;
+  while v > 0 do
+  begin
+    buf[i] := Char(Ord('0') + (v mod 10));
+    v := v div 10;
+    Inc(i);
+  end;
+  Result := '';
+  if neg then Result := Result + '-';
+  while i > 0 do
+  begin
+    Dec(i);
+    Result := Result + buf[i];
+  end;
+end;
+
+function IsHexDigit(c: Char): Boolean;
+begin
+  Result := (c in ['0'..'9','a'..'f','A'..'F']);
+end;
+
+function IsAlnum(c: Char): Boolean;
+begin
+  Result := (c in ['0'..'9','a'..'z','A'..'Z']);
+end;
+
+function HexVal(c: Char): Integer;
+begin
+  if (c >= '0') and (c <= '9') then Result := Ord(c) - Ord('0')
+  else if (c >= 'a') and (c <= 'f') then Result := Ord(c) - Ord('a') + 10
+  else if (c >= 'A') and (c <= 'F') then Result := Ord(c) - Ord('A') + 10
+  else Result := 0;
+end;
+
+{ True if code is a valid Unicode code point (0..U+10FFFF, not a surrogate). } 
+function ValidCodePoint(code: LongInt): Boolean;
+begin
+  Result := (code >= 0) and (code <= $10FFFF) and
+            not ((code >= $D800) and (code <= $DFFF));
+end;
+
+{ Encode a Unicode code point as UTF-8 bytes in a (byte) string. } 
+function CodePointToUtf8(code: LongInt): string;
+var
+  s: AnsiString;
+begin
+  s := '';
+  if code < 128 then
+    s := s + AnsiChar(code)
+  else if code < 2048 then
+  begin
+    s := s + AnsiChar($C0 + (code shr 6));
+    s := s + AnsiChar($80 + (code and $3F));
+  end
+  else if code < 65536 then
+  begin
+    s := s + AnsiChar($E0 + (code shr 12));
+    s := s + AnsiChar($80 + ((code shr 6) and $3F));
+    s := s + AnsiChar($80 + (code and $3F));
+  end
+  else
+  begin
+    s := s + AnsiChar($F0 + (code shr 18));
+    s := s + AnsiChar($80 + ((code shr 12) and $3F));
+    s := s + AnsiChar($80 + ((code shr 6) and $3F));
+    s := s + AnsiChar($80 + (code and $3F));
+  end;
+  Result := s;
+end;
+
+{ Decode one UTF-8 character at S[pos]; sets code and len (bytes consumed).
+  On an invalid sequence, consumes one byte and returns it as the code. } 
+function DecodeUtf8Char(const S: string; pos: Integer; out code: LongInt;
+  out len: Integer): Boolean;
+var
+  b: Byte;
+begin
+  Result := False;
+  if pos > Length(S) then Exit(False);
+  b := Ord(S[pos]);
+  if b < $80 then
+  begin
+    code := b; len := 1; Result := True; Exit;
+  end;
+  if (b >= $C0) and (b < $E0) then
+  begin
+    if (pos + 1 > Length(S)) or ((Ord(S[pos+1]) and $C0) <> $80) then
+    begin code := b; len := 1; Result := True; Exit; end;
+    code := LongInt((b and $1F) shl 6) or LongInt(Ord(S[pos+1]) and $3F);
+    len := 2; Result := True; Exit;
+  end;
+  if (b >= $E0) and (b < $F0) then
+  begin
+    if (pos + 2 > Length(S)) or ((Ord(S[pos+1]) and $C0) <> $80) or
+       ((Ord(S[pos+2]) and $C0) <> $80) then
+    begin code := b; len := 1; Result := True; Exit; end;
+    code := LongInt((b and $0F) shl 12) or LongInt((Ord(S[pos+1]) and $3F) shl 6) or
+            LongInt(Ord(S[pos+2]) and $3F);
+    len := 3; Result := True; Exit;
+  end;
+  if (b >= $F0) and (b < $F8) then
+  begin
+    if (pos + 3 > Length(S)) or ((Ord(S[pos+1]) and $C0) <> $80) or
+       ((Ord(S[pos+2]) and $C0) <> $80) or ((Ord(S[pos+3]) and $C0) <> $80) then
+    begin code := b; len := 1; Result := True; Exit; end;
+    code := LongInt((b and $07) shl 18) or LongInt((Ord(S[pos+1]) and $3F) shl 12) or
+            LongInt((Ord(S[pos+2]) and $3F) shl 6) or LongInt(Ord(S[pos+3]) and $3F);
+    len := 4; Result := True; Exit;
+  end;
+  { invalid leading byte: consume one byte } 
+  code := b; len := 1; Result := True;
+end;
+
+{ UAX#15 full case folding (cmark_utf8proc_case_fold). ASCII A-Z fold to a-z;
+  code points >= U+20000 copy through; the rest are looked up in CFTable. } 
+function CaseFold(const S: string): string;
+var
+  i, len, lo, hi, mid: Integer;
+  code: LongInt;
+  key: LongWord;
+  entry: LongWord;
+  found: Boolean;
+  r: Integer;
+begin
+  Result := '';
+  i := 1;
+  while i <= Length(S) do
+  begin
+    if not DecodeUtf8Char(S, i, code, len) then
+    begin
+      Result := Result + S[i];
+      Inc(i);
+      Continue;
+    end;
+    if (code >= Ord('A')) and (code <= Ord('Z')) then
+    begin
+      Result := Result + Char(Ord('a') + (code - Ord('A')));
+    end
+    else if code >= $20000 then
+    begin
+      Result := Result + Copy(S, i, len);
+    end
+    else
+    begin
+      key := LongWord(code);
+      lo := 0; hi := CFTableSize - 1;
+      found := False;
+      while lo <= hi do
+      begin
+        mid := (lo + hi) div 2;
+        entry := CFTable[mid];
+        if (entry and $1FFFF) < key then
+          lo := mid + 1
+        else if (entry and $1FFFF) > key then
+          hi := mid - 1
+        else
+        begin
+          found := True;
+          Break;
+        end;
+      end;
+      if found then
+      begin
+        for r := 0 to (entry shr 29) - 1 do
+          Result := Result + AnsiChar(CFRepl[((entry shr 17) and $FFF) * 2 + r]);
+      end
+      else
+      begin
+        Result := Result + Copy(S, i, len);
+      end;
+    end;
+    Inc(i, len);
+  end;
+end;
+
+{ Normalize a link-reference label the way cmark does (normalize_reference):
+  case fold, trim, collapse internal whitespace runs to a single space.
+  Returns '' if the label is empty or all whitespace. } 
+function NormalizeLabel(const S: string): string;
+var
+  i, w: Integer;
+  folded: string;
+  lastSpace: Boolean;
+  function IsWS(c: Char): Boolean;
+  begin
+    Result := c in [' ', #9, #10, #11, #12, #13];
+  end;
+begin
+  folded := CaseFold(S);
+  i := 1;
+  while (i <= Length(folded)) and IsWS(folded[i]) do Inc(i);
+  Result := Copy(folded, i, Length(folded) - i + 1);
+  i := Length(Result);
+  while (i > 0) and IsWS(Result[i]) do Dec(i);
+  SetLength(Result, i);
+  lastSpace := False;
+  w := 0;
+  for i := 1 to Length(Result) do
+  begin
+    if IsWS(Result[i]) then
+    begin
+      if not lastSpace then
+      begin
+        Inc(w);
+        Result[w] := ' ';
+        lastSpace := True;
+      end;
+    end
+    else
+    begin
+      Inc(w);
+      Result[w] := Result[i];
+      lastSpace := False;
+    end;
+  end;
+  SetLength(Result, w);
+end;
+end.
