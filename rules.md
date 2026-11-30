@@ -51,11 +51,19 @@ When asked for a screenshot of the DOS screen:
 - **Sizes:** build 16 = **198,240 B** (code 139,495 + data 49,902). Deployed build 9 = 192,440 B. Growth is +3.0% over 7 builds. Full breakdown in *Binary composition + performance*.
 - **Floppy state:** `markit35.DSK` = **build 9** — exactly `MARKIT.EXE` (192,440 B) + `SAMPLE.MD` (5,408 B), md5 `5fffa3d7b57e41b610131067f0ff3def`, Dropbox and container `/dos/` in sync. `mktest.DSK` = the VM **scratch** floppy (never the deploy image; carries build 16 plus diagnostic programs).
 - **Nothing is running:** container `dosbox-test` **stopped**, all agent 86Box VMs **killed**, 86Box manager and the user's own VMs untouched. GPU free.
-- **Repo:** no Git repository in the working dir (no version control — be careful with destructive edits; take backups before overwriting).
+- **Repo:** **local Git repository** (added 2026-11-30, branch `main`, **no remote — nothing is pushed**). First commit `c3e3359` = source state at build 16. See *Version control* below.
 - **Working rules for every agent here:** verify a claim against a primary source before recording it; never present an assumed baseline or an unverified inference as a measurement; change only what was approved; never touch VM or emulator configuration.
 
 ## Repo layout
 `core/` shared FPC engine (platform-agnostic) · `dos/` DOS front-end (`dos/markit.pas`) · `win/` (planned) · `tests/` CommonMark conformance harness · `build/` (`fail_baseline.txt` = original 147-failure baseline) · `tools/` · `docs/` · `sample.md` the test document (ships on the floppy as `SAMPLE.MD`) · user-managed VM disks (`.vhd`) — **list the working dir for the current set; names change, don't assume one** · `markit35.DSK` deploy floppy · `mktest.DSK` scratch floppy · `rules.md` this file.
+
+## Version control (Git — added 2026-11-30, USER-APPROVED)
+- **Local only. Branch `main`, no remote configured — never `push`, never rewrite history, never revert changes you did not make.** No branch unless the user asks (prefix new branches `bionic/`).
+- **Commit after each verified change** — a fix confirmed in a VM, a deploy, a `rules.md` rewrite — so every step has a rollback point. Name the build number and what was verified in the message.
+- **`.gitignore` deliberately excludes:** emulator disk images (`*.vhd`, `*.DSK`, `*.img` — ~7 MB; VM disks are the user's and change outside the repo, the `.DSK` images are produced by the deploy workflow) and build artefacts (`*.ppu *.o *.a *.exe *.map *.compiled`, all reproducible from the compile recipe). If the user ever wants a deploy snapshot versioned: `git add -f markit35.DSK`.
+- The repo lives **inside Dropbox — the user approved this**; expect brief sync churn after commits. Do not move it.
+- There is **no history before 2026-11-30**; commit `c3e3359` is the only record of the pre-Git state.
+- Destructive commands (`reset --hard`, `checkout --`, `clean -fd`) remain banned, same as VM configs — the worktree may hold changes you did not make.
 
 ## Deploy workflow + versioning (USER-DEFINED; PROVEN)
 - **Hand-test floppy:** `markit35.DSK`, a 1.44 MB 3.5" HD image — how the USER hand-tests the app in their own VMs. Canonical copy in the working dir; working copy in the container at `/dos/markit35.DSK`.
@@ -246,4 +254,5 @@ fpc -Fu<abs-core> -Fu<abs-tests> -FE/tmp/cm_check <abs>/tests/cm_test.pas && ./c
 - 2026-11-29: **User** granted use of 86Box agent VMs (a specific set was named then; **the user has since changed the VM set — the old names are stale, ask for the current ones**). Only agent-designated VMs are ours; the 86Box app and the user's own VMs are off-limits.
 - 2026-11-29: **User** order — **never modify VM configuration**. Absolute, no exceptions.
 - 2026-11-30: **User** order — MS-DOS/retro technical reference material is removed from this file and must not be reconstructed from memory.
+- 2026-11-30: **User** approved a **local Git repository** in the working dir (branch `main`, no remote, nothing pushed) and confirmed the repo may live inside Dropbox.
 - 2026-11-30: **User** order — the VM set has been changed by the user; every specific 86Box VM identity, guest disk and drive mapping has been deleted from this file. **Ask which VMs are available** before any VM work. VM configs and disks remain read-only/untouched as per the orders above.
