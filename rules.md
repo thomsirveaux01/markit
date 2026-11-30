@@ -17,6 +17,7 @@
 - The user is **impatient with long operations** — short timeouts, batch your work, concise replies, no needless pausing. If an approach fails twice, stop, re-read this file, and change strategy rather than looping.
 - **⏱ Wait protocol for MS-DOS commands (USER-DEFINED, 2026-11-30 — the user had to ask twice).** Never block for minutes on a DOS command, an injected keystroke, or an emulator/API call. **Use 10-second waits**, and if the command hasn't visibly completed, **retry twice more (3 × 10 s, 30 s total) and then report the state with a screenshot** — do NOT escalate to 30/45/60/120 s sleeps. Applies to the container REST API and the 86Box System Events loop. A long `sleep` inside a bridge pipe blocks the whole call for that duration and just looks hung (a `sleep 50` bridge call got cancelled this way). Pattern: start the call in the background writing to a file, then poll that file every 10 s, max 3 polls.
 - **Do not edit anything under `~/.lmstudio/` with file tools** — it is protected and the refusal cannot be worked around; don't route around it with shell writes. Global skills are managed with `bionic_tool(name="skill.install", args=["--skill-folder-path", "<staged folder in the scratchpad>"])`, which validates, overwrites, and asks the user to approve.
+- **⛔ Typing into an 86Box VM STEALS THE USER'S KEYBOARD — the user has complained repeatedly.** The only working input path activates 86Box for the whole burst, and when the activation does not stick, the keystrokes land in whatever window the user has focused (their editor, their chat). Consequences, all learned by hurting the user: **never batch a multi-command run**; type at most one short line, screenshot it, **read back the echoed command line and confirm it is correct BEFORE sending Enter**, then continue. Never type while the user might be typing. **Prefer the headless DOSBox container for everything that does not need real hardware** (see "Choosing the harness" below) — it needs no keyboard and no focus at all. If a VM run is unavoidable, say so in advance and ask for a hands-off window.
 
 ## What this file deliberately does NOT contain
 - **No MS-DOS / retro-hardware programming reference** — no interrupt tables, BIOS Data Area offsets, adapter registers, real-mode minutiae. That material was removed on 2026-11-30 because it could not be trusted to be free of errors. **Do not re-add any of it from memory.** When a task genuinely needs it, look it up in a primary source and cite it.
@@ -24,6 +25,27 @@
 - **Which 86Box VMs exist, and their names, guest disks, drive mappings and hardware specs** — the user owns and changes the VM set, so the previously recorded identities were deleted on 2026-11-30 and would now be wrong. **Ask the user which VMs are available for a test** and confirm drive letters in-guest rather than reading them off this file. The *method* of driving a VM (below) is recorded; the *targets* are not.
 - **Implementation detail and the reasoning behind specific code choices** lives in the comments in `dos/markit.pas` and `core/*.pas`. The code is the source of truth for how the app works. If a behaviour looks wrong, read the code, then verify against a primary source before changing it.
 - **Claims about what real hardware does.** Anything here describing an outcome ("renders correctly on CGA", "verified on the real VM") is a test result, not a hardware explanation.
+
+## Choosing the harness: DOSBox container vs 86Box VM (USER-DEFINED, 2026-11-30)
+**Default to the container.** It is faster, it is cycle-inaccurate and display-unreliable, and it costs the user nothing. Reach for the VM only for the things it is the only witness to.
+
+**Use the DOSBox container (`dosbox-test`) when the question is about *logic*, not hardware:**
+- compiling / cross-compiling, size measurement, link maps, `-Xm` symbolisation;
+- CommonMark conformance runs, parser/renderer logic, differential output checks;
+- file I/O behaviour, path handling, browser/dialog logic;
+- any repeatable measurement you will take many times;
+- reading the guest screen as **text** (`POST`/`GET` REST, `bash /root/screen.sh`) — no screenshots at all.
+Container caveats: **never** trust it for display/attribute fidelity (see gotcha 20); it is a 386+ class machine, so **never** take timing or memory numbers from it; **observed 2026-11-30 and unexplained — a running app that reads keys itself (INT 16h / direct video) did not respond to injected keys at all in headless DOSBox** (Esc and F1 both ignored, while the same injection worked fine at the DOS prompt). Treat the container as **unusable for in-app keyboard interaction** until someone proves otherwise.
+
+**Use a real 86Box agent VM when the question is about *the machine*:**
+- performance and latency (typing feel, boot time, redraw cost) — only a cycle-accurate 8088 tells the truth;
+- real adapter rendering: CGA / EGA / mono, mode setting and restore;
+- keyboard behaviour the BIOS owns (bare Alt, extended scancodes, the ring buffer);
+- **validation immediately before a deploy** — nothing goes on the hand-test floppy that has not run here;
+- conventional-RAM numbers under the real memory map.
+VM cost, stated plainly: **~30 s to a prompt, ~14 s to launch the app from floppy, and it takes the user's keyboard for the duration of every burst.**
+
+**Neither, when possible:** a native build on the Mac (`fpc`, already permitted) is the fastest way to test engine logic — build it with `-Cr -Co -Ci` (range, overflow, IOResult checking) to catch latent bugs the DOS build never checks. That is how the engine was cleared as a suspect in the export crash.
 
 ## Screenshot preference (USER-DEFINED — follow EXACTLY; the user has had to ask repeatedly)
 **For an 86Box VM use Step 3 of the agent loop below** (region capture + 4× nearest-neighbour upscale). That is readable at the user's current window size — **do not ask the user to resize, move, or focus the window.** The numbered steps below are the DOSBox-container path.
@@ -43,6 +65,21 @@ When asked for a screenshot of the DOS screen:
 - **Min specs — Windows:** Win95 OSR2.5+, 386, **8 MB RAM**, 800×600 minimum.
 - **Core features (both platforms where possible):** open `.md` from other apps; plain + WYSIWYG views; `.txt`/`.html` import/export; `.doc`/`.rtf` import (optional); autosave; user-selectable persisted Markdown flavour; native-feel keyboard **and** mouse; persistent working directory.
 - **Principles:** prefer battle-tested code over hand-rolling; hand-roll only where nothing fits and document why. Keep the core unified and portable; platform code in thin adapters.
+
+## ⛔ OPEN BUG — HTML export crashes / freezes the app (2026-11-30; blocks the RAM work)
+**Behaviour differs by DOS version, and that difference is itself the main clue:**
+- **MS-DOS 6.22 (user's own 86Box VM): `Runtime error 217 at $2820:2AEF`** plus a stack trace.
+- **MS-DOS 3.3: the app just FREEZES, silently, no message.**
+
+A failure that *prints* on one DOS and *wedges silently* on another is the classic signature of **heap exhaustion inside the exception path**: raising costs an allocation for the exception object and its message, that allocation fails, the RTL re-raises, and the handler dies in a loop. The trace supports it — it runs through **`fpc_reraise`**, i.e. a *second* raise, not the first.
+
+Symbolised from a `-Xm` map of the byte-identical binary (method in *Symbolising a DOS crash address*): `DoUnhandledException` ← `fpc_reraise` ← `_main` — **the exception escapes `main`**, killing the process on 6.22 and wedging it on 3.3.
+- **The engine is cleared as the culprit.** A native Mac build of exactly `ExportHtml`'s engine path (parse + `RenderBlockToStream` of `sample.md`), compiled with `-Cr -Co -Ci` (range, overflow, IOResult checking on), runs clean: 129 lines → 5,883 B of HTML. So this is a **DOS-runtime memory failure at 640 KB**, not a parser bug.
+- **Structural defect, independent of root cause:** `ExportHtml` wraps parse/render in **`try..finally`**, which does **not** catch (only `WriteFileAll` has a `try..except`). Any exception in that path kills the editor instead of showing "Export failed". Export was also the code path *never* verified end-to-end.
+- **Why it blocks the size programme:** the export path is the **only** caller of the entity table, so until export runs, the ~101 KB entity-repack RAM saving cannot be measured at all.
+- **The export path is the most memory-hostile code in the app:** it simultaneously holds the document as an array of lines, a full `body` copy, the parse tree, `GHtmlBuf`, and then a second full `doc` copy — and it builds `GHtmlBuf` with `GHtmlBuf := GHtmlBuf + S` once per inline token, which is O(n²) allocation churn with a ~2× transient peak. That is exactly the shape that fails at 640 KB.
+- **Debug it in the container, not the VM:** the container drives the TUI correctly (see container gotcha 24) and costs the user no keyboard. A build that wraps the export in `try..except` and prints `E.ClassName` / `E.Message` will name the exception **on DOS 3.3 itself**, where the freeze is otherwise silent.
+- **Secondary machine worth having: a designated agent clone of the user's DOS 6.22 VM.** It is where this bug *speaks* instead of freezing, and 6.22 usually leaves **less** conventional memory free than 3.3 (more drivers), so an OOM-class bug should reproduce there sooner and more reliably. It is a **compatibility** target, not the primary one — the min spec stays MS-DOS 3.3 on an 8088.
 
 ## Current state (2026-11-30, end of session)
 - **Source: `dos/markit.pas` at `APP_BUILD = 17` — NOT deployed. The hand-test floppy still holds build 9.** The build number advances per *compile*, so "build N" ≠ "deployed".
@@ -122,6 +159,10 @@ When asked for a screenshot of the DOS screen:
 17. **`POST /api/v1/drive/swap {"drive":"A","image":"/abs/path"}` mounts or swaps a drive image** without a reboot.
 18. **An empty B: with A: unmounted causes an infinite "Insert diskette… strike any key" loop** — only recoverable by rebooting DOSBox. Never switch to an absent drive in a script.
 19. **Adapter switching for the emulator:** append a `[dos]` section with `machine=cga|hercules|svga_s3` to the conf (no `[dos]` section exists by default — back it up first, restore when done). Backup at `/root/dosbox-conf-backup.txt`. This is the **container's** DOSBox conf, not any 86Box VM's config.
+21. **`GET /api/v1/video/frame` returns JPEG, not PNG** (starts `FF D8 FF E0` JFIF). The old "strip everything before the `\x89PNG` magic" recipe therefore produced a 1-byte file — save it as `.jpg` and upscale that instead.
+22. **`GET /api/v1/video/text` (and `/root/screen.sh`) show nothing while the app is running** — the app writes directly to the video segment, so read the **frame** for in-app state and the text API only at the DOS prompt. `screen.sh` is a **bash** script: call it as `bash /root/screen.sh`.
+23. **`POST /api/v1/input/*` returns 409 while a previous burst is still draining** — and a rejected keystroke is *silently lost*, which looks exactly like "the guest ignored my key". Wait 10 s, re-send, then confirm on screen that it landed.
+24. **CORRECTION, same day — injected keys DO reach the running app.** Re-tested with plain `markit sample.md`: `esc` exited it cleanly and the text API then showed the `A>` prompt. The "Esc and F1 ignored" observation above was the app **frozen inside a test-only exit probe**, not input failing — the cause was the app, not the harness. **The container is a valid fast loop for driving the TUI**, and the right place to debug the export crash. It also means the earlier `MT16`/`MT17` "no output" was almost certainly the same freeze rather than lost keystrokes.
 20. **This DOSBox does not reproduce real adapter rendering faithfully — treat it as unreliable for display work and trust the real 86Box VM as ground truth.** Measured here: colour mode 3 renders attribute nibbles swapped vs. the standard convention under the default machine type, but rendered both swapped *and* unswapped bytes identically under `machine=cga`; mode-7 reverse video renders on `svga_s3` but not on `machine=hercules`. **Never "fix" display attributes to look right in this DOSBox** — that has broken real hardware before. Frame is 720×400; `?mode=raw` gives the native framebuffer, `rendered` the post-shader image.
 
 ### Snapshot / revert (PROVEN)
@@ -199,6 +240,9 @@ EOF
 - **One character at a time, ~0.25 s apart.** A single `keystroke "type config.sys"` arrived as `tygsys` — the 8088 keyboard ring overflows and characters are silently dropped. Short strings (<10 chars) survive, which is why some tests appeared to work.
 - **Shifted characters are fine here:** `keystroke "dir a:"` delivered the colon correctly and the command ran. (`>` for redirection is expected to behave the same but has not been re-confirmed since this was established.)
 - Enter = `key code 36`; wait 1.5–3 s after Enter before capturing. Alt combos: `keystroke "f" using option down`; arrows 123–126; F-keys f1=122, f10=109.
+- **⛔ `keystroke` with a DIGIT or `.` is silently wrong.** `keystroke "1"` arrives as a **keypad** key, which with NumLock off the guest reads as End/PgDn; the ring overflow then eats neighbouring characters too. Proven the hard way: `mk16p sample.md` landed as **`mkrp samplemd`**. Use explicit ANSI key codes for those characters and `keystroke` for everything else: `0`=29 `1`=18 `2`=19 `3`=20 `4`=21 `5`=23 `6`=22 `7`=26 `8`=28 `9`=25 `.`=47. (Working typer: `scratchpad/tu/ty.sh <vmpid> <text> enter|noenter`; Alt+letter: `altkey.sh <vmpid> <letter>`; capture: `cap.sh <vmpid> <out>`.)
+- **Read before you write.** Type the line *without* Enter, capture, confirm the echo is character-for-character correct, **then** send Enter. A wrong line typed with Enter appended runs garbage in the guest and can write to a disk.
+- **One line per burst.** Between bursts, look at the screen. If a keystroke does not appear, do not send more — re-activate and re-check, because the extras are going somewhere else on the user's machine.
 
 ### Step 5 — DEAD ENDS. Do not spend a single call on any of these (all re-tested 2026-11-30)
 - **`AXUIElementPostKeyboardEvent`** — including the "focus-free keystrokes" recipe via Xcode `RunCodeSnippet` + `dlsym`: **returns 0 and delivers nothing.** The earlier note claiming it was "proven (`echo hello` landed)" was **wrong** — that keystroke was a *delayed* System Events delivery from an earlier test. Re-tested twice on a fresh VM: `SENT 7 errs=0`, screen unchanged, both with and without the VM frontmost.
@@ -210,7 +254,10 @@ EOF
 - **Do not compare frames by md5 to detect change** — the blinking cursor rewrites the frame. View the PNG.
 
 ### Step 6 — guest-side facts that cost time
-- Diagnostic programs (`MEMPROBE.COM`, `TICKWAIT.COM`, `CPUSPEED.COM`) live on the **scratch floppy**, so from `C:\>` they must be run as **`a:memprobe`** — bare `memprobe` gives `Bad command or file name`. Confirm contents with `dir a:` first.
+- **`a:prog` does NOT change the default drive** — the drive letter applies to the program name only, so a relative file argument still resolves against C:. That produced a misleading `Runtime error 2` (file not found) in a probe that was otherwise fine. Either send `a:` Enter first, or pass a fully qualified path.
+- Diagnostic programs (`MEMPROBE.COM`, `TICKWAIT.COM`, `CPUSPEED.COM`) live on the **scratch floppy**, so from `C:\>` they must be run as **`a:memprobe`** — bare `memprobe` gives `Bad command or file name`. Confirm contents with `dir a:` first. **`MEMPROBE.COM` on the current scratch floppy is a keyboard-ring diagnostic, NOT a RAM probe** — it prints `MEMPROBE2 keyboard ring pointers on 0040:` and then swallows input for ~5 s; it once supplied a bogus "free RAM" reading. Do not run it expecting memory numbers.
+- **The scratch floppy `mktest.DSK` is nearly full (~26 KB free).** Put new test binaries on a **separate** 1.44 MB image instead of deleting anything: in the container, `dd if=/dev/zero of=/dos/mt.DSK bs=1474560 count=1 && mformat -i /dos/mt.DSK -f 1440 -v MTTEST ::` then `mcopy` onto it, and mount/swap that. `/dos/mt.DSK` already holds `MT16.EXE`/`MT17.EXE` + `SAMPLE.MD`.
+- **A program that prints and exits is worth more than a program that waits for a key**: in the container, injected keys do not reach an app's own key loop, but stdout of a short-lived `.EXE` is visible at the prompt. Prefer probes that measure, print, and return.
 - DOS 3.3 has **no `MEM` command**; `dir /p` and `more` swallow injected keystrokes — use plain `dir`.
 - The floppy image **cannot be hot-updated while a VM is running**: kill VM → `mcopy` → relaunch. Never `mcopy` into an image a VM has open.
 
@@ -227,9 +274,17 @@ EOF
 - **What this loop has proven:** the CGA black screen (fixed and verified), the bare-Alt menu behaviour (verified at build 16), plain Save writing correct bytes to B:, clean exit restoring a normal prompt, correct rendering on CGA/EGA/mono, and that the harness — not the app — was responsible for two earlier "bugs" (bare Alt, keypad digits).
 
 ### Still open (harness)
-1. **Free RAM *while the app runs* cannot be measured** — DOS 3.3 is single-tasking and `MEMPROBE` prints through BIOS teletype, so `memprobe > file` captures nothing. Either add ~3 lines to the app's `/P` telemetry to print `MemAvail`, or write a diagnostic `.COM` that writes free RAM to a file on the scratch floppy (then kill the VM to flush the image before reading it).
+1. **How to measure free RAM with the app loaded — SOLVED, use this.** DOS 3.3 is single-tasking, so you cannot run a probe *beside* the app. Instead put the probe **inside a test-only copy of the app**: capture `MemAvail`/`MaxAvail` into globals at the points of interest (first line of `main`, after load, at peak), then in `ExitApp` — after the video mode is restored and the cursor is at 1,1 — `WriteLn` them. The RTL prints them straight to the prompt and they read fine off a screenshot. **Verified working**: build 16 reported `MKMEM 381836 381836 374176 368132` on the 8088/CGA VM. ⚠ Two traps: (a) `MemAvail` at exit measures *retained* memory, not peak — capture a peak value separately; (b) **lazily-initialised structures never run** — the entity table is built on the first entity lookup and `sample.md` contains no named entities, so loading it moves only ~7.7 KB. Force the path deliberately (parse a string containing `&amp;` etc.) or the measurement proves nothing.
 2. **`>` redirection through the harness** is expected to work now that Shift is proven (Step 4) but has not been re-confirmed since.
 3. **No occlusion-proof capture exists.** The only defence is the `onscreen=true` pre-check in Step 2 — use it *before* typing anything, and tell the user rather than working blind.
+
+### Symbolising a DOS crash address (PROVEN 2026-11-30 — use this instead of guessing)
+A DOS crash line is `Runtime error N at $SSSS:OOOO` plus a stack trace. To turn those into functions:
+1. Rebuild the **exact** crashing binary with **`-Xm`** (verify the output size matches byte-for-byte — that proves the map belongs to that binary).
+2. Parse the map's symbol table (`SEG:OFF  name` lines, after the section table). The map's segments are link-time; the loader relocates by **whole paragraphs**, so **the offset inside a segment is preserved** and only the segment number shifts by a constant.
+3. The trace gives you two different segments; find the pair of map segments whose difference equals the difference of the two runtime segments — that fixes the delta and identifies both segments unambiguously.
+4. Worked example (build 16, `Runtime error 217 at $2820:2AEF`): the only pair with the right delta was `18B1`/`1120`, resolving to `SYSTEM_$$_DOUNHANDLEDEXCEPTION` (+0x85) ← `fpc_reraise` (+0x20) ← `_main` (+0x5E2), i.e. **an exception escaping `main` uncaught** — which is what it turned out to be.
+**Runtime error 217 = unhandled exception.** `try..finally` does NOT catch; only `try..except` does.
 
 ## Binary composition + performance (MEASURED 2026-11-29, build 16 — use this instead of guessing)
 **Reproduce (no guest needed, ~40 s):** compile with **`-Xm`** to emit a link map, then aggregate by unit/segment. (`-vmm` is not a valid option on this compiler.) In the map, CODE sections list size/owner on the *following* line while RODATA/DATA/BSS put them on the *same* line — parse both or totals come out wrong.
@@ -311,6 +366,7 @@ fpc -Fu<abs-core> -Fu<abs-tests> -FE/tmp/cm_check <abs>/tests/cm_test.pas && ./c
 **Done:** MS-DOS 3.30 guest · container + snapshot/revert proven · DOS cross-compiler · CommonMark core 652/652 · DOS TUI through build 9 **deployed** and verified on real CGA/EGA/mono VMs · build 16 built with the bare-Alt fix, path fix, and perf work.
 
 **Paused 2026-11-30.** Open items in priority order:
+**00. Fix HTML export** (see *OPEN BUG*). In order: **(a)** wrap the export in `try..except` so it fails gracefully **and reports `E.ClassName`/`E.Message`** — this stops the crash *and* identifies the exception in one step; **(b)** fix whatever it names; **(c)** then stream the HTML straight to the file instead of building `GHtmlBuf` and a second `doc` copy, removing two whole-document copies and the O(n²) concatenation — a size **and** RAM win, and the thing that makes the entity measurement possible at all. Iterate in the **container**; validate the result on the VM.
 0. **Deploy build 16 — awaiting the user's word** (deploy happens only on the user's explicit instruction). It carries the verified bare-Alt fix, the drive-relative path fix, the performance work, and the `/P` `/B` diagnostics.
 0a. **Size/RAM reduction list: [`docs/size-audit.md`](docs/size-audit.md) — work down it ONE OR TWO items at a time, each with its own approval (user's explicit instruction).** ✅ Item 1 (entity table) and item 2 (`-O2 -Os`) are implemented in build 17. Next candidates, in the audit's order: stack high-water probe then `-Cs8192`/`{$M}` (item 3), document-buffer line pooling (item 4, biggest RAM win, its own project). Item 5 (try/except, −336 B) — keep the blocks, not worth it. Tier 2 (Raw HTML, link-ref defs, case-folding tables) = the CommonMark spec itself, don't.
 0b. **Finish the build 16 vs build 17 VM comparison** (user's ask): app size + RAM in `8088-dos3-cga-agent`. Sizes are known (198,240 vs 184,256, both confirmed in the floppy image the VM boots); what is still missing is an in-guest run of build 17 (does `-O2 -Os` + the new entity code boot and render on the 8088/CGA) and a `MEMPROBE` before/after. **Needs the agent VM window on the user's active Space** — see *Open harness questions*.
