@@ -158,23 +158,32 @@ verified **byte-identical to build 20's** on MS-DOS 3.3. Pre-deploy backup
 user's physical hardware either** - see *Deploy workflow* and **T21**. The prior line is kept for the
 record:
 
-**BATCH A (measure-only) IS DONE** (2026-12-01, one container session; no code change, no image write,
-no deploy, guest stack shut down afterwards). All four measurements landed. The headline: **the entity
-table really is paid for twice, and the second copy is 18,608 bytes of heap** - see **T24**.
+**BATCH A (measure-only) DONE 2026-12-01 - and one of its headline findings was WRONG.** No code
+changed; no image write; no deploy; guest stack shut down afterwards. What survived:
 
 | measurement | result |
 |---|---|
-| entity blob literal in DGROUP (`_$CMARK$_Ld1$strlab`) | **18,604 B** |
-| `ENT_DATA` itself in DGROUP | **4 B** - a far pointer, *not* the table |
-| heap consumed at startup by the copy (measured on target) | **18,608 B** |
+| `ENT_DATA` itself in DGROUP | **4 B** - a far pointer |
+| entity blob literal in DGROUP (`_$CMARK$_Ld1$strlab`) | **18,604 B** = 8-byte AnsiString header + 18,595 chars + NUL |
+| heap consumed at start-up by a copy of the entity blob | **ZERO - there is no copy** (see the retraction below and **T24**) |
 | MemAvail at app start, bare DOS 3.3 / 640 KB (instrumented build) | **409,116 B** |
-| identical build with the entity initializer emptied | **427,724 B** -> delta **18,608 B** |
+| MemAvail at app start with the stack halved to 8 KB | **417,356 B -> +8,240 B**, of which 8,192 is the stack |
 | MemAvail after loading + parsing `SAMPLE.MD` (5,408 B, 130 lines) | **401,432 B** -> the document costs **7,684 B** (1.42x its file size) |
-| MemAvail after a full HTML export | **391,408 B** with `MaxAvail` **351,028 B** -> ~40 KB fragmented during export |
-| peak stack used (load + full export of `SAMPLE.MD`) | **1,404 B** of the 16,384 B stack |
-| stack allocated (`___stack`) - and it is **NOT inside DGROUP** | **16,384 B** |
+| MemAvail after a full HTML export | **391,424 B** with `MaxAvail` **351,028 B** -> ~40 KB fragmented during export |
+| peak stack used (load + full export of `SAMPLE.MD`) | **1,404 B** of the 16,384 B then allocated |
 | BSS total, and the three big buffers | **15,218 B**, of which `Shadow` 4,000 + `RealBuf` 4,000 + `ReadBuf` 4,096 = **12,096 B** |
-| export produced by the harness | `C:\OUT1.HTM` **5,993 B** = the known-good size |
+| export produced by the harness | `C:\REF.HTM` **5,993 B**, no `<style>`, md5 `d14d5a27773a02e639e2567cc5b01188` - now committed as `sample-export.htm` |
+
+**⛔ RETRACTED: "the entity table is paid for twice, 18,608 B of heap". It is not, and there is no
+start-up copy.** The A/B that "proved" it was **confounded**: its control emptied the initializer, which
+removed the 18,604-byte static literal from the image *as well as* the hypothesised copy, so the
+measured +18,608 was simply the image getting smaller. A control has to change **only** the mechanism
+under test. The correct control - keep the bytes, change only the storage - was built and measured in
+Batch C: `ENT_DATA` as a `PChar` moved free memory at start-up by **+48 B**, not 18.6 KB. And the
+arithmetic closes without any measurement at all: `Length(ENT_DATA)` is 18,595, and 8 + 18,595 + 1 =
+**18,604, exactly the size of the RODATA blob** - i.e. the blob *is* a complete pre-built AnsiString
+sitting in DGROUP and the 4-byte symbol merely points at it. Nothing to copy. See gotchas **93** and
+**94**; **T24** is closed as refuted.
 
 **A structural correction that re-prices two items: the 16 KB stack is NOT part of DGROUP.** Summing the
 build-21 map's segment extents gives DATA 4,768 + RODATA 22,488 + BSS 15,218 = **42,474 B**, which is
@@ -218,6 +227,13 @@ never sum:
 | + entity blob stores raw UTF-8 bytes (`4c98b0c`) | 172,472 | −6,328 | 51,242 | 14,294 |
 | **+ case folding as a range table (`c1c142b`)** | **163,978** | **−8,494** | **42,508** | **23,028** |
 | **= build 21 (DEPLOYED, `APP_BUILD` 20→21)** | **163,978** | **0** | **42,508** | **23,028** |
+| + stack halved 16 KB → 8 KB (`{$M $2000,$0}`, 2026-12-01, **not deployed**) | **163,978** | **0** | **42,508** | **23,028** |
+
+**That last row moves no column in this table, which is the point:** the ledger tracks the binary and
+DGROUP, and halving the stack changes neither - it returns **8,192 bytes of conventional RAM to the
+document**, measured as MemAvail 409,116 → 417,356 B. Working-tree build (not deployed): binary md5
+`f35ea137e5ae4dc36eb2f8a2b44869d8`, STACK segment `0x2000`. **Any RAM change must be recorded as a
+MemAvail number, not as a row in this table** - the table cannot see it.
 
 **Size-pass session total: 189,562 → 163,978 B = −25,584 B app; DGROUP 59,382 → 42,508 = −16,874 B
 RAM.** Native conformance **652/652 with `-Cr -Co -Ci`** at every step. **The whole size pass shipped as
@@ -978,6 +994,25 @@ error but does stop. **`container exec -i` is REQUIRED when piping a file in**, 
     `/EX=name` switch whose value starts at 5) each cost a full boot cycle for the same reason: the
     probe reported a plausible number instead of the intended one.
 
+93. **⛔ A control that changes two things measures nothing. This is how a wrong "18.6 KB" finding got
+    published.** The claim "the entity blob is copied to the heap at start-up" was "proved" by building
+    the same source with the initializer emptied and diffing `MemAvail` (+18,608 B). But emptying the
+    initializer ALSO deletes the 18,604-byte static literal from the image, and a smaller load block
+    raises `MemAvail` by exactly that much - so the control measured the image shrink, not the copy. The
+    correct control keeps the bytes and changes only the mechanism (`string` -> `PChar`): that moved
+    `MemAvail` by **48 B**. Before recording any "X costs N bytes" figure, ask *what else did the control
+    change?* and check the arithmetic against the map (see gotcha 94).
+94. **A typed-const `string` in FPC is stored as a COMPLETE AnsiString in RODATA - header, chars and NUL
+    - with the 4-byte symbol pointing straight at it. There is no start-up copy.** The test is arithmetic:
+    if the RODATA blob's size equals `Length(S) + 9` (8-byte refcount+length header, +1 NUL), the image
+    already IS the AnsiString. For `ENT_DATA`: 18,595 + 9 = 18,604 = the map's blob exactly. Do not read
+    "4-byte symbol + separate RODATA blob" as evidence of a copy - that is what a *zero-copy* typed const
+    looks like in a map.
+95. **`tools/gen_entities.awk` only parses `ENT_DATA: string`.** Changing that declaration to `PChar`
+    makes it print `gen_entities: expected exactly one ENT_DATA line, saw 0` and take the entity
+    decode-parity harness with it - which is the gate that proves 2,125 entities survive a regeneration.
+    Any change to that declaration MUST come with a generator fix, or the data's safety net is gone.
+
 ### Container gotchas (all hit and worked around)
 1. **GNU `tar` is broken under Rosetta-in-container** (ENOSYS) — extract with Python `tarfile`
    (`filter="fully_trusted"`) or on the host. `apt`/coreutils/Python are fine.
@@ -1384,6 +1419,9 @@ rm -f cmark.ppu cmark.a cmarkutil.ppu cmarkutil.a markit.a markit-large.exe
 echo "COMPILE_EXIT=${PIPESTATUS[0]}"   # MUST verify 0 — `tail` in a pipe hides the real exit code
 ```
 - **`-WmLarge` is LOCKED** (small model overflows the 64 KB code limit). `-CX -XX` smartlink required.
+- **Stack size now comes from the SOURCE**: `{$M $2000,$0}` in `dos/markit.pas` sets the 8 KB stack, so
+  the stock recipe needs no `-Cs` flag and a build cannot silently revert to the RTL's 16 KB default.
+  Verify with `grep '^ STACK||STACK' MARKIT.map` -> `0x2000`.
 - **`-O2 -Os` = −8,296 B** and is in the current *test* binary (user-approved), but **has never been
   VM-validated** — until it is, the shipped recipe is exactly the block above. **⚠ 2026-12-01: build 20
   was deployed built WITH `-O2 -Os` anyway** - see the deviation note in the *build 20 deploy record*.
@@ -1488,15 +1526,16 @@ attribute a delta, which is the failure mode this project has hit repeatedly.
 |---|---|---|---|---|
 | ~~**A — measure only, ship nothing**~~ **DONE 2026-12-01** | T24 · **T27** (the three BSS buffers - this plan's original "T3" label was wrong: T3 is `blobtags`, which landed) · T13 · T2 | all four are **measurement, zero code change**, and their results *decide* whether Batches C and D are worth doing and in what order. | **done: 1 container session, no image writes, no deploy** | **met - numbers under *Current state*** |
 | **B — correctness + the debt build 21 already owes** | T25 `IsPunctOrSymbolCP` 16-bit param (**+9,120 B**, your money call) · T26 root-cause the U+A600 native-vs-i8086 fold divergence · T21 the two-VM + physical-hardware checklist | these are the bugs the **native 652/652 gate structurally cannot see** (native `Integer` is 32-bit). They share one hardware/VM validation pass, and T21 is owed by build 21 regardless - folding it in makes the pass free. **Needs you to name the VMs and grant a hands-off keyboard window.** | 1 VM + hardware pass | flanking tests, fold parity native↔i8086, full-feature checklist |
-| **C — data/RAM format** | T24 fix (**A confirmed it: 18,608 B of heap** - the biggest single prize left) · T8 bit-pack the 12-bit entity header (~−1,062 B) · T27 shrink the BSS buffers (measured 12,096 B in `Shadow`/`RealBuf`/`ReadBuf`) | all of it changes **DGROUP or the startup heap**, so all of it is validated by the same DGROUP + MemAvail-at-start measurement and the same entity and case-fold differential proofs. One rebuild, one guest pass. | 1 guest pass + 1 deploy if you want it | DGROUP delta, **MemAvail-at-start delta**, 2,125-entity decode parity, fold parity |
+| **C — data/RAM format** | ~~T24~~ **REFUTED - no duplicate copy exists** (see T24) · **T13 LANDED: stack 16 KB → 8 KB = +8,192 B RAM** · T8 bit-pack the 12-bit entity header (~−1,062 B - now the *only* prize left in the entity file) · T27 shrink the BSS buffers (measured 12,096 B, but see T27's warning about `RealBuf`) | all of it changes **DGROUP or the startup heap**, so all of it is validated by the same DGROUP + MemAvail-at-start measurement and the same entity and case-fold differential proofs. One rebuild, one guest pass. | 1 guest pass + 1 deploy if you want it | DGROUP delta, **MemAvail-at-start delta**, 2,125-entity decode parity, fold parity |
 | **D — pure code dedup, zero behaviour change** | T9 sequential appends (**all 14 members or nothing**, −1,167 B) · T10 `TryRefDefAt` unification (−2,064 B, must pass spec 210) · T11 HTML grammar unification (≈−5,700 B, mind the `ScanHtmlEnd` i+1/i/i+2 branches) · T15 remaining half (drop `on E: TObject`; de-class already landed) | no behaviour change by construction, so **652/652 native is a sufficient gate** and no VM pass is needed. Bundle them: they are mechanical, independent, and each individually too small to justify its own build. | 1 build, native gate only, **no guest pass needed** | 652/652 with `-Cr -Co -Ci` |
 | **E — parked** | T4 telemetry behind a switch (**you deferred it**) · T22 options menu · T17 hand-rolled cmdline · T20 export progress · T23 housekeeping | conditional, declined or user-deferred. Touch only on an explicit order. | — | — |
 
 **Was A → B → C → D. A is DONE, so the recommended order is now C → D → B.**
-* **C first** - A proved the duplication is real and measured it at 18,608 B of heap, and A measured the
-  stack high-water at 1,404 B of 16,384, which also de-risks T13's `-Cs8192`. C's headline item needs no
-  further measuring, and T27's buffer work can now be argued against a measured 12,096 B instead of an
-  estimate.
+* **C is partly done**: T13 landed (+8,192 B RAM, stack now 8 KB from the source), and **T24 turned out
+  to be a false lead** - the 18.6 KB "duplicate" does not exist, so the remaining entity prize is T8's
+  ~1 KB. What is left in C is therefore small: T8, and T27's `ReadBuf` (4,096 B of DGROUP, drawer space
+  we do not currently need - 23,028 B spare - and it touches the recently-fixed save/load path, so it is
+  **not recommended now**; revisit when the drawer gets tight).
 * **D second** - no guest time at all, so it is the right filler whenever the container or GPU is busy.
 * **B last** - correctness, not size; it needs the user to name VMs and grant a hands-off keyboard
   window. The user's own 86Box run of build 21 (loads and exports correctly on DOS 6.22) has lowered,
@@ -1634,22 +1673,18 @@ narrower signed type on i8086, but that is a **hypothesis, not a measurement** �
 guest export of `sample.md` is byte-identical to build 20. Tracked as **T26**.
 
 ### Phase 4 — RAM (the real constraint)
-* **T24. `ENT_DATA` is a typed-const `string`, so the entity table is paid for TWICE - CONFIRMED AND
-  MEASURED 2026-12-01 (Batch A); the fix is worth ~18.6 KB of heap.** The hypothesis was right that
-  there are two copies and wrong about where they are. The build-21 map shows `TC_$CMARK_$$_ENT_DATA`
-  is **4 bytes** (a far pointer, not the table) plus a separate **`_$CMARK$_Ld1$strlab` = 18,604 B**
-  RODATA literal in the same unit - the exact signature of `ENT_DATA: string = '<literal>'` in a `const`
-  section under `{$H+}`: the literal stays in DGROUP as RODATA **and** `fpc_char_to_ansistr` copies it
-  to the heap at unit initialisation. **Measured on the target**, two builds of one source differing
-  only in that initializer: `MemAvail` at the first line of `main` = **409,116 B** with the blob vs
-  **427,724 B** with `ENT_DATA: string = ''` -> **the copy costs 18,608 B of heap**. The table's price
-  today is 18,604 B of DGROUP **+** 18,608 B of heap = **37,212 B**.
-  **What the fix buys and does not buy:** pointing at the literal (a `PChar`/`^const` accessor over the
-  length-driven walk that already exists) deletes the **heap** copy -> **+18,608 B of heap, i.e.
-  document capacity**, with DGROUP unchanged because the RODATA stays. A second step exists if near-data
-  headroom ever becomes the binding constraint again (emit the blob into the code segment so the 18.6 KB
-  leaves DGROUP), but headroom is 23,028 B so that is not worth doing now. Gate: DGROUP + MemAvail-at-
-  start + the 2,125-entity decode parity proof. Do it in Batch C, not bundled with Batch D.
+* ~~**T24. `ENT_DATA` is a typed-const `string`, so the entity table is paid for twice.**~~
+  **REFUTED 2026-12-01 - there is no second copy. Closed; do not re-open.** The claim came from a
+  confounded A/B (gotcha 93). Disproof, two independent lines: **(1)** `Length(ENT_DATA)` = 18,595, and
+  8 (AnsiString header) + 18,595 + 1 (NUL) = **18,604 = the exact size of the RODATA blob** in the map,
+  so the blob is already a fully-formed AnsiString image in DGROUP and the 4-byte `ENT_DATA` symbol is a
+  pointer straight to it - there is nothing to copy at start-up. **(2)** Built for real with the storage
+  changed to `PChar` (no header, no possible copy): free memory at start-up moved **+48 B**, and binary
+  163,978 -> 163,940, DGROUP 42,508 -> 42,502. That was measured on MS-DOS 3.3 against a same-source
+  control. The `PChar` change was **reverted** rather than kept for 38 B, because it also broke
+  `tools/gen_entities.awk`, which only parses `ENT_DATA: string` (gotcha 95) - so the entity decode
+  parity harness stopped working against the regenerated file. Remaining real prize in this file:
+  **T8** (~1 KB), not 18.6 KB.
 * **T27. (NEW, 2026-12-01, measured by Batch A) The three big BSS buffers are 12,096 B of the 15,218 B
   BSS** - `dos/markit.pas` lines 205-206 and 312: `Shadow: array[0..CELLS-1] of TCell` (4,000 B, the
   frame we want on screen), `RealBuf: array[0..CELLS-1] of TCell` (4,000 B, the mirror of what is
@@ -1670,17 +1705,16 @@ guest export of `sample.md` is byte-identical to build 20. Tracked as **T26**.
   logs byte-identical). First step is already written: build `<scratchpad>/utf8probe.pas` for i8086 and
   run it — it separates decode from encode in one boot. Likely a 16-bit intermediate in the UTF-8
   assembly; **hypothesis only**. Size cost unknown until diagnosed.
-* **T13. Stack high-water MEASURED 2026-12-01: 1,404 B of the 16,384 B stack -> `-Cs8192` is safe with
-  ~5.8x margin, and it buys conventional RAM, NOT DGROUP.** Canary-filled the unused stack below `main`
-  and scanned it after loading *and* fully exporting `SAMPLE.MD`: **380 B** at start (that is the probe's
-  own logging call - the measurement floor), **838 B** after load+parse, **1,404 B** after a full HTML
-  export. The stack is a separate 16,384-byte `STACK` segment and is **not inside DGROUP**, so `-Cs8192`
-  returns ~8 KB of conventional RAM and moves the ledger's DGROUP column by exactly 0 (correction under
-  *Current state*). Caveats before pulling the trigger: one 130-line document was measured, and depth is
-  driven by nesting - block nesting plus `ScanLabelEnd`, which keeps three `array[0..200]` frames (~804 B)
-  in one activation; interrupt frames land below SP so they can only inflate the reading.
-  **Recommendation: `-Cs8192`, not `-Cs4096`**, and re-measure on a deeply nested document before ever
-  going below 8 KB.
+* **T13. Stack high-water probe, then halve the stack — DONE AND LANDED 2026-12-01.** Measured
+  high-water: **380 B** at start (the probe's own logging call - the floor), **838 B** after load+parse,
+  **1,404 B** after a full HTML export of `SAMPLE.MD`, against the 16,384 B the RTL reserved. Halved to
+  **8,192 B** via **`{$M $2000,$0}` in `dos/markit.pas`** - deliberately in the source, not `-Cs8192` on
+  a command line, so a build cannot silently forget it (verified: the map's STACK segment is 0x2000 with
+  the stock recipe). **Measured effect: MemAvail at start-up 409,116 -> 417,356 B (+8,240, of which
+  8,192 is the stack).** Binary and DGROUP are unchanged (163,978 / 42,508) because **the stack is not
+  inside DGROUP** - see the structural note under *Current state*. Margin is 5.8x on the deepest path
+  measured; **do not go below 8 KB without re-measuring on a deeply nested document** (`ScanLabelEnd`
+  keeps three `array[0..200]` frames in one activation, and block/inline nesting drives the depth).
 * **T14. Document-buffer pooling** (size-audit item 4) — one heap string per line is ~16–20 B/line of
   pure overhead and is what caps document size on 640 KB. Biggest RAM win, biggest effort, **own
   project**. **COMPLETE 2026-12-01** - stages 1-3c landed; the engine emits no managed-type bookkeeping and no dynamic array — this is the export fix; see *Current state (2026-12-01)*.

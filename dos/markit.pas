@@ -1,3 +1,11 @@
+{ Stack size: 8 KB, deliberately. Measured on MS-DOS 3.3 with a stack canary
+  (rules.md T13): the deepest path we have - load a document and export it to
+  HTML - uses 1,404 B of the 16 KB the RTL reserved by default, and the engine
+  recurses only on block/inline nesting. 8 KB is ~5.8x that, and the 8 KB saved
+  is 8 KB more of conventional RAM for the document. Set in the SOURCE rather
+  than with -Cs8192 so a build cannot silently forget it. Do not go below 8 KB
+  without re-measuring on a deeply nested document. }
+{$M $2000,$0}
 program markit;
 { Time to Mark It! - DOS TUI front-end (clean-room, MIT).
   Direct-video + shadow-buffer renderer (no teletype), FreeDOS-EDIT-style
