@@ -149,6 +149,22 @@ type
 
   procedure RenderBlockToStream(B: PBlock; W: TWriteProc);
 
+  { True once ANY allocation inside the engine has failed, for the whole of the
+    parse that failed (Parse clears it, so it always describes the current or
+    most recent parse). The engine deliberately does NOT raise on a failed
+    allocation: a raise would have to be caught by every caller, and an
+    uncaught one is the runtime-error-217 family this project keeps dying of.
+    Instead the allocation helpers mark the failure and the structures stay
+    internally consistent - a grow that failed leaves the old array in place and
+    its entry is simply not appended, a pooled slice comes back empty - so the
+    tree is incomplete but always safe to free and never reads or writes outside
+    a block it owns. The caller that asked for the parse checks this flag,
+    discards the result, reports the failure and deletes the file it made.
+    Why this is not a nicety: in the large model an unchecked nil from GetMem is
+    a write to 0000:0000, i.e. the interrupt vector table, which is exactly why
+    the 2,050-line export wedge looked like a hung machine instead of an error. } 
+  function CmarkOutOfMemory: Boolean;
+
 implementation
 
 uses cmarkutil;
@@ -231,6 +247,13 @@ type
 var
   PoolHead: PPoolChunk = Nil;
   PoolBytes: LongInt = 0;   { total pooled; for the RAM telemetry }
+  { Set by every engine allocation that fails; see CmarkOutOfMemory. }
+  CmarkOOM: Boolean = False;
+
+function CmarkOutOfMemory: Boolean;
+begin
+  Result := CmarkOOM;
+end;
 
 function PoolAlloc(n: LongInt): Pointer;
 var
@@ -247,6 +270,11 @@ begin
     space := n;
     if space < PoolChunkSize then space := PoolChunkSize;
     GetMem(c, SizeOf(TPoolChunk) + space);
+    if c = Nil then
+    begin
+      CmarkOOM := True;
+      Exit;                 { Result is already Nil; nothing is written }
+    end;
     c^.size := space;
     c^.used := 0;
     c^.next := PoolHead;
@@ -283,8 +311,13 @@ begin
     Result.len := 0;
     Exit;
   end;
-  Result.len := n;
   Result.p := PoolAlloc(n);
+  if Result.p = Nil then
+  begin
+    Result.len := 0;        { empty slice: every reader is length-guarded }
+    Exit;
+  end;
+  Result.len := n;
   FillChar(Result.p^, n, c);
 end;
 
@@ -294,6 +327,11 @@ function SliceWithChar(const s: TSlice; c: Char): TSlice;
 begin
   Result.len := s.len + 1;
   Result.p := PoolAlloc(Result.len);
+  if Result.p = Nil then
+  begin
+    Result.len := 0;
+    Exit;
+  end;
   if s.len > 0 then Move(s.p^, Result.p^, s.len);
   (Result.p + s.len)^ := c;
 end;
@@ -314,6 +352,11 @@ begin
     Exit;
   end;
   Result.p := PoolAlloc(Result.len);
+  if Result.p = Nil then
+  begin
+    Result.len := 0;
+    Exit;
+  end;
   Move(s[1], Result.p^, Result.len);
 end;
 
@@ -330,6 +373,11 @@ begin
   end;
   Result.len := len;
   Result.p := PoolAlloc(len);
+  if Result.p = Nil then
+  begin
+    Result.len := 0;
+    Exit;
+  end;
   Move(s[start], Result.p^, len);
 end;
 
@@ -391,6 +439,14 @@ begin
   ncap := n;
   if ncap < cap * 2 then ncap := cap * 2;
   GetMem(p, LongInt(ncap) * SizeOf(PBlock));
+  if p = Nil then
+  begin
+    { The old array stays exactly as it was, capacity included, so everything
+      already in it remains valid. The caller checks CmarkOutOfMemory and stops:
+      nothing may write past the capacity the array still has. }
+    CmarkOOM := True;
+    Exit;
+  end;
   if cap > 0 then Move(base^, p^, LongInt(cap) * SizeOf(PBlock));
   if base <> Nil then FreeMem(base);
   base := p;
@@ -416,6 +472,13 @@ begin
   begin
     if cap <= 0 then ncap := 4 else ncap := cap * 2;
     GetMem(p, LongInt(ncap) * SizeOf(TSlice));
+    if p = Nil then
+    begin
+      { Keep the old array and drop this entry: count never passes cap, so every
+        later read stays inside the block that is actually allocated. }
+      CmarkOOM := True;
+      Exit;
+    end;
     if cap > 0 then
     begin
       Move(arr^, p^, LongInt(count) * SizeOf(TSlice));
@@ -459,7 +522,20 @@ begin
   begin
     if cap <= 0 then ncap := 4 else ncap := cap * 2;
     GetMem(rp, LongInt(ncap) * SizeOf(TLinkRef));
+    if rp = Nil then
+    begin
+      CmarkOOM := True;
+      Exit;                   { the old table stays in place; ref not added }
+    end;
     GetMem(lp, LongInt(ncap) * SizeOf(TSlice));
+    if lp = Nil then
+    begin
+      { labels[] is the pair of refs[]: never hand back one half of a failed
+        pair, or the two arrays would have different capacities. }
+      FreeMem(rp);
+      CmarkOOM := True;
+      Exit;
+    end;
     if cap > 0 then
     begin
       Move(refs^, rp^, LongInt(count) * SizeOf(TLinkRef));
@@ -587,8 +663,13 @@ begin
   Result := NewInline(AType);
   if len > 0 then
   begin
-    Result^.data.len := len;
     Result^.data.p := PoolAlloc(len);
+    if Result^.data.p = Nil then
+    begin
+      Result^.data.len := 0;
+      Exit;
+    end;
+    Result^.data.len := len;
     Move(base^, Result^.data.p^, len);
   end;
 end;
@@ -1782,6 +1863,7 @@ var
 begin
   { FreeTree resets the pool AND the reference table } 
   FreeTree;
+  CmarkOOM := False;      { the flag always describes THIS parse }
   DoSplit(AText);
   { the scratch path array is grown on demand from here on; start it off big
     enough for the common shallow document so the per-line call is a compare. }
@@ -1791,6 +1873,15 @@ begin
   Root := doc;
   FCurrent := doc;
   refdefSkip := 0;
+
+  { An allocation already failed, before the document could even be split or the
+    scratch path be made. Return the empty document: consistent, freeable, and
+    the caller checks the flag instead of rendering it. }
+  if CmarkOOM then
+  begin
+    Result := doc;
+    Exit;
+  end;
 
   for i := 1 to FLineCount do
   begin
@@ -1807,6 +1898,7 @@ begin
     p := FCurrent;
     while p <> Nil do begin Inc(pn); p := p^.parent; end;
     PtrArrGrow(FPath, FPathCap, pn);
+    if CmarkOOM then Break;   { no path array, so no line can be placed }
     pn := 0;
     p := FCurrent;
     while p <> Nil do begin PtrArrPut(FPath, pn, p); Inc(pn); p := p^.parent; end;
@@ -2077,6 +2169,15 @@ begin
         OpenNewBlocks(FCurrent, s, sc, i);
       end;
     end;
+  end;
+
+  if CmarkOOM then
+  begin
+    { Stop here after a failed allocation: the tree is incomplete, and
+      finalising it or parsing inlines into it would only spend time on a
+      result the caller is about to throw away. }
+    Result := doc;
+    Exit;
   end;
 
   { compute list tightness and parse inlines }
@@ -2905,7 +3006,12 @@ begin
   if FSourceLen > 0 then
   begin
     GetMem(FSourceP, FSourceLen);
-    Move(ASource[1], FSourceP^, FSourceLen);
+    if FSourceP = Nil then
+    begin
+      CmarkOOM := True;
+      FSourceLen := 0;   { scan an empty source: every loop tests the length }
+    end
+    else Move(ASource[1], FSourceP^, FSourceLen);
   end
   else FSourceP := Nil;
   { Borrow, do not copy. The old code deep-copied two long strings per
@@ -2942,6 +3048,13 @@ begin
   if FBufCap <= 0 then ncap := 64 else ncap := FBufCap;
   while FBufLen + n > ncap do ncap := ncap * 2;
   GetMem(p, ncap);
+  if p = Nil then
+  begin
+    { The old buffer and its length are untouched, so the text already
+      accumulated is intact and still inside its own block. }
+    CmarkOOM := True;
+    Exit;
+  end;
   if FBufLen > 0 then Move(FBufP^, p^, FBufLen);
   if FBufP <> Nil then FreeMem(FBufP);
   FBufP := p;
@@ -2951,6 +3064,7 @@ end;
 procedure TInlineParser.BufAppendChar(c: Char);
 begin
   BufNeed(1);
+  if CmarkOOM then Exit;    { the grow failed: the room is not there }
   FBufP[FBufLen] := c;
   Inc(FBufLen);
 end;
@@ -2962,6 +3076,7 @@ procedure TInlineParser.BufAppend(base: PChar; start0, len: Integer);
 begin
   if len <= 0 then Exit;
   BufNeed(len);
+  if CmarkOOM then Exit;    { the grow failed: the room is not there }
   Move(base[start0], FBufP[FBufLen], len);
   Inc(FBufLen, len);
 end;

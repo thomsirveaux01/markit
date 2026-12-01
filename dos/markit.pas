@@ -1952,6 +1952,8 @@ const
   EXP_DISKFULL  = 2;   { free-space pre-flight refused (or IOResult 39) }
   EXP_WRITE     = 3;   { a write or the close failed }
   EXP_EXCEPTION = 4;   { the engine raised }
+  EXP_MEM       = 5;   { an engine allocation failed (CmarkOutOfMemory) }
+  EXP_TOOBIG    = 6;   { document too large for one 16-bit string to hold }
 var
   OutFile: file of Byte;
   OutOpen, OutFailed: Boolean;
@@ -2050,17 +2052,29 @@ function ExportHtml(const path: string): Boolean;
 var
   p: PParser;
   root: PBlock;
-  body, title: string;
-  i, total, pos, ln, err: Integer;
-  free, need: LongInt;
+  body, title, outpath: string;
+  i, pos, ln, err: Integer;
+  total, free, need: LongInt;   { total is NOT an Integer: see the guard below }
 begin
   Result := False;
   ExportErrKind := EXP_OK;
   ExportErrCode := 0;
   OutFailed := False;
+  OutOpen := False;
 
   total := 0;
   for i := 0 to High(Lines) do Inc(total, Length(Lines[i]) + 1);
+
+  { The export joins the whole document into ONE string before parsing it, and a
+    16-bit string cannot hold more than MaxDocBytes. `total` used to be an
+    Integer, so on a large document this sum wrapped through zero: the wrap then
+    sized the join with a negative length and asked for `total * 2 + 2048` bytes
+    of disk. Refuse here, BEFORE anything is created or truncated. } 
+  if total > MaxDocBytes then
+  begin
+    ExportErrKind := EXP_TOOBIG;
+    Exit;
+  end;
 
   { Space pre-flight, BEFORE anything is created or truncated. A full disk has
     no reliable error code on DOS 3.3 (see the EXP_* comment above), so this is
@@ -2080,81 +2094,134 @@ begin
 
   { Join the lines ONCE, at the exact final size. "body := body + line" in a
     loop is the same quadratic trap the output buffer fell into. }
-  SetLength(body, total);
-  pos := 1;
-  for i := 0 to High(Lines) do
-  begin
-    ln := Length(Lines[i]);
-    if ln > 0 then
+  { NET 1 - before anything is created. This copy of the whole document is the
+    largest allocation the export makes, and unlike the engine's raw GetMem calls
+    a string allocation the heap cannot satisfy RAISES. Nothing here has touched
+    the disk yet, so a failure can simply be reported and return: no file, no
+    cleanup, editor intact. The escaped title and the normalised output path are
+    inside this net for the same reason - they allocate too. }
+  try
+    SetLength(body, Integer(total));   { <= MaxDocBytes, checked above }
+    pos := 1;
+    for i := 0 to High(Lines) do
     begin
-      Move(Lines[i][1], body[pos], ln);
-      Inc(pos, ln);
+      ln := Length(Lines[i]);
+      if ln > 0 then
+      begin
+        Move(Lines[i][1], body[pos], ln);
+        Inc(pos, ln);
+      end;
+      if i < High(Lines) then
+      begin
+        body[pos] := #10;
+        Inc(pos);
+      end;
     end;
-    if i < High(Lines) then
-    begin
-      body[pos] := #10;
-      Inc(pos);
-    end;
-  end;
-  SetLength(body, pos - 1);
+    SetLength(body, pos - 1);
 
-  if CurFile = '' then
-    title := 'Untitled'
-  else
-    title := ExtractFileName(CurFile);
-
-  Assign(OutFile, NormPath(path));
-  {$I-}
-  Rewrite(OutFile);
-  err := IoResult;      { read it ONCE - a second read returns 0 }
-  {$I+}
-  if err <> 0 then
-  begin
-    ExportErrKind := EXP_NOFILE;
-    ExportErrCode := err;
+    if CurFile = '' then
+      title := 'Untitled'
+    else
+      title := EscapeHtml(ExtractFileName(CurFile));
+    outpath := NormPath(path);
+  except
+    ExportErrKind := EXP_MEM;
     Exit;               { nothing was created, so nothing to clean up }
   end;
-  OutOpen := True;
-  OutLen := 0;
 
-  OutRaw('<!DOCTYPE html>'#10'<html>'#10'<head>'#10'<meta charset="utf-8">'#10'<title>');
-  OutRaw(EscapeHtml(title));
-  { No <style> block: the body is pure semantic HTML, so the export renders in
-    the browser's own styles and carries no opinion about how it should look.
-    Also the most compatible output - a <style> element is ignored by the old
-    and minimal viewers this file may end up in. } 
-  OutRaw('</title>'#10'</head>'#10'<body>'#10);
+  { ---- 1. PARSE. The output file does not exist yet, and that is deliberate.
 
-  { try..finally does NOT catch: an exception here used to escape main and kill
-    the app (runtime error 217 on DOS 6.22, silent freeze on 3.3). Catch it and
-    leave the editor intact. }
-  { TParser is an object, not a class: New/Dispose, no VMT, no TObject family.
-    Note the pair this replaces - `p := TParser.Create` with `p.Destroy` - ran
-    the destructor but never freed the instance, so every export leaked one
-    parser record. Dispose frees it. } 
+    Rewrite is what CREATES the file and truncates any earlier version of it, and
+    on a big document it is the PARSE that fails. Worse, on this target an
+    out-of-memory RAISE CANNOT BE DELIVERED: raising allocates the exception
+    object and its message, and on an exhausted heap that allocation fails too -
+    so no except, no finally and no cleanup of ours ever runs, and the process
+    simply ends. That is not fixable from inside the process. What CAN be fixed is
+    what it leaves behind: parse before creating and a failure at that point
+    touches no file at all, and the document the user already had survives
+    untouched instead of being replaced by a 0-byte "export".
+    Measured on MS-DOS 3.3 with a 2,050-line document: create-first gave a dead
+    process AND a 0-byte file; parse-first gives a dead process and no file at
+    all. The dead process is the 2,050-line bug itself, and its cure is lowering
+    the export's memory peak, which is the next batch. What this batch fixes is
+    the machine-wedging - the engine no longer writes through a failed
+    allocation - and the garbage it used to leave behind.
+    The cost of this order: a bad output path or a write-protected disk is now
+    reported after the parse instead of before it. The free-space pre-flight
+    above still catches the common disk-full case early. } 
   New(p, Create);
   try
     try
       root := p^.Parse(body);
-      RenderBlockToStream(root, @HtmlAppend);
-      p^.FreeTree;
+      { A failed engine allocation is NOT an exception - the engine marks it and
+        goes inert - so it has to be looked for by hand, right here where the
+        engine does its allocating. }
+      if CmarkOutOfMemory then ExportErrKind := EXP_MEM;
     except
       { Bare except, deliberately. Naming the class needs an `on E: TObject`
         clause, and that clause is what pulls the whole TObject family into the
         link - VMT, Dispatch, DispatchStr, NewInstance, Create, RTTI - 3,628 B
-        of it in the build-20 map. The class name was kept while the export bug
-        was open because it was the live diagnostic; the bug is fixed, so the
-        bytes now buy more than the name does. See rules.md T15. }
+        of it in the build-20 map. See rules.md T15. }
       ExportErrKind := EXP_EXCEPTION;
     end;
+
+    { ---- 2. CREATE. Only now, with a converted document in hand, is a file
+      justified. TParser is an object, not a class: New/Dispose, no VMT, no
+      TObject family. Note the pair this replaces - `p := TParser.Create` with
+      `p.Destroy` - ran the destructor but never freed the instance, so every
+      export leaked one parser record. Dispose frees it. }
+    if ExportErrKind = EXP_OK then
+    begin
+      Assign(OutFile, outpath);
+      {$I-}
+      Rewrite(OutFile);
+      err := IoResult;      { read it ONCE - a second read returns 0 }
+      {$I+}
+      if err <> 0 then
+      begin
+        ExportErrKind := EXP_NOFILE;
+        ExportErrCode := err;
+      end
+      else
+      begin
+        OutOpen := True;
+        OutLen := 0;
+      end;
+    end;
+
+    { ---- 3. RENDER. NET 2 covers everything from here on, because from here on
+      there IS a file to clean up. The tail below always runs: it closes, reports
+      the reason, and ERASES what it wrote. }
+    if ExportErrKind = EXP_OK then
+    try
+      body := '';   { the parse keeps its own pooled copy, so the document copy
+                      is dead weight from here: releasing it before the render
+                      takes one whole copy of the document off the peak }
+      OutRaw('<!DOCTYPE html>'#10'<html>'#10'<head>'#10'<meta charset="utf-8">'#10'<title>');
+      OutRaw(title);
+      { No <style> block: the body is pure semantic HTML, so the export renders in
+        the browser's own styles and carries no opinion about how it should look.
+        Also the most compatible output - a <style> element is ignored by the old
+        and minimal viewers this file may end up in. }
+      OutRaw('</title>'#10'</head>'#10'<body>'#10);
+      RenderBlockToStream(root, @HtmlAppend);
+      OutRaw(#10'</body>'#10'</html>'#10);
+      OutFlush;
+    except
+      { The heap refused something - a temporary in the renderer, anything - with
+        the output file already open. EXP_EXCEPTION is for the engine raising for
+        some other reason; here the honest word is memory. }
+      if ExportErrKind = EXP_OK then ExportErrKind := EXP_MEM;
+    end;
+    p^.FreeTree;   { the tree owns the pooled text: hand it back }
   finally
     Dispose(p);
   end;
-  body := '';   { release the document copy before the last flush }
 
-  OutRaw(#10'</body>'#10'</html>'#10);
-  OutFlush;
-  OutOpen := False;
+  if not OutOpen then
+    Exit;          { never got as far as creating the file: nothing to close, and
+                    - the whole reward of parsing before creating - nothing to
+                    erase either, because there is no file to be ashamed of }
   {$I-}
   Close(OutFile);
   err := IoResult;
@@ -2192,6 +2259,8 @@ begin
     EXP_WRITE:     ExportFailMsg := 'Export failed: write error ' +
                                     IntToStr(ExportErrCode);
     EXP_EXCEPTION: ExportFailMsg := 'Export failed: error converting doc';
+    EXP_MEM:       ExportFailMsg := 'Export failed: not enough memory';
+    EXP_TOOBIG:    ExportFailMsg := 'Export failed: document too large';
   else
     ExportFailMsg := 'Export failed';
   end;
