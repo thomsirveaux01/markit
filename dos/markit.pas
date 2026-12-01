@@ -1945,11 +1945,11 @@ begin
 
   OutRaw('<!DOCTYPE html>'#10'<html>'#10'<head>'#10'<meta charset="utf-8">'#10'<title>');
   OutRaw(EscapeHtml(title));
-  OutRaw('</title>'#10'<style>'#10);
-  OutRaw('body{font-family:monospace;max-width:80ch;margin:2em auto;padding:0 1em;}'#10);
-  OutRaw('pre{background:#f4f4f4;padding:1em;overflow-x:auto;}'#10);
-  OutRaw('code{background:#f4f4f4;}'#10);
-  OutRaw('</style>'#10'</head>'#10'<body>'#10);
+  { No <style> block: the body is pure semantic HTML, so the export renders in
+    the browser's own styles and carries no opinion about how it should look.
+    Also the most compatible output - a <style> element is ignored by the old
+    and minimal viewers this file may end up in. } 
+  OutRaw('</title>'#10'</head>'#10'<body>'#10);
 
   { try..finally does NOT catch: an exception here used to escape main and kill
     the app (runtime error 217 on DOS 6.22, silent freeze on 3.3). Catch it,
