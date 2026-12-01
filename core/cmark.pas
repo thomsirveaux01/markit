@@ -2933,6 +2933,10 @@ private
   function ScanAutolinkEmail(j: Integer): Integer;
   function ParseAutolink(startPos: Integer): Integer;
   function ScanHtmlTag(j: Integer): Integer;
+  { The ONE raw-HTML grammar (comment/CDATA/declaration/PI/tag). Shared by
+    ScanHtmlEnd and ParseRawHtml, which each carried a verbatim copy until
+    rules.md T11. Returns the index OF the element's terminating '>', or 0. } 
+  function ScanRawHtmlEnd(j: Integer): Integer;
   function ScanHtmlEnd(pos: Integer): Integer;
   function ParseRawHtml(startPos: Integer): Integer;
   function ParseEntity(startPos: Integer): Integer;
@@ -3301,15 +3305,36 @@ begin
     Result := i;
 end;
 
-function TInlineParser.ParseRawHtml(startPos: Integer): Integer;
+{ ===================== raw inline HTML: ONE grammar =====================
+  Comment, CDATA, declaration, processing instruction, open/close tag.
+
+  This grammar used to exist TWICE, verbatim: once inside ParseRawHtml (which
+  emits the inline) and once inside ScanHtmlEnd (which only measures it) -
+  ~2.0 KB and ~1.6 KB of duplicate scanner. There is now one copy and both
+  callers call it. rules.md T11.
+
+  ⚠ THE ONE THING TO GET RIGHT (rules.md warns about the i+1 / i / i+2
+  branches): the two copies did NOT agree. ParseRawHtml used "i = the index OF
+  the terminating '>'" in every branch and returned i+1; ScanHtmlEnd returned
+  "one past the element" in every branch EXCEPT CDATA, where it returned the
+  index OF the '>'. The unified scanner uses ParseRawHtml's convention
+  everywhere (index OF the '>'), and ScanHtmlEnd adds the 1.
+
+  That is safe in ScanHtmlEnd's only caller, ScanLabelEnd: it advances with
+  `if h > 0 then q := h else Inc(q)`, and '>' is not one of the characters it
+  reacts to (only \ ` [ ] ! and '<'), so re-reading the '>' as ordinary text
+  cannot change what it finds. The differential corpus covers CDATA inside
+  link labels to prove it.
+
+  j = the index just after '<'. Returns the 1-based index of the element's
+  terminating '>' (its last character), or 0 if there is no complete element. }
+function TInlineParser.ScanRawHtmlEnd(j: Integer): Integer;
 var
-  j, i: Integer;
-  html: string;
+  i: Integer;
   c: Char;
 begin
   Result := 0;
-  j := startPos + 1; { just after '<' }
-  if (j > FSourceLen) then Exit(0);
+  if j > FSourceLen then Exit(0);
   c := FSourceP[(j) - 1];
   if c = '!' then
   begin
@@ -3320,44 +3345,31 @@ begin
       if (j + 2 <= FSourceLen) and (FSourceP[(j+2) - 1] = '-') then
       begin
         if (j + 3 <= FSourceLen) and (FSourceP[(j+3) - 1] = '>') then
-          i := j + 3 { <!--> }
+          Exit(j + 3) { <!--> }
         else if (j + 4 <= FSourceLen) and (FSourceP[(j+4) - 1] = '>') and (FSourceP[(j+3) - 1] = '-') then
-          i := j + 4 { <!---> }
-        else
+          Exit(j + 4); { <!---> }
+        i := j + 2;
+        while (i <= FSourceLen) do
         begin
-          i := j + 2;
-          while (i <= FSourceLen) do
+          if FSourceP[(i) - 1] <> '-' then
+            Inc(i)
+          else if (i + 1 <= FSourceLen) and (FSourceP[(i+1) - 1] = '-') then
           begin
-            if FSourceP[(i) - 1] <> '-' then
-            begin
-              Inc(i);
-            end
-            else if (i + 1 <= FSourceLen) and (FSourceP[(i+1) - 1] = '-') then
-            begin
-              if (i + 2 > FSourceLen) then Break;
-              if FSourceP[(i+2) - 1] = '>' then Break;
-              Inc(i, 3);
-            end
-            else
-            begin
-              if (i + 1 > FSourceLen) then Break;
-              Inc(i, 2);
-            end;
-          end;
-          { now expect --> } 
-          if (i + 2 <= FSourceLen) and (FSourceP[(i) - 1] = '-') and (FSourceP[(i+1) - 1] = '-') and (FSourceP[(i+2) - 1] = '>') then
-            Inc(i, 3)
+            if (i + 2 > FSourceLen) then Break;
+            if FSourceP[(i+2) - 1] = '>' then Break;
+            Inc(i, 3);
+          end
           else
-            i := 0;
+          begin
+            if (i + 1 > FSourceLen) then Break;
+            Inc(i, 2);
+          end;
         end;
-        if i > 0 then
-        begin
-          FlushText;
-          AppendInline(FRoot, NewInline(itHtmlInline, SliceCopyP(FSourceP, FSourceLen, startPos, i - startPos + 1)));
-          Result := i + 1;
-          Exit;
-        end;
+        { now expect --> } 
+        if (i + 2 <= FSourceLen) and (FSourceP[(i) - 1] = '-') and (FSourceP[(i+1) - 1] = '-') and (FSourceP[(i+2) - 1] = '>') then
+          Exit(i + 3);
       end;
+      Exit(0);
     end
     else if (j + 1 <= FSourceLen) and (FSourceP[(j+1) - 1] = '[') then
     begin
@@ -3380,14 +3392,9 @@ begin
             Inc(i, 2);
         end;
         if (i + 2 <= FSourceLen) and (FSourceP[(i) - 1] = ']') and (FSourceP[(i+1) - 1] = ']') and (FSourceP[(i+2) - 1] = '>') then
-        begin
-          Inc(i, 3);
-          FlushText;
-          AppendInline(FRoot, NewInline(itHtmlInline, SliceCopyP(FSourceP, FSourceLen, startPos, i - startPos + 1)));
-          Result := i + 1;
-          Exit;
-        end;
+          Exit(i + 3);
       end;
+      Exit(0);
     end
     else
     begin
@@ -3398,15 +3405,10 @@ begin
         while (i <= FSourceLen) and IsAlpha(FSourceP[(i) - 1]) do Inc(i);
         while (i <= FSourceLen) and (FSourceP[(i) - 1] <> '>') do Inc(i);
         if (i <= FSourceLen) and (FSourceP[(i) - 1] = '>') then
-        begin
-          FlushText;
-          AppendInline(FRoot, NewInline(itHtmlInline, SliceCopyP(FSourceP, FSourceLen, startPos, i - startPos + 1)));
-          Result := i + 1;
-          Exit;
-        end;
+          Exit(i);
       end;
+      Exit(0);
     end;
-    Exit(0);
   end
   else if c = '?' then
   begin
@@ -3425,29 +3427,28 @@ begin
       else
         Inc(i);
     end;
+    { i sits on the '?'; the '>' is the character after it } 
     if (i + 1 <= FSourceLen) and (FSourceP[(i) - 1] = '?') and (FSourceP[(i+1) - 1] = '>') then
-    begin
-      Inc(i); { land on the terminating '>' }
-      FlushText;
-      AppendInline(FRoot, NewInline(itHtmlInline, SliceCopyP(FSourceP, FSourceLen, startPos, i - startPos + 1)));
-      Result := i + 1;
-      Exit;
-    end;
+      Exit(i + 1);
     Exit(0);
   end
   else
   begin
-    { open or closing tag } 
-    i := ScanHtmlTag(j);
-    if i > 0 then
-    begin
-      FlushText;
-      AppendInline(FRoot, NewInline(itHtmlInline, SliceCopyP(FSourceP, FSourceLen, startPos, i - startPos + 1)));
-      Result := i + 1;
-      Exit;
-    end;
-    Exit(0);
+    { open or closing tag - ScanHtmlTag already returns the index of the '>' } 
+    Exit(ScanHtmlTag(j));
   end;
+end;
+
+function TInlineParser.ParseRawHtml(startPos: Integer): Integer;
+var
+  i: Integer;
+begin
+  Result := 0;
+  i := ScanRawHtmlEnd(startPos + 1);
+  if i = 0 then Exit(0);
+  FlushText;
+  AppendInline(FRoot, NewInline(itHtmlInline, SliceCopyP(FSourceP, FSourceLen, startPos, i - startPos + 1)));
+  Result := i + 1;
 end;
 
 function TInlineParser.ParseEntity(startPos: Integer): Integer;
@@ -3552,126 +3553,30 @@ begin
   end;
 end;
 
-{ pos = index of '<'. Returns the position just past a complete inline HTML
-  element (autolink URI, autolink email, comment, CDATA, declaration, PI, or
-  tag), or 0. Mirrors cmark handle_pointy_brace ordering. } 
+{ pos = index of '<'. Returns the 1-based index just past a complete inline
+  HTML element (autolink URI, autolink email, comment, CDATA, declaration,
+  processing instruction, or tag), or 0. Mirrors cmark handle_pointy_brace
+  ordering.
+
+  The grammar itself lives in ScanRawHtmlEnd - it used to be duplicated here
+  verbatim (rules.md T11). ScanRawHtmlEnd returns the index OF the element's
+  terminating '>', so this caller adds the 1 to get "just past". }
 function TInlineParser.ScanHtmlEnd(pos: Integer): Integer;
 var
   j, i: Integer;
-  c: Char;
 begin
   Result := 0;
   j := pos + 1; { just after '<' }
   if j > FSourceLen then Exit(0);
+  { autolinks are tried first, exactly as before. They return the index of
+    their own terminating '>', hence the +1. } 
   i := ScanAutolinkUri(j);
   if i > 0 then Exit(i + 1);
   i := ScanAutolinkEmail(j);
   if i > 0 then Exit(i + 1);
-  c := FSourceP[(j) - 1];
-  if c = '!' then
-  begin
-    if (j + 1 <= FSourceLen) and (FSourceP[(j+1) - 1] = '-') then
-    begin
-      { comment } 
-      if (j + 2 <= FSourceLen) and (FSourceP[(j+2) - 1] = '-') then
-      begin
-        if (j + 3 <= FSourceLen) and (FSourceP[(j+3) - 1] = '>') then
-          i := j + 3
-        else if (j + 4 <= FSourceLen) and (FSourceP[(j+4) - 1] = '>') and (FSourceP[(j+3) - 1] = '-') then
-          i := j + 4
-        else
-        begin
-          i := j + 2;
-          while i <= FSourceLen do
-          begin
-            if FSourceP[(i) - 1] <> '-' then
-              Inc(i)
-            else if (i + 1 <= FSourceLen) and (FSourceP[(i+1) - 1] = '-') then
-            begin
-              if (i + 2 > FSourceLen) then Break;
-              if FSourceP[(i+2) - 1] = '>' then Break;
-              Inc(i, 3);
-            end
-            else
-            begin
-              if (i + 1 > FSourceLen) then Break;
-              Inc(i, 2);
-            end;
-          end;
-          if (i + 2 <= FSourceLen) and (FSourceP[(i) - 1] = '-') and (FSourceP[(i+1) - 1] = '-') and (FSourceP[(i+2) - 1] = '>') then
-            Inc(i, 3)
-          else
-            i := 0;
-        end;
-        if i > 0 then Exit(i + 1);
-      end;
-    end
-    else if (j + 1 <= FSourceLen) and (FSourceP[(j+1) - 1] = '[') then
-    begin
-      { CDATA } 
-      if (j + 8 <= FSourceLen) and (SliceCopyP(FSourceP, FSourceLen, j + 2, 6) = 'CDATA[') then
-      begin
-        i := j + 8;
-        while i <= FSourceLen do
-        begin
-          if FSourceP[(i) - 1] <> ']' then
-            Inc(i)
-          else if (i + 1 <= FSourceLen) and (FSourceP[(i+1) - 1] = ']') then
-          begin
-            if (i + 2 > FSourceLen) then Break;
-            if FSourceP[(i+2) - 1] = '>' then Break;
-            Inc(i, 3);
-          end
-          else
-            Inc(i, 2);
-        end;
-        if (i + 2 <= FSourceLen) and (FSourceP[(i) - 1] = ']') and (FSourceP[(i+1) - 1] = ']') and (FSourceP[(i+2) - 1] = '>') then
-        begin
-          Inc(i, 3);
-          Exit(i);
-        end;
-      end;
-    end
-    else
-    begin
-      { declaration } 
-      if (j + 1 <= FSourceLen) and IsAlpha(FSourceP[(j+1) - 1]) then
-      begin
-        i := j + 1;
-        while (i <= FSourceLen) and IsAlpha(FSourceP[(i) - 1]) do Inc(i);
-        while (i <= FSourceLen) and (FSourceP[(i) - 1] <> '>') do Inc(i);
-        if (i <= FSourceLen) and (FSourceP[(i) - 1] = '>') then
-          Exit(i + 1);
-      end;
-    end;
-    Exit(0);
-  end
-  else if c = '?' then
-  begin
-    { processing instruction } 
-    i := j + 1;
-    while i <= FSourceLen do
-    begin
-      if (FSourceP[(i) - 1] <> '?') and (FSourceP[(i) - 1] <> '>') then
-        Inc(i)
-      else if FSourceP[(i) - 1] = '?' then
-      begin
-        if (i + 1 > FSourceLen) or (FSourceP[(i+1) - 1] = '>') then Break;
-        Inc(i, 2);
-      end
-      else
-        Inc(i);
-    end;
-    if (i + 1 <= FSourceLen) and (FSourceP[(i) - 1] = '?') and (FSourceP[(i+1) - 1] = '>') then
-      Exit(i + 2);
-    Exit(0);
-  end
-  else
-  begin
-    i := ScanHtmlTag(j);
-    if i > 0 then Exit(i + 1);
-    Exit(0);
-  end;
+  i := ScanRawHtmlEnd(j);
+  if i > 0 then Exit(i + 1);
+  Exit(0);
 end;
 
 { Count spacechars (space/tab/\v/\f/\r/\n) starting at pos. } 
