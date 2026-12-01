@@ -3445,8 +3445,15 @@ begin
   Result := c in [' ', #9, #11, #12, #13, #10];
 end;
 
-{ URI autolink: scheme [:][^\x00-\x20<>]*[>], scheme =
-  [A-Za-z][A-Za-z0-9.+-]{1,31}. Returns end pos (index of '>') or 0. } 
+{ URI autolink: scheme ":" then any number of characters outside
+  0x00-0x20 and <> then ">".  scheme = [A-Za-z] followed by 1 to 31 of
+  [A-Za-z0-9.+-], so 32 characters at most.  Returns end pos (index of '>') or 0.
+  NB: quantifiers are written in words, never as regex braces. A literal
+  open-brace inside a brace-delimited comment opens comment level 2 and makes the
+  compiler warn, and the i8086 build log is this project's diagnostic - it is how
+  the 16-bit-signed-parameter bugs were found - so these files stay warning-free.
+  The count to keep at zero is "Comparison might be always false"; comment-level
+  warnings are the same discipline. }
 function TInlineParser.ScanAutolinkUri(j: Integer): Integer;
 var
   i: Integer;
@@ -3482,8 +3489,10 @@ begin
     Inc(i);
   if (i <= j) or (i > FSourceLen) or (FSourceP[(i) - 1] <> '@') then Exit(0);
   Inc(i);
-  { domain: one or more dot-separated labels, each
-    [A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])? (length 1..63) } 
+  { domain: one or more dot-separated labels, each [A-Za-z0-9] optionally
+    followed by up to 61 of [A-Za-z0-9-] and a final [A-Za-z0-9], so a label is
+    1 to 63 characters. Quantifiers in words, not regex braces - see the note on
+    ScanAutolinkUri. } 
   while (i <= FSourceLen) do
   begin
     if not (FSourceP[(i) - 1] in ['a'..'z','A'..'Z','0'..'9']) then Break;
