@@ -155,6 +155,7 @@ never sum:
 | + the two file-I/O fixes (committed, `e04c7cf`) | **189,654** | +1,200 | 60,098 | 5,438 |
 | + pooling stage 1: `TBlock.content` / `.info` de-managed | 190,752 | +1,098 | 60,204 | 5,332 |
 | + pooling stage 2: `TInline.data/url/title` de-managed | **190,724** | **−28** | 60,160 | 5,376 |
+| + `.HTM` extension (committed `66466f4`) | **190,724** | **0** | 60,160 | 5,376 |
 
 **Stage 2 detail:** `TInline` is now fully unmanaged too, so `New`/`Dispose` of the engine's most
 numerous record emits no bookkeeping. Delimiter-run text is built straight into the pool
@@ -216,6 +217,45 @@ bookkeeping off the document path - which **is to-do T14** - plus two cheap side
 defect upstream** (the V1/V3/V7 table is ready-made for it).
 **DECISION 2026-12-01: B1 (= T14) IN PROGRESS.** The trunk-snapshot route was **declined by the user**
 ("unstable - don't ship on a snapshot"); do not re-propose it. Reporting upstream is still open.
+
+### MEASURED 2026-12-01 (LATEST) - **THE SIZE CLIFF IS GONE; WHAT REMAINS IS A CONTENT TRIGGER INSIDE `Parse`**
+Probe `pexp2`/`pexp3` (scratchpad `f4/probe/`, staged as `PEXP3.EXE` on guest C:,
+zero keystrokes, one fresh file per step), built against the **stage-2** engine,
+`-Tmsdos -WmLarge -CX -XX -O2 -Os`. Native reference on `sample.md`:
+`mem html=5883 chk=435881`, `file bytes=5883`, `END`.
+* **Every uniform input from 60 B to 5,760 B is now BYTE-EXACT on the target** -
+  `html = 60 × k + 7` at k = 1,2,4,6,8,10,12,16,20,24,32,40,48,51,54,58,62,66,
+  68,70,72,76,82,88,92,96 - and every one reaches `END` through **both** sinks
+  (memory counter, and the app's 512-byte buffered `BlockWrite`). **The historic
+  death point (k=16 / 960 B, and everything up to 3,060 B) is clean and correct.**
+  Pooling stages 1+2 therefore did real work; they are just not the whole fix.
+* **`sample.md` (5,408 B) still faults - and it is NOT size.** A 5,760-byte
+  uniform document renders byte-exact while `sample.md` at 5,407 B of body does
+  not. **The "over ~3 KB" framing that drove this bug for four sessions is
+  obsolete: the trigger is CONTENT, and every probe ever run used uniform
+  inputs, so "size" was only ever a proxy that happened to correlate.**
+* **Where it dies:** the probe logs `a` (read), `b` (lines), `c` (body) and
+  **`dx` - the bare `except` CATCHES - with `d` ("parsed") ABSENT.** So the
+  fault is **inside `TParser.Parse`, before it returns**, and it is a
+  **catchable exception**, not a silent machine death. First time this bug has
+  produced any observable signal at all.
+* **The recovery path wedges the machine.** After the handler logs, the probe
+  falls through to `finally p.Destroy` (exactly what `ExportHtml` does) and the
+  guest **hangs - BIOS tick `0040:006C` frozen at 18/123 across 3 s**. `pexp2`,
+  which called `Halt` from inside the `except` and so never ran the teardown,
+  exited cleanly instead. **That asymmetry is the user's two symptoms in one
+  place**: hang on DOS 6.22, and on DOS 3.3 a dead editor plus the 0-byte file
+  `Rewrite` had already created, which a hard death cannot go back and `Erase`.
+* **Therefore the four gates are NOT met** (gates 1 and 2 pass at every uniform
+  size; gate 4 fails). Do not call T1 fixed.
+* **NEXT STEP, and it is now a content bisection, not a layout hunt:** ladder
+  `sample.md` by prefix (first 8/16/24/... lines, and its individual sections)
+  in ONE boot to name the construct that makes `Parse` raise. A content bug is
+  fixable in engine source; the "layout lottery" conclusion was an artefact of
+  only ever feeding probes uniform input. `E.ClassName` in the app's
+  `on E: TObject` handler is still untested against this exception (the `cls`
+  run never started, wedged behind the `bare` one) and remains a live suspect
+  for why the *app* dies instead of reporting `Export failed: <class>`.
 
 **WHERE TO PICK UP - read in this order, then act:**
 1. **[Bisect results](#t1-bisect-results-2026-12-01-engine-free-repro-the-fault-is-a-layout-lottery)** - the current state of the diagnosis, and the two routes.
