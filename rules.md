@@ -146,7 +146,19 @@ session's two browser fixes, commit `e04c7cf` the I/O fixes. Detail under **File
 (B1 = T14, stages 3a/3b/3c) closed it; see **BUG T1** below. The 3.3.1 trunk snapshot was declined by
 the user as too unstable to ship on, so it is not to be re-proposed.
 
-**BUILD 20 IS DEPLOYED** (2026-12-01, on the user's explicit word). `APP_BUILD` 19 -> 20; the floppy
+**BUILD 21 IS DEPLOYED** (2026-12-01, on the user's explicit word - "Deploy as a new build").
+`APP_BUILD` 20 -> **21**; the floppy carries `MARKIT.EXE` **163,978 B** (md5
+`f14663e80cb6d1225db8312c018e6d0f`); image md5 `f9151bb4e83eb951fc9dd9ff3336eaa7`. The rebuild from the
+md5-matched committed source is **byte-identical** to the binary extracted back out of the deployed
+image, and **About on the deployed floppy reads `v0.1.0 build 21`**, launched from A:, clean exit to
+`C>`. Build 21 is the size pass: **-21,326 B app and -15,576 B DGROUP versus build 20**, with the export
+verified **byte-identical to build 20's** on MS-DOS 3.3. Pre-deploy backup
+`~/markit-dos33-snapshot/markit35.DSK.pre-build21` (md5 `3bd1fa46ad167e100ad4a7dcf7f385dd`).
+**The two-VM full-feature checklist has STILL not been run, and build 21 has never been run on the
+user's physical hardware either** - see *Deploy workflow* and **T21**. The prior line is kept for the
+record:
+
+**BUILD 20 WAS DEPLOYED** (2026-12-01, on the user's explicit word). `APP_BUILD` 19 -> 20; the floppy
 carries `MARKIT.EXE` 185,304 B (md5 `034cb2c506b0185ca72d9fe1c1ef49b5`); image md5
 `3bd1fa46ad167e100ad4a7dcf7f385dd`. The rebuild from the committed source is **byte-identical** to the
 binary on the floppy. **The two-VM full-feature checklist has NOT been run** - the deploy is
@@ -173,11 +185,13 @@ never sum:
 | + classic INT 21h find + de-class the engine (`56716d9`) | 179,784 | −5,248 | 57,486 | 8,050 |
 | + export pre-flight calls INT 21h/36h directly (`e339173`) | 178,800 | −984 | 57,458 | 8,078 |
 | + entity blob stores raw UTF-8 bytes (`4c98b0c`) | 172,472 | −6,328 | 51,242 | 14,294 |
-| **+ case folding as a range table (`c1c142b`) = current HEAD** | **163,978** | **−8,494** | **42,508** | **23,028** |
+| **+ case folding as a range table (`c1c142b`)** | **163,978** | **−8,494** | **42,508** | **23,028** |
+| **= build 21 (DEPLOYED, `APP_BUILD` 20→21)** | **163,978** | **0** | **42,508** | **23,028** |
 
 **Size-pass session total: 189,562 → 163,978 B = −25,584 B app; DGROUP 59,382 → 42,508 = −16,874 B
-RAM.** Native conformance **652/652 with `-Cr -Co -Ci`** at every step. ⚠ None of the last five rows is
-a deploy: `APP_BUILD` is still **20** and `markit35.DSK` is untouched. **Headroom in this table is
+RAM.** Native conformance **652/652 with `-Cr -Co -Ci`** at every step. **The whole size pass shipped as
+build 21**, deployed on the user's word 2026-12-01 - versus build 20 it is **−21,326 B app / −15,576 B
+DGROUP**. **Headroom in this table is
 always `65,536 − DGROUP`** (the DGROUP 64 KB ceiling) - the same definition every row uses, so the
 headroom column, not the hand-off note, is the current number: **23,028 B**.
 
@@ -1329,6 +1343,18 @@ failures.** Clean scratch dir + absolute paths avoids it. Harness: `tests/cm_tes
    `base64 -D -i /tmp/img.b64 -o <workingdir>/markit35.DSK`; verify md5. (**Do not use `cat` for this -
    it now returns 0 bytes for binary content; gotcha 70.**)
 
+### Build 21 deploy record (2026-12-01) — MECHANICALLY COMPLETE + GUEST-VERIFIED, HARDWARE OUTSTANDING
+Ordered by the user: *"Deploy as a new build and make sure we're committed obvs."* Done and verified:
+* `APP_BUILD` 20 -> **21** in `dos/markit.pas` with a build-21 changelog block; `APP_VERSION` unchanged at `v0.1.0`. Committed **before** the image write.
+* All six sources pushed to `/root/stage` and **md5-matched against the working tree** before building; built `-Tmsdos -WmLarge -CX -XX -Xm -O2 -Os` in a **fresh** dir (`/root/sb/b21`): **163,978 B / DGROUP 42,508**, 0 errors, 3 units genuinely recompiled. Binary md5 `f14663e80cb6d1225db8312c018e6d0f`.
+* **Source↔binary proof:** `MARKIT.EXE` extracted back out of the deployed image has md5 `f14663e8…` — **identical to the build**, so the floppy carries exactly the committed source.
+* `markit35.DSK`: `MARKIT.EXE` 163,978 + `SAMPLE.MD` 5,408 (unchanged, md5 `30182a275c03b807f205c69e8d18e229`), label `MARKIT`, serial `0B2F-07BD`, **exactly 2 files, no strays** (`mdir -i` before and after). Image md5 `f9151bb4e83eb951fc9dd9ff3336eaa7`, **identical in the container and in the repo** after the base64 sync-back.
+* **Booted MS-DOS 3.3 and ran the app from A: — About reads `v0.1.0 build 21`**, clean exit to a normal `C>` prompt. Floppy re-verified **unchanged afterwards** (the app writes no config, so launching is a pure read).
+* Export on this exact binary was already verified this session: `C:\SAMPLE.HTM` 5,993 B, status line `Exported SAMPLE.htm`, **byte-identical to build 20's output minus the 170-byte `<style>` block**.
+* Pre-deploy backup `~/markit-dos33-snapshot/markit35.DSK.pre-build21` (md5 `3bd1fa46…`).
+* **Recipe deviation carried forward:** built WITH `-O2 -Os` (same as build 20) — still **never VM-validated on the user's hardware**. See **T21**.
+* **Outstanding:** the two-VM full-feature checklist and the user's two physical machines, including the 64 MB DOS 6.22 box whose reported hang has never been reproduced outside the container.
+
 ### Build 20 deploy record (2026-12-01) — MECHANICALLY COMPLETE, VALIDATION OUTSTANDING
 Ordered by the user: *"commit and deploy as build 20"*. Done and **independently re-verified**:
 * `APP_BUILD` 19 -> **20** in `dos/markit.pas` (+ a build-20 changelog in the version comment); `APP_VERSION` unchanged at `v0.1.0`.
@@ -1379,6 +1405,26 @@ features; (2) bank the engine-only free wins in **one** build so a **single** VM
 outstanding `-O2 -Os` / builds 17–19 hardware debt; (3) then data-format work, which needs a working
 export to measure; (4) then mechanical dedup; (5) then RAM; (6) conditional and declined last, so
 nothing is paid for twice.
+
+## 📦 Batch plan (2026-12-01, supersedes item-by-item ordering)
+**The batching principle: group by what a change costs to VALIDATE, not by what it touches.** Editing
+source is nearly free here; a guest boot plus a verification pass is not, and a deploy is the most
+expensive thing on the list. Every batch below is designed to cost **exactly one verification pass**.
+**Never bundle Batch C with Batch D** - they move the same size numbers and you lose the ability to
+attribute a delta, which is the failure mode this project has hit repeatedly.
+
+| batch | contents | why together | cost | gate |
+|---|---|---|---|---|
+| **A — measure only, ship nothing** | T24 verify the `ENT_DATA` duplicate in the link map · T3 investigate the three 4 KB BSS buffers · T13 stack high-water mark · T2 resident footprint via `MEM` | all four are **measurement, zero code change**, and their results *decide* whether Batches C and D are worth doing and in what order. Do A first or C/D risk optimising the wrong thing. | 1 container session, **no image writes, no deploy** | numbers recorded in the ledger |
+| **B — correctness + the debt build 21 already owes** | T25 `IsPunctOrSymbolCP` 16-bit param (**+9,120 B**, your money call) · T26 root-cause the U+A600 native-vs-i8086 fold divergence · T21 the two-VM + physical-hardware checklist | these are the bugs the **native 652/652 gate structurally cannot see** (native `Integer` is 32-bit). They share one hardware/VM validation pass, and T21 is owed by build 21 regardless - folding it in makes the pass free. **Needs you to name the VMs and grant a hands-off keyboard window.** | 1 VM + hardware pass | flanking tests, fold parity native↔i8086, full-feature checklist |
+| **C — data/RAM format** | T24 fix (if A confirms it, **~18.6 KB RAM** - the biggest single prize left) · T8 bit-pack the 12-bit entity header (~−1,062 B) · T3 shrink the BSS buffers (up to −12 KB RAM) | all of it changes **DGROUP layout**, so all of it is validated by the same DGROUP/resident-size measurement and the same entity + case-fold differential proofs. One rebuild, one guest pass. | 1 guest pass + 1 deploy if you want it | DGROUP delta, 2,125-entity decode parity, fold parity |
+| **D — pure code dedup, zero behaviour change** | T9 sequential appends (**all 14 members or nothing**, −1,167 B) · T10 `TryRefDefAt` unification (−2,064 B, must pass spec 210) · T11 HTML grammar unification (≈−5,700 B, mind the `ScanHtmlEnd` i+1/i/i+2 branches) · T15 remaining half (drop `on E: TObject`; de-class already landed) | no behaviour change by construction, so **652/652 native is a sufficient gate** and no VM pass is needed. Bundle them: they are mechanical, independent, and each individually too small to justify its own build. | 1 build, native gate only, **no guest pass needed** | 652/652 with `-Cr -Co -Ci` |
+| **E — parked** | T4 telemetry behind a switch (**you deferred it**) · T22 options menu · T17 hand-rolled cmdline · T20 export progress · T23 housekeeping | conditional, declined or user-deferred. Touch only on an explicit order. | — | — |
+
+**Run order A → B → C → D.** A is free information that re-sizes C and D. B is correctness and build 21
+owes the hardware pass anyway. Then C and D each cost exactly one pass and must not be merged.
+**D is the only batch that needs no guest time**, so it is the right filler whenever the container or
+the GPU is busy with something else.
 
 ### Phase 0 — unblock (gates everything downstream)
 * ~~**T1. Fix the 16-bit defect that kills HTML export of anything but a tiny document.**~~
@@ -1572,12 +1618,14 @@ guest export of `sample.md` is byte-identical to build 20. Tracked as **T26**.
   plus flush is nearly free; build a real bar **only** if measurement after T1 shows a multi-second
   phase. (Assessed: export is one pass over a document that already fits in conventional RAM, and
   there is no measured slow phase.)
-* **T21. Build-20 deploy — DONE mechanically, VALIDATION OPEN.** Ordered and executed 2026-12-01;
-  see the *build 20 deploy record* under **Deploy workflow**. Remaining: the **two-VM full-feature
+* **T21. Deploy validation — build 21 is now the shipped build; VALIDATION STILL OPEN.** Build 20 was
+  deployed 2026-12-01 and **build 21 superseded it the same day** (see the *build 21 deploy record* —
+  guest-verified on MS-DOS 3.3, About reads build 21, export byte-identical to build 20). What remains
+  has not changed and now applies to build 21: the **two-VM full-feature
   checklist** (needs the user to name the current agent VMs and grant a hands-off keyboard window), and
   the user's two physical machines - **including the 64 MB DOS 6.22 box, whose reported hang is the
   symptom never once reproduced outside the container.** Take this VM pass before further size work:
-  it also retires the `-O2 -Os` / builds 17-19 hardware debt (T6).
+  it also retires the `-O2 -Os` / builds 17-21 hardware debt (T6).
 * **T22. Options menu — user-deferred** (colour schemes, WYSIWYG view, undo/redo, find/replace) until
   the bug list is clear; undo/redo depth needs a per-step RAM/perf measurement first.
 * **T23. Housekeeping:** bind `dosbox-test`'s published port 8386 to `127.0.0.1` only · add a

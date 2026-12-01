@@ -104,8 +104,34 @@ const
     the block-tag and HTML-block-type table compaction. 185,304 B, DGROUP
     58,084 (build 19 was 188,308 / 59,980). Built -Tmsdos -WmLarge -CX -XX
     -O2 -Os. }
+  { build 21 = the size pass: -21,326 B off the app and -15,576 B off DGROUP,
+    with the export byte-identical to build 20 on real MS-DOS 3.3. Four
+    changes, each committed and re-measured separately, all 652/652 native
+    under -Cr -Co -Ci at every step:
+      - the exported HTML no longer carries a <style> block. The body is pure
+        semantic HTML, so it renders in the viewer's own styles, and old or
+        minimal viewers simply ignore it.
+      - the file browser calls classic INT 21h FindFirst/FindNext (AX=4E00h/
+        4F00h) directly instead of the RTL SearchRec machinery, and
+        TParser/TInlineParser became objects rather than classes (no VMT).
+      - the export free-space pre-flight calls INT 21h/36h itself instead of
+        pulling in the RTL DiskFree path, which on this target also drags the
+        7303h CD-ROM probe. Verified in-guest against the RTL: identical value.
+      - the two big Unicode tables got new formats. Entities now store raw
+        UTF-8 bytes instead of hex, with the replacement length encoded in the
+        separator byte so the walk needs no sentinel scan (24,811 -> 18,595 B,
+        all 2,125 entities kept, decode proven identical to the old blob).
+        Case folding is now a 302-record range table instead of a 1,559-entry
+        per-code-point table (11,622 -> 2,887 B); the generator refuses to
+        emit unless it agrees with the old table for every code point
+        U+0000..U+1FFFF, and old vs new were confirmed byte-identical on the
+        i8086 target itself.
+    Note DGROUP holds the read-only data, so these tables were 63% of DGROUP;
+    that is why the two data items moved RAM far more than the code items.
+    163,978 B, DGROUP 42,508 (headroom 23,028, was 7,452). Built -Tmsdos
+    -WmLarge -CX -XX -Xm -O2 -Os. }
   APP_VERSION = 'v0.1.0';
-  APP_BUILD   = 20;
+  APP_BUILD   = 21;
 
   COLS = 80;
   ROWS = 25;
