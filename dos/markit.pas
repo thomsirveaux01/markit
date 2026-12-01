@@ -386,13 +386,24 @@ procedure WaitTick;
 var t0, t: Byte; i: Integer;
 begin
   { Wait for the timer-0 counter low byte (port $40) to change once = one
-    8254 tick / 214 us, bounded so a stuck counter can never hang startup. }
+    8254 tick / 214 us, bounded so a stuck counter can never hang startup.
+
+    THE BOUND IS 30000, NOT 60000, and that is not a rounding choice. `i` is an
+    Integer, which on i8086 is 16-bit SIGNED (max 32,767), so the previous
+    `i > 60000` was ALWAYS FALSE - the compiler said so ("Comparison might be
+    always false due to range of constant and expression") and the promise in
+    the sentence above was simply untrue: a stuck timer-0 counter spun here
+    forever. This is the same 16-bit-signed-comparison family as the punctsym.inc
+    bug, found the same way - by reading the i8086 build log. 30,000 iterations
+    of a port read is already vastly longer than the one 214 us tick this waits
+    for, so the bound is generous and now actually reachable. If it ever has to
+    exceed 32,767, widen `i` to LongInt instead of just raising the constant. }
   t0 := Port[$40];
   i := 0;
   repeat
     t := Port[$40];
     Inc(i);
-  until (t <> t0) or (i > 60000);
+  until (t <> t0) or (i > 30000);
 end;
 
 { Sample a 6845 status port continuously for ~40 ms (about 2.5 complete
