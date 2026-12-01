@@ -168,6 +168,46 @@ never sum:
 | + link-reference table de-managed (pooling stage 3a) | **188,092** | **−1,470** | **59,160** | **6,376** |
 | + pooling stage 3b: `FLines` / `path` / `FDelims` dynamic arrays gone | **186,972** | **−1,120** | **58,136** | **7,400** |
 | + pooling stage 3c: `TInlineParser.FSource` / `.FBuf` de-managed | **185,304** | **−1,668** | **58,084** | **7,452** |
+| **= build 20 (DEPLOYED, `16cd1f4`)** | **185,304** | **0** | **58,084** | **7,452** |
+| + `<style>` block removed from the export (`60f7035`) | 185,032 | −272 | 57,876 | 7,660 |
+| + classic INT 21h find + de-class the engine (`56716d9`) | 179,784 | −5,248 | 57,486 | 8,050 |
+| + export pre-flight calls INT 21h/36h directly (`e339173`) | 178,800 | −984 | 57,458 | 8,078 |
+| + entity blob stores raw UTF-8 bytes (`4c98b0c`) | 172,472 | −6,328 | 51,242 | 14,294 |
+| **+ case folding as a range table (`c1c142b`) = current HEAD** | **163,978** | **−8,494** | **42,508** | **23,028** |
+
+**Size-pass session total: 189,562 → 163,978 B = −25,584 B app; DGROUP 59,382 → 42,508 = −16,874 B
+RAM.** Native conformance **652/652 with `-Cr -Co -Ci`** at every step. ⚠ None of the last five rows is
+a deploy: `APP_BUILD` is still **20** and `markit35.DSK` is untouched. **Headroom in this table is
+always `65,536 − DGROUP`** (the DGROUP 64 KB ceiling) - the same definition every row uses, so the
+headroom column, not the hand-off note, is the current number: **23,028 B**.
+
+**Verified on MS-DOS 3.3 in `dosbox-test` after all four commits** (2026-12-01, current HEAD
+`MARKIT.EXE` 163,978 B on guest C:): loads `SAMPLE.MD` (`Loaded 5408B 130L`), **File→Export HTML writes
+`C:\SAMPLE.HTM` 5,993 B and the status line reads `Exported SAMPLE.htm`**, and the app **exits cleanly
+to a normal `C>` prompt** - no crash, no hang, no drive prompt, no 0-byte file. The exported file is
+**byte-identical to the build-20 reference export**: `sample-export.htm` 6,163 B minus the 170-byte
+`<style>` block = 5,993 B. Separately `DFCHECK` in-guest confirms the new raw free-space call:
+`drive C AX=4 BX=15815 CX=512 DX=16329 mine=32389120 rtl=32389120` then `ALL-OK`.
+
+**Structural fact that reframes every size item: DGROUP CONTAINS RODATA.** The app's data tables live in
+DGROUP, so they cost *conventional RAM*, not just disk. Before the case-fold rewrite three tables
+(case-fold 11,622 + entity blob 24,811 + punctsym) were **36,442 of 57,486 DGROUP bytes - 63 %**.
+That is why the two data-format items moved DGROUP by 6,216 and 8,734 while the code items barely moved
+it, and why **any future table-driven change must be priced in DGROUP, not just in the .inc file size.**
+
+**The `DiskFree` finding (why the export pre-flight now calls INT 21h/36h itself).** The old comment in
+`dos/markit.pas` warned that the raw call disagreed with the RTL. That probe was wrong three ways: it
+**multiplied `BX × CX × DX`** (DX is the *total* cluster count, not part of the free-space product), it
+**omitted AX** (sectors-per-cluster, the actual multiplier), and it ran against a **fake-geometry
+dir-mount** rather than a real FAT volume. Re-probed on a real FAT16 volume: raw INT 21h/36h matches RTL
+`DiskFree` **byte-for-byte** (drive 3: AX=4 BX=15844 CX=512 DX=16329 → 32,448,512 = the RTL value), and
+re-confirmed in-guest on this session's build (`mine=32389120 rtl=32389120 / ALL-OK`). Absent A:/B:
+return `AX=$FFFF` **with no INT 24h prompt**, so the pre-flight cannot hang on an empty floppy.
+Primary source for 36h semantics: *MS-DOS 3.3 Programmer's Reference* (PCjs) - AX = sectors/cluster
+(`$FFFF` = invalid), BX = free clusters, CX = bytes/sector, DX = total clusters. **Safety rule now in the
+code:** if AX or CX come back zero, report "unknown" (−1) and *skip* the pre-flight rather than falsely
+refuse; BX = 0 (genuinely full) still returns 0 and does refuse. The linked map confirms `DISKFREE`,
+`DO_DISKDATA` and `DISKDATA_CDROM/7303/36` are all gone.
 
 **Re-measured by the next agent (2026-12-01), same recipe:** the `reftab` row reproduces exactly
 (`bash /root/sb.sh reftab -O2 -Os` → `size=188092 dgroup=59160`), with staged sources md5-matched to
@@ -803,6 +843,56 @@ error but does stop. **`container exec -i` is REQUIRED when piping a file in**, 
     `container exec <c> base64 <file> > f.b64` then `base64 -D -i f.b64 -o out`; round-trip verified
     byte-identical twice.
 
+### Gotchas won on the size pass (2026-12-01, items 1-3/5/6/8)
+71. **Pascal `+` is ALREADY left-associative - parentheses cannot change concat codegen.** T9's premise
+    was false: `(a+b)+c` and `a+b+c` produce **byte-identical objects** (24,508 B each, measured). Only
+    `s := a+b; s := s+c;` (separate assignment statements) uses the 2-operand helper. Do not re-propose
+    parenthesising anything; the only real route to unlinking `fpc_ansistr_concat_multi` is rewriting
+    every multi-way concat as sequential appends, at all 14 referencing members or nothing.
+72. **`AX=7303h` (Get Free Clusters, the RTL's extended call) returns CF-clear with ALL-ZERO fields on
+    MS-DOS 3.3** - it does not set CF for "unsupported". Treat "success" with zero geometry as
+    unsupported, or the pre-flight sees a 0-byte-free disk and refuses every export.
+73. **Answering an "Abort, Retry, Fail?" prompt with a keystroke leaks that key into the next TUI the
+    batch file launches.** Never let a probe raise INT 24h. Use `AX=19h` (Get Current Disk) instead of
+    enumerating drives - a query on an absent A:/B: is what raises the prompt.
+74. **`pgrep -x dosbox` matches ZOMBIES.** The container keeps dozens of reaped `dosbox` zombies, so
+    "is it running?" is always yes. Guard with `ps -o stat= -C dosbox | grep -qv Z`.
+75. **A FAT16 directory entry's size stays 0 until the file is CLOSED.** A 0-byte log file while a
+    program runs is NOT evidence of a hang - this mis-read cost a whole boot cycle. Confirm liveness
+    with the BIOS tick at `0040:006C` (memory read endpoint) or by watching the screen change.
+76. **`object` + `New(p, Create(args))` + `Dispose(p)` compiles for i8086**, but field/method access
+    through the typed pointer needs an explicit `^` (`p^.Parse`). `class`→`object` silently turns a
+    `p: TParser` into a **stack record**, so EVERY declaration needs `^` - miss one and it still compiles.
+77. **`X.Destroy` does NOT free the instance** - only `Free`/`Dispose` do. The old
+    `p := TParser.Create` / `p.Destroy` pair leaked the whole parser on every export (fixed in `56716d9`).
+78. **FPC folds `'abc'#195#133'def'` into ONE string constant** at compile time - no runtime concat, no
+    `fpc_ansistr_concat` in the map. This is what lets the entity blob hold raw UTF-8 bytes while the
+    `.inc` file stays pure ASCII. (Verified: `56716d9`→`4c98b0c` map diff.)
+79. **mawk (the container's awk) has no `strtonum`, no `and`, no gawk extensions; no statement
+    continuation** (a `return` split across lines is a syntax error); and `{ … }` is NOT a comment
+    inside an action block - use `#`. Run generators with `LC_ALL=C`.
+80. **dosbox-automation auth:** `Authorization: Bearer <token>` with the token read via
+    `tr -d "\n" < /root/.config/dosbox-automation/webserver/api_token`; query-param and `X-Api-Token`
+    both 401. Requests must also carry `Host: localhost`. `/api/v1/video/frame` returns **JPEG**.
+    **The token file is DELETED on a clean shutdown** and only reappears when DOSBox restarts - a missing
+    token file means "not running", not "auth broken".
+81. **`Ord(AnsiChar)` is SIGNED** - hashing bytes needs `Ord(S[k]) and $FF` or a native `-Cr` build
+    RTEs 201 on a byte ≥ 0x80.
+82. **`-Cr` range-checks a `LongWord` hash multiply.** `h := (h * 33) + LongWord(n)` promotes to `Int64`
+    and the *assignment back to* `LongWord` is range-checked, so a wrapping FNV-style hash RTEs 201 under
+    `-Cr` no matter what the code under test does. Put `{$R-}` in the **probe** (it affects only that
+    unit; separately-compiled units keep `-Cr`). **This exact artifact was mistaken for a latent
+    range-check fault in the new case-fold path and nearly blocked the session's verification - the
+    pre-change engine RTEs identically, and `CaseFold`/`CodePointToUtf8` are clean under `-Cr -Co -Ci`.**
+83. **`ppcross8086 -oNAME.EXE` (no colon).** `-o:NAME.EXE` silently produces a file literally named
+    `:NAME.EXE`. Also: `ppcross8086` needs the RTL `-Fu$RTL/rtl -Fu$RTL/rtl-console` on every
+    command line - without them it dies with `Fatal: Can't find unit system`.
+84. **Keystrokes at a guest `C>` prompt are NOT reliable even through the delivery-checked `ks.py`.**
+    Two commands merged into `DFCHECK > DFLOG.TXTCFDUMP > CFLOG.TXT` while every key reported
+    `DELIVERED` (the head advanced - gotcha 58 again). **For anything that must run, put it in
+    `AUTOEXEC.BAT` and boot.** Keystrokes *into the running app* (menu navigation, browser) worked
+    first-try throughout, so the flakiness is at the COMMAND.COM line-edit level specifically.
+
 ### Container gotchas (all hit and worked around)
 1. **GNU `tar` is broken under Rosetta-in-container** (ENOSYS) — extract with Python `tarfile`
    (`filter="fully_trusted"`) or on the host. `apt`/coreutils/Python are fine.
@@ -1342,23 +1432,98 @@ All three are engine-only, already **652/652**, no behaviour change on any input
   optimisation at once. Measure the bundle; do not quote the sum.
 
 ### Phase 2 — data-format work (needs T1/T2 to measure)
-* **T7. Entity blob hex → raw bytes: −6,216 B**, all 2,125 entities kept, length-driven walk replaces
-  sentinel scanning. ⚠ **`;` cannot be a separator** — `&semi;` contains `0x3B`.
-* **T8. Bit-pack the 12-bit per-entry header: ~−1,062 B** — same file, only if T7 lands cleanly.
+* ~~**T7. Entity blob hex → raw bytes**~~ **LANDED 2026-12-01 (`4c98b0c`): −6,328 B app, −6,216 B
+  DGROUP** (blob 24,811 → 18,595 B), all 2,125 entities kept, length-driven walk replaces sentinel
+  scanning. Measured better than the estimate. **Format is now v2** (`FORMAT: v2` marker in
+  `core/entities.inc`): the separator byte `LENCHAR` encodes the replacement length as
+  `-(ENT_PREFIX_OF[c]+1)`, which is what allows raw UTF-8 bytes instead of hex; prefix-char set changed
+  (dropped `#` 0x23, added `<` 0x3C); the `.inc` source escapes `#ddd` (exactly 3 digits) for ≥ 0x80 and
+  for `'`, `#`, `;` and control bytes. ⚠ **`;` still cannot be a separator** — `&semi;` contains `0x3B`.
+  **Proof:** `tools/gen_entities.awk` reads v0/v1/v2 and `MODE=decode` prints the canonical `name;HEX;`
+  stream — decode(v2) == decode(v1) for all 2,125 entries and v2→v2 re-encode is idempotent; a
+  differential render of all 2,125 entities (old blob vs new, `-Cr -Co -Ci`) is **byte-identical,
+  38,127 B**.
+* **T8. Bit-pack the 12-bit per-entry header: ~−1,062 B** — same file, **now on the v2 blob** (the
+  estimate was taken against v1; re-measure before trusting it). Only worth doing because T7 landed.
 
 ### Phase 3 — mechanical zero-behaviour-change dedup
-* **T9. `concat_multi` −1,167 B.** `a + b + c` → `(a + b) + c` (identical semantics; the parenthesised
-  form calls the 2-operand helper). **All ~12 sites in one change or nothing unlinks** — `RenderBlock`
-  + nine `markit` members. By hand; the automated rewrite is unsafe. Check whether `fpc_unicodestr_*`
-  drops out as a side-effect (size-audit item 7 called it unreachable — re-test, don't assume).
+* **T9. `concat_multi` −1,167 B — ⛔ AS SPECIFIED, INVALID (measured 2026-12-01, gotcha 71).** The
+  premise is false: Pascal `+` is **already left-associative**, so `a + b + c` and `(a + b) + c` compile
+  to **byte-identical objects** (24,508 B both, measured). Parenthesising buys exactly nothing. **The
+  re-scoped version is real but different:** rewrite each multi-way concat as **sequential appends**
+  (`s := a + b; s := s + c;`), which is what actually routes through the 2-operand helper. Costs
+  **−1,167 B and is all-or-nothing across 14 referencing members** (not "~12": re-counted) — if any one
+  site still emits the multi-operand helper, it stays linked. Mechanical but broad; do it in one pass.
 * **T10. `TryRefDefAt` unification −2,064 B** — needs a single-line mode **and** plumbing the
   consumed-line count back to `Parse`. **Must pass spec example 210**, which the naive version fails.
 * **T11. HTML grammar pairs ≈ −1,700 and ≈ −1,900** — both copies of each *are* linked, so unlike
   `FindRef` these are real. ⚠ `ScanHtmlEnd` returns i+1 / i / i+2 depending on branch; unify deliberately.
-* **T12. De-class `TParser`/`TInlineParser` → `object`: −588 B**, 652/652. Small, and it **changes
-  stack usage** (the inline parser becomes a stack variable in a recursive path) — decide it **before** T13.
+* ~~**T12. De-class `TParser`/`TInlineParser` → `object`**~~ **LANDED 2026-12-01 (`56716d9`)** as part
+  of the INT 21h find item. The −588 B estimate was measured *alone*; bundled with the find change the
+  pair was **−5,248 B**. 652/652 native. **Stack usage did change** (the inline parser is now a stack
+  object on a recursive path) — so **T13's high-water probe must be re-run before `-Cs8192`**, exactly as
+  this item warned. See gotcha 76 for the `^` trap.
+
+### Correctness findings from the 2026-12-01 size pass (NEW, not yet fixed — user's call)
+Both were found by reading the **i8086 build log** and by cross-arch testing, not by the conformance
+test. **Neither is reachable by the native gate** — the native `Integer` is 32-bit, so native is clean
+and 652/652 stays green while the target is wrong. Both are **pre-existing**: neither is caused by any
+commit in this session (proved below).
+
+**BUG N1 — `IsPunctOrSymbolCP` takes a 16-bit `Integer`, so most of the Unicode P/S table is dead code
+on the target.** `core/punctsym.inc` declares `function IsPunctOrSymbolCP(cp: Integer)` while its twin
+`IsSpaceCP` correctly takes `LongInt`. On i8086 `Integer` is **16-bit signed (max 32,767)**, but the
+table's constants run to **94,178**, and callers pass `beforeCP`/`afterCP` declared `LongInt`
+(`core/cmark.pas` ~3445). The i8086 build log says so explicitly: **307 lines of "Comparison might be
+always false/true due to range of constant and expression"** (`punctsym.inc` 73-74 onward). Consequence:
+**emphasis/bold/italic flanking decisions are wrong for every code point above U+7FFF** — the comparisons
+that should fire are compiled away. The native conformance suite cannot see this at all.
+**Measured cost of the one-word fix** (`cp: Integer` → `cp: LongInt`, in both the interface line and the
+`.inc` implementation): **163,978 → 173,098 B = +9,120 B**, DGROUP unchanged (42,508), warnings 307 → 1.
+The cost is the newly-alive comparisons, which were previously optimised away as constants. A `LongWord`
+(16-bit unsigned) parameter costs the identical **+9,120 B** and also clears the warnings — so there is
+**no cheap version**; buying this correctness costs ~9 KB. **Not applied** (scope discipline: this is a
+new item, user's call). Tracked as **T25**.
+
+**BUG N2 — case folding genuinely differs between native and i8086 from U+A600 upward; it is NOT the
+range-table rewrite.** The full-range hash dump (per-8192-code-point FNV over `CaseFold(CodePointToUtf8(cp))`,
+U+0000..U+1FFFF, sources md5-identical on both sides) agrees for blocks 0-4 (U+0000..U+9FFF) and diverges
+from block 5 up; a finer per-256 dump puts the **first differing block at cp 42496..42751 = U+A600..U+A6FF**.
+The `edge` cases (ASCII, astral copy-through, invalid bytes, 1→2 and 1→3 cp folds) match exactly.
+**Item 8 is exonerated, by a test on the target itself:** the same driver was built twice for i8086,
+once against the pre-`c1c142b` `cmarkutil` (md5 `424f3aa5…`) and once against the current one
+(md5 `d1388fb6…`), and the two guest logs are **byte-identical** — so the range table behaves exactly
+like the table it replaced *on the target*. Both also agree natively. **The difference is therefore in
+code both versions share** — `DecodeUtf8CharP` / `CodePointToUtf8`, i.e. 3-byte UTF-8 assembly and
+re-encode on a 16-bit target — and it is present in **deployed build 20**.
+**Not root-caused yet.** A native `utf8probe` (round-trips U+0FFF/U+1FFF/U+2000/U+7FFF/U+8000/U+A000/
+U+A600/U+FFFF through `CodePointToUtf8`→`DecodeUtf8Char`) is **clean on native** and is staged at
+`<scratchpad>/utf8probe.pas`, ready to build for i8086 — **run that first**, it isolates decode vs encode
+in one boot. The prime suspect is the intermediate in `LongInt((b and $0F) shl 12)` being computed in a
+narrower signed type on i8086, but that is a **hypothesis, not a measurement** — do not fix to it.
+**Impact is narrow but real:** it is above the BMP-ASCII range, it does not affect `sample.md`, and the
+guest export of `sample.md` is byte-identical to build 20. Tracked as **T26**.
 
 ### Phase 4 — RAM (the real constraint)
+* **T24. (NEW, 2026-12-01) `ENT_DATA` is a managed `string` — switching it to `PChar` should drop the
+  ~18.6 KB DGROUP copy plus its startup initialisation.** The entity blob is now 18,595 B of RODATA in
+  DGROUP, but it is declared as a `string`, so the compiler emits a runtime initialisation and the
+  constant may be **copied into a heap/global string at startup on top of the constant itself**. If that
+  copy exists, this is the **single biggest remaining conventional-RAM item (~18.6 KB)** — bigger than
+  every code item left combined. **UNVERIFIED HYPOTHESIS:** confirm it in the link map / DGROUP layout
+  FIRST (look for the blob appearing twice, and for an init that calls `fpc_char_to_ansistr` or a
+  `DATA_INIT` for it) before spending any time on it. If it is real, the fix is a `PChar`/`^const`
+  accessor plus the length-driven walk that already exists.
+* **T25. (NEW, 2026-12-01) Fix BUG N1 — `IsPunctOrSymbolCP` 16-bit `Integer` parameter. Costs +9,120 B.**
+  Real target-only correctness bug (emphasis flanking wrong above U+7FFF; 307 compiler warnings prove
+  the dead comparisons). **Measured: there is no cheap version** — both `LongInt` and `LongWord` cost
+  +9,120 B. Purely a "do you want this correctness for 9 KB" decision for the user. See
+  *Correctness findings from the 2026-12-01 size pass*.
+* **T26. (NEW, 2026-12-01) Root-cause BUG N2 — native-vs-i8086 case-fold divergence from U+A600.**
+  Pre-existing, ships in build 20, NOT caused by the range-table rewrite (proved on-target, old and new
+  logs byte-identical). First step is already written: build `<scratchpad>/utf8probe.pas` for i8086 and
+  run it — it separates decode from encode in one boot. Likely a 16-bit intermediate in the UTF-8
+  assembly; **hypothesis only**. Size cost unknown until diagnosed.
 * **T13. Stack high-water probe, then `-Cs8192` / `{$M}`: ~+8 KB conventional RAM** (size-audit item 3).
   After T12. The engine recurses and keeps fixed stacks (`array[0..200]`) — find the high-water mark, don't guess.
 * **T14. Document-buffer pooling** (size-audit item 4) — one heap string per line is ~16–20 B/line of
