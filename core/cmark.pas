@@ -326,6 +326,24 @@ begin
   Move(s[start], Result.p^, len);
 end;
 
+{ Copy(s, start, len) over a raw character buffer of n bytes. FPC's Copy
+  semantics were MEASURED, not assumed: empty for len <= 0 and for a start past
+  the end; a start below 1 clamps up to 1 with the count UNCHANGED (FPC returns
+  5 characters for Copy('abcdefghij', 0, 5)); the result truncates at the end.
+  The end-test is written `len > n - start + 1` rather than `start + len - 1 > n`
+  on purpose: on a 16-bit target Integer is Int16 and `start + len` can overflow
+  silently, because range checking is unavailable there. }
+function SliceCopyP(base: PChar; n, start, len: Integer): string;
+begin
+  Result := '';
+  if (len <= 0) or (start > n) then Exit;
+  if start < 1 then start := 1;
+  if len > n - start + 1 then len := n - start + 1;
+  if len <= 0 then Exit;
+  SetLength(Result, len);
+  Move(base[start - 1], Result[1], len);
+end;
+
 { The array of slices is addressed by BYTE OFFSET rather than as a Pascal array:
   a declared `array[0..N] of TSlice` would put a hard ceiling on the number of
   lines in a block and would raise a range error under the native -Cr build that
@@ -553,6 +571,19 @@ begin
   Result^.lastChild := Nil;
   Result^.nextSibling := Nil;
   Result^.prevSibling := Nil;
+end;
+
+{ NewInline with the text taken from a raw buffer instead of a string, so the
+  caller never has to materialise one. }
+function NewInlineData(AType: TInlineType; base: PChar; len: Integer): PInline;
+begin
+  Result := NewInline(AType);
+  if len > 0 then
+  begin
+    Result^.data.len := len;
+    Result^.data.p := PoolAlloc(len);
+    Move(base^, Result^.data.p^, len);
+  end;
 end;
 
 procedure FreeInline(I: PInline);
@@ -2399,7 +2430,7 @@ end;
   On success sets Value to the decoded UTF-8 string and returns the number of
   characters consumed (including the '&'); on failure returns 0. Handles
   decimal (&#NNN;), hex (&#xHHH;) and named (&name;) references. } 
-function TryDecodeEntity(const S: string; pos: Integer; out Value: string): Integer;
+function TryDecodeEntityP(base: PChar; n, pos: Integer; out Value: string): Integer;
 var
   j: Integer;
   code: LongInt;
@@ -2411,16 +2442,16 @@ begin
   Value := '';
   code := 0;
   j := pos + 1;
-  if (j <= Length(S)) and (S[j] = '#') then
+  if (j <= n) and (base[j - 1] = '#') then
   begin
     Inc(j);
-    if (j <= Length(S)) and ((S[j] = 'x') or (S[j] = 'X')) then
+    if (j <= n) and ((base[j - 1] = 'x') or (base[j - 1] = 'X')) then
     begin
       Inc(j);
       ok := False;
-      while (j <= Length(S)) and (S[j] <> ';') do
+      while (j <= n) and (base[j - 1] <> ';') do
       begin
-        ch := S[j];
+        ch := base[j - 1];
         if IsHexDigit(ch) then
         begin
           ok := True;
@@ -2429,18 +2460,18 @@ begin
         end
         else Break;
       end;
-      if (j > Length(S)) or (S[j] <> ';') or not ok then Exit(0);
+      if (j > n) or (base[j - 1] <> ';') or not ok then Exit(0);
     end
     else
     begin
       ok := False;
-      while (j <= Length(S)) and (S[j] <> ';') and IsDigit(S[j]) do
+      while (j <= n) and (base[j - 1] <> ';') and IsDigit(base[j - 1]) do
       begin
         ok := True;
-        if code <= $10FFFF then code := code * 10 + (Ord(S[j]) - Ord('0'));
+        if code <= $10FFFF then code := code * 10 + (Ord(base[j - 1]) - Ord('0'));
         Inc(j);
       end;
-      if (j > Length(S)) or (S[j] <> ';') or not ok then Exit(0);
+      if (j > n) or (base[j - 1] <> ';') or not ok then Exit(0);
     end;
     if not ValidCodePoint(code) then Exit(0);
     if code = 0 then code := $FFFD;
@@ -2450,14 +2481,20 @@ begin
   end;
   { named reference: one or more alphanumeric chars, then ';' } 
   name := '';
-  while (j <= Length(S)) and (S[j] <> ';') and IsAlnum(S[j]) do
+  while (j <= n) and (base[j - 1] <> ';') and IsAlnum(base[j - 1]) do
   begin
-    name := name + S[j];
+    name := name + base[j - 1];
     Inc(j);
   end;
-  if (j > Length(S)) or (S[j] <> ';') then Exit(0);
+  if (j > n) or (base[j - 1] <> ';') then Exit(0);
   if not EntityLookup(name, Value) then Exit(0);
   Result := j - pos + 1;
+end;
+
+{ Thin wrapper over TryDecodeEntityP: one body, two shapes. }
+function TryDecodeEntity(const S: string; pos: Integer; out Value: string): Integer;
+begin
+  Result := TryDecodeEntityP(PChar(S), Length(S), pos, Value);
 end;
 
 { Decode backslash escapes and character entities in a link URL or title.
@@ -2838,9 +2875,19 @@ type
   PStr = ^string; { pointer to a (long) string, for out-params }
   TInlineParser = class
 private
-  FSource: string;
+  { The inline parser's own text. BOTH of these used to be `string` fields of a
+    heap-allocated class that the block parser creates and destroys once per
+    line - and again for every nested emphasis or link parse. That is the exact
+    fatal shape measured in rules.md T1: New/Dispose of a heap record with
+    managed fields, several alive at once. They are raw GetMem buffers owned and
+    freed by hand now, so the compiler emits no automatic bookkeeping anywhere
+    on the document path. This was the last of it. }
+  FSourceP: PChar;
+  FSourceLen: Integer;
   FRoot: PInline;
-  FBuf: string;
+  FBufP: PChar;    { growable text accumulator: FBufLen bytes used of FBufCap }
+  FBufLen: Integer;
+  FBufCap: Integer;
   { NOTE: this class used to keep `FDelims: array of PInline` + `FDelimCount`,
     appended to on every delimiter run and NEVER READ by anything. It was a
     managed dynamic array (dynamic arrays are managed even when their element
@@ -2852,6 +2899,9 @@ private
   FRefLabels: PSlice;
   FRefCount: Integer;
   FNoLinks: Boolean;
+  procedure BufNeed(n: Integer);
+  procedure BufAppendChar(c: Char);
+  procedure BufAppend(base: PChar; start0, len: Integer);
   procedure FlushText;
   function CharAt(pos: Integer): Char;
   function IsPunctAt(pos: Integer): Boolean;
@@ -2896,7 +2946,16 @@ constructor TInlineParser.Create(const ASource: string;
   ARefs: PLinkRef; ARefLabels: PSlice; ARefCount: Integer);
 begin
   inherited Create;
-  FSource := ASource;
+  { Private raw copy of the source. The old `FSource := ASource` was a managed
+    assignment - a refcount bump on a heap-record field - which is exactly the
+    bookkeeping this engine must not emit on the document path. }
+  FSourceLen := Length(ASource);
+  if FSourceLen > 0 then
+  begin
+    GetMem(FSourceP, FSourceLen);
+    Move(ASource[1], FSourceP^, FSourceLen);
+  end
+  else FSourceP := Nil;
   { Borrow, do not copy. The old code deep-copied two long strings per
     reference for EVERY line of the document, and those copies were the
     managed-record assignments this engine no longer wants on the document
@@ -2905,36 +2964,77 @@ begin
   FRefLabels := ARefLabels;
   FRefCount := ARefCount;
   FNoLinks := False;
-  FBuf := '';
+  FBufP := Nil;
+  FBufLen := 0;
+  FBufCap := 0;
   FRoot := NewInline(itText, '');
 end;
 
 destructor TInlineParser.Destroy;
 begin
   FreeInline(FRoot);
+  if FSourceP <> Nil then FreeMem(FSourceP);
+  if FBufP <> Nil then FreeMem(FBufP);
+  FSourceP := Nil;
+  FBufP := Nil;
+  FBufCap := 0;
   inherited Destroy;
+end;
+
+{ Grow the accumulator so it can hold n more bytes past FBufLen. }
+procedure TInlineParser.BufNeed(n: Integer);
+var
+  ncap: Integer;
+  p: PChar;
+begin
+  if FBufLen + n <= FBufCap then Exit;
+  if FBufCap <= 0 then ncap := 64 else ncap := FBufCap;
+  while FBufLen + n > ncap do ncap := ncap * 2;
+  GetMem(p, ncap);
+  if FBufLen > 0 then Move(FBufP^, p^, FBufLen);
+  if FBufP <> Nil then FreeMem(FBufP);
+  FBufP := p;
+  FBufCap := ncap;
+end;
+
+procedure TInlineParser.BufAppendChar(c: Char);
+begin
+  BufNeed(1);
+  FBufP[FBufLen] := c;
+  Inc(FBufLen);
+end;
+
+{ Append len bytes of base starting at zero-based start0. Replaces
+  `FBuf := FBuf + Copy(FSource, i, trail)`, which allocated a temporary string
+  per delimiter run. }
+procedure TInlineParser.BufAppend(base: PChar; start0, len: Integer);
+begin
+  if len <= 0 then Exit;
+  BufNeed(len);
+  Move(base[start0], FBufP[FBufLen], len);
+  Inc(FBufLen, len);
 end;
 
 function TInlineParser.CharAt(pos: Integer): Char;
 begin
-  if (pos >= 1) and (pos <= Length(FSource)) then
-    Result := FSource[pos]
+  if (pos >= 1) and (pos <= FSourceLen) then
+    Result := FSourceP[(pos) - 1]
   else
     Result := #0;
 end;
 
 function TInlineParser.IsPunctAt(pos: Integer): Boolean;
 begin
-  Result := (pos >= 1) and (pos <= Length(FSource)) and IsPunct(FSource[pos]);
+  Result := (pos >= 1) and (pos <= FSourceLen) and IsPunct(FSourceP[(pos) - 1]);
 end;
 
 function TInlineParser.IsSpaceAt(pos: Integer): Boolean;
 begin
   { the beginning and end of the line count as Unicode whitespace }
-  if (pos < 1) or (pos > Length(FSource)) then
+  if (pos < 1) or (pos > FSourceLen) then
     Result := True
   else
-    Result := IsSpace(FSource[pos]);
+    Result := IsSpace(FSourceP[(pos) - 1]);
 end;
 
 { Same normalization as TParser.FindRef (labels stored normalized). } 
@@ -2957,10 +3057,10 @@ end;
 
 procedure TInlineParser.FlushText;
 begin
-  if FBuf <> '' then
+  if FBufLen > 0 then
   begin
-    AppendInline(FRoot, NewInline(itText, FBuf));
-    FBuf := '';
+    AppendInline(FRoot, NewInlineData(itText, FBufP, FBufLen));
+    FBufLen := 0;
   end;
 end;
 
@@ -2973,14 +3073,14 @@ begin
   Result := 0;
   numTicks := 0;
   j := startPos;
-  while (j <= Length(FSource)) and (FSource[j] = '`') do begin Inc(numTicks); Inc(j); end;
+  while (j <= FSourceLen) and (FSourceP[(j) - 1] = '`') do begin Inc(numTicks); Inc(j); end;
   found := False;
-  while j <= Length(FSource) do
+  while j <= FSourceLen do
   begin
-    if FSource[j] = '`' then
+    if FSourceP[(j) - 1] = '`' then
     begin
       spaces := 0;
-      while (j <= Length(FSource)) and (FSource[j] = '`') do begin Inc(spaces); Inc(j); end;
+      while (j <= FSourceLen) and (FSourceP[(j) - 1] = '`') do begin Inc(spaces); Inc(j); end;
       if spaces = numTicks then
       begin
         found := True;
@@ -2990,7 +3090,7 @@ begin
     else Inc(j);
   end;
   if not found then Exit(0);
-  content := Copy(FSource, startPos + numTicks, (j - numTicks) - (startPos + numTicks));
+  content := SliceCopyP(FSourceP, FSourceLen, startPos + numTicks, (j - numTicks) - (startPos + numTicks));
   { replace every newline with a space } 
   for n := 1 to Length(content) do
     if content[n] = #10 then content[n] := ' ';
@@ -3023,18 +3123,18 @@ var
 begin
   Result := 0;
   i := j;
-  if (i > Length(FSource)) or not IsAlpha(FSource[i]) then Exit(0);
+  if (i > FSourceLen) or not IsAlpha(FSourceP[(i) - 1]) then Exit(0);
   Inc(i);
   schemeLen := 1;
-  while (i <= Length(FSource)) and (FSource[i] in ['a'..'z','A'..'Z','0'..'9','.','+','-']) and (schemeLen < 32) do
+  while (i <= FSourceLen) and (FSourceP[(i) - 1] in ['a'..'z','A'..'Z','0'..'9','.','+','-']) and (schemeLen < 32) do
   begin
     Inc(i);
     Inc(schemeLen);
   end;
-  if (schemeLen < 2) or (i > Length(FSource)) or (FSource[i] <> ':') then Exit(0);
+  if (schemeLen < 2) or (i > FSourceLen) or (FSourceP[(i) - 1] <> ':') then Exit(0);
   Inc(i);
-  while (i <= Length(FSource)) and (Ord(FSource[i]) > 32) and (FSource[i] <> '<') and (FSource[i] <> '>') do Inc(i);
-  if (i <= Length(FSource)) and (FSource[i] = '>') then
+  while (i <= FSourceLen) and (Ord(FSourceP[(i) - 1]) > 32) and (FSourceP[(i) - 1] <> '<') and (FSourceP[(i) - 1] <> '>') do Inc(i);
+  if (i <= FSourceLen) and (FSourceP[(i) - 1] = '>') then
     Result := i;
 end;
 
@@ -3046,32 +3146,32 @@ var
 begin
   Result := 0;
   i := j;
-  while (i <= Length(FSource)) and
-        (FSource[i] in ['a'..'z','A'..'Z','0'..'9','.', '!', '#', '$', '%', '&', #$27, '+', '/', '=', '?', '^', '_', '`', '{', '|', '}', '~', '-']) do
+  while (i <= FSourceLen) and
+        (FSourceP[(i) - 1] in ['a'..'z','A'..'Z','0'..'9','.', '!', '#', '$', '%', '&', #$27, '+', '/', '=', '?', '^', '_', '`', '{', '|', '}', '~', '-']) do
     Inc(i);
-  if (i <= j) or (i > Length(FSource)) or (FSource[i] <> '@') then Exit(0);
+  if (i <= j) or (i > FSourceLen) or (FSourceP[(i) - 1] <> '@') then Exit(0);
   Inc(i);
   { domain: one or more dot-separated labels, each
     [A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])? (length 1..63) } 
-  while (i <= Length(FSource)) do
+  while (i <= FSourceLen) do
   begin
-    if not (FSource[i] in ['a'..'z','A'..'Z','0'..'9']) then Break;
+    if not (FSourceP[(i) - 1] in ['a'..'z','A'..'Z','0'..'9']) then Break;
     labelStart := i;
-    while (i <= Length(FSource)) and
-          (FSource[i] in ['a'..'z','A'..'Z','0'..'9','-']) do
+    while (i <= FSourceLen) and
+          (FSourceP[(i) - 1] in ['a'..'z','A'..'Z','0'..'9','-']) do
       Inc(i);
     labelLen := i - labelStart;
     if (labelLen > 63) or
-       not (FSource[i - 1] in ['a'..'z','A'..'Z','0'..'9']) then
+       not (FSourceP[(i - 1) - 1] in ['a'..'z','A'..'Z','0'..'9']) then
       Exit(0); { label too long or ends in a hyphen: no valid parse }
-    if (i <= Length(FSource)) and (FSource[i] = '.') then
+    if (i <= FSourceLen) and (FSourceP[(i) - 1] = '.') then
     begin
       Inc(i);
       Continue;
     end;
     Break;
   end;
-  if (i <= Length(FSource)) and (FSource[i] = '>') then
+  if (i <= FSourceLen) and (FSourceP[(i) - 1] = '>') then
     Result := i;
 end;
 
@@ -3086,7 +3186,7 @@ begin
   if j = 0 then
     j := ScanAutolinkEmail(startPos + 1);
   if j = 0 then Exit(0);
-  url := Copy(FSource, startPos + 1, j - startPos - 1);
+  url := SliceCopyP(FSourceP, FSourceLen, startPos + 1, j - startPos - 1);
   FlushText;
   link := NewInline(itLink, '');
   if (j = ScanAutolinkEmail(startPos + 1)) and (ScanAutolinkUri(startPos + 1) = 0) then
@@ -3109,67 +3209,67 @@ var
   i, k, m: Integer;
 begin
   Result := 0;
-  if (j > Length(FSource)) then Exit(0);
-  if FSource[j] = '/' then
+  if (j > FSourceLen) then Exit(0);
+  if FSourceP[(j) - 1] = '/' then
   begin
     { closing tag } 
     i := j + 1;
-    if (i > Length(FSource)) or not IsAlpha(FSource[i]) then Exit(0);
+    if (i > FSourceLen) or not IsAlpha(FSourceP[(i) - 1]) then Exit(0);
     Inc(i);
-    while (i <= Length(FSource)) and (FSource[i] in ['a'..'z','A'..'Z','0'..'9','-']) do Inc(i);
-    while (i <= Length(FSource)) and IsSpaceCh(FSource[i]) do Inc(i);
-    if (i <= Length(FSource)) and (FSource[i] = '>') then
+    while (i <= FSourceLen) and (FSourceP[(i) - 1] in ['a'..'z','A'..'Z','0'..'9','-']) do Inc(i);
+    while (i <= FSourceLen) and IsSpaceCh(FSourceP[(i) - 1]) do Inc(i);
+    if (i <= FSourceLen) and (FSourceP[(i) - 1] = '>') then
       Result := i;
     Exit;
   end;
   { open tag } 
-  if not IsAlpha(FSource[j]) then Exit(0);
+  if not IsAlpha(FSourceP[(j) - 1]) then Exit(0);
   i := j + 1;
-  while (i <= Length(FSource)) and (FSource[i] in ['a'..'z','A'..'Z','0'..'9','-']) do Inc(i);
+  while (i <= FSourceLen) and (FSourceP[(i) - 1] in ['a'..'z','A'..'Z','0'..'9','-']) do Inc(i);
   { attributes: each is spacechar+ attributename attributevaluespec? } 
-  while (i <= Length(FSource)) and IsSpaceCh(FSource[i]) do
+  while (i <= FSourceLen) and IsSpaceCh(FSourceP[(i) - 1]) do
   begin
     k := i;
-    while (k <= Length(FSource)) and IsSpaceCh(FSource[k]) do Inc(k);
-    if (k > Length(FSource)) or not (FSource[k] in ['a'..'z','A'..'Z','_',':']) then
+    while (k <= FSourceLen) and IsSpaceCh(FSourceP[(k) - 1]) do Inc(k);
+    if (k > FSourceLen) or not (FSourceP[(k) - 1] in ['a'..'z','A'..'Z','_',':']) then
       Break; { not an attribute: trailing spacechar* will handle it }
     Inc(k);
-    while (k <= Length(FSource)) and (FSource[k] in ['a'..'z','A'..'Z','0'..'9','_','.',':','-']) do Inc(k);
+    while (k <= FSourceLen) and (FSourceP[(k) - 1] in ['a'..'z','A'..'Z','0'..'9','_','.',':','-']) do Inc(k);
     { k = just after the attribute name; optional value spec: spacechar* = spacechar* value }
     m := k;
-    while (m <= Length(FSource)) and IsSpaceCh(FSource[m]) do Inc(m);
-    if (m <= Length(FSource)) and (FSource[m] = '=') then
+    while (m <= FSourceLen) and IsSpaceCh(FSourceP[(m) - 1]) do Inc(m);
+    if (m <= FSourceLen) and (FSourceP[(m) - 1] = '=') then
     begin
       Inc(m);
-      while (m <= Length(FSource)) and IsSpaceCh(FSource[m]) do Inc(m);
-      if m > Length(FSource) then
+      while (m <= FSourceLen) and IsSpaceCh(FSourceP[(m) - 1]) do Inc(m);
+      if m > FSourceLen then
         m := 0
-      else if FSource[m] = '"' then
+      else if FSourceP[(m) - 1] = '"' then
       begin
         Inc(m);
-        while (m <= Length(FSource)) and (FSource[m] <> '"') do Inc(m);
-        if m > Length(FSource) then
+        while (m <= FSourceLen) and (FSourceP[(m) - 1] <> '"') do Inc(m);
+        if m > FSourceLen then
           m := 0
         else
           Inc(m);
       end
-      else if FSource[m] = #$27 then
+      else if FSourceP[(m) - 1] = #$27 then
       begin
         Inc(m);
-        while (m <= Length(FSource)) and (FSource[m] <> #$27) do Inc(m);
-        if m > Length(FSource) then
+        while (m <= FSourceLen) and (FSourceP[(m) - 1] <> #$27) do Inc(m);
+        if m > FSourceLen then
           m := 0
         else
           Inc(m);
       end
       else
       begin
-        if (FSource[m] in [' ', #9, #13, #10, #11, #12, '"', #$27, '=', '<', '>', '`']) or
-           (Ord(FSource[m]) < 32) then
+        if (FSourceP[(m) - 1] in [' ', #9, #13, #10, #11, #12, '"', #$27, '=', '<', '>', '`']) or
+           (Ord(FSourceP[(m) - 1]) < 32) then
           m := 0 { empty/invalid unquoted value }
         else
-          while (m <= Length(FSource)) and not
-                 (FSource[m] in [' ', #9, #13, #10, #11, #12, '"', #$27, '=', '<', '>', '`']) do
+          while (m <= FSourceLen) and not
+                 (FSourceP[(m) - 1] in [' ', #9, #13, #10, #11, #12, '"', #$27, '=', '<', '>', '`']) do
             Inc(m);
       end;
       if m = 0 then Break; { '=' committed the value spec; failure is fatal }
@@ -3177,9 +3277,9 @@ begin
     end;
     i := k;
   end;
-  while (i <= Length(FSource)) and IsSpaceCh(FSource[i]) do Inc(i);
-  if (i <= Length(FSource)) and (FSource[i] = '/') then Inc(i);
-  if (i <= Length(FSource)) and (FSource[i] = '>') then
+  while (i <= FSourceLen) and IsSpaceCh(FSourceP[(i) - 1]) do Inc(i);
+  if (i <= FSourceLen) and (FSourceP[(i) - 1] = '/') then Inc(i);
+  if (i <= FSourceLen) and (FSourceP[(i) - 1] = '>') then
     Result := i;
 end;
 
@@ -3191,43 +3291,43 @@ var
 begin
   Result := 0;
   j := startPos + 1; { just after '<' }
-  if (j > Length(FSource)) then Exit(0);
-  c := FSource[j];
+  if (j > FSourceLen) then Exit(0);
+  c := FSourceP[(j) - 1];
   if c = '!' then
   begin
-    if (j + 1 <= Length(FSource)) and (FSource[j+1] = '-') then
+    if (j + 1 <= FSourceLen) and (FSourceP[(j+1) - 1] = '-') then
     begin
       { comment: <!--> | <!---> | <!-- content --> ; content =
         ([^\x00-]+ | "-" [^\x00-] | "--" [^\x00>])* } 
-      if (j + 2 <= Length(FSource)) and (FSource[j+2] = '-') then
+      if (j + 2 <= FSourceLen) and (FSourceP[(j+2) - 1] = '-') then
       begin
-        if (j + 3 <= Length(FSource)) and (FSource[j+3] = '>') then
+        if (j + 3 <= FSourceLen) and (FSourceP[(j+3) - 1] = '>') then
           i := j + 3 { <!--> }
-        else if (j + 4 <= Length(FSource)) and (FSource[j+4] = '>') and (FSource[j+3] = '-') then
+        else if (j + 4 <= FSourceLen) and (FSourceP[(j+4) - 1] = '>') and (FSourceP[(j+3) - 1] = '-') then
           i := j + 4 { <!---> }
         else
         begin
           i := j + 2;
-          while (i <= Length(FSource)) do
+          while (i <= FSourceLen) do
           begin
-            if FSource[i] <> '-' then
+            if FSourceP[(i) - 1] <> '-' then
             begin
               Inc(i);
             end
-            else if (i + 1 <= Length(FSource)) and (FSource[i+1] = '-') then
+            else if (i + 1 <= FSourceLen) and (FSourceP[(i+1) - 1] = '-') then
             begin
-              if (i + 2 > Length(FSource)) then Break;
-              if FSource[i+2] = '>' then Break;
+              if (i + 2 > FSourceLen) then Break;
+              if FSourceP[(i+2) - 1] = '>' then Break;
               Inc(i, 3);
             end
             else
             begin
-              if (i + 1 > Length(FSource)) then Break;
+              if (i + 1 > FSourceLen) then Break;
               Inc(i, 2);
             end;
           end;
           { now expect --> } 
-          if (i + 2 <= Length(FSource)) and (FSource[i] = '-') and (FSource[i+1] = '-') and (FSource[i+2] = '>') then
+          if (i + 2 <= FSourceLen) and (FSourceP[(i) - 1] = '-') and (FSourceP[(i+1) - 1] = '-') and (FSourceP[(i+2) - 1] = '>') then
             Inc(i, 3)
           else
             i := 0;
@@ -3235,37 +3335,37 @@ begin
         if i > 0 then
         begin
           FlushText;
-          AppendInline(FRoot, NewInline(itHtmlInline, Copy(FSource, startPos, i - startPos + 1)));
+          AppendInline(FRoot, NewInline(itHtmlInline, SliceCopyP(FSourceP, FSourceLen, startPos, i - startPos + 1)));
           Result := i + 1;
           Exit;
         end;
       end;
     end
-    else if (j + 1 <= Length(FSource)) and (FSource[j+1] = '[') then
+    else if (j + 1 <= FSourceLen) and (FSourceP[(j+1) - 1] = '[') then
     begin
       { CDATA: <![CDATA[ content ]]> ; content =
         ([^\]\x00]+ | "]" [^\]\x00] | "]]" [^>\x00])* } 
-      if (j + 8 <= Length(FSource)) and (Copy(FSource, j + 2, 6) = 'CDATA[') then
+      if (j + 8 <= FSourceLen) and (SliceCopyP(FSourceP, FSourceLen, j + 2, 6) = 'CDATA[') then
       begin
         i := j + 8;
-        while (i <= Length(FSource)) do
+        while (i <= FSourceLen) do
         begin
-          if FSource[i] <> ']' then
+          if FSourceP[(i) - 1] <> ']' then
             Inc(i)
-          else if (i + 1 <= Length(FSource)) and (FSource[i+1] = ']') then
+          else if (i + 1 <= FSourceLen) and (FSourceP[(i+1) - 1] = ']') then
           begin
-            if (i + 2 > Length(FSource)) then Break;
-            if FSource[i+2] = '>' then Break;
+            if (i + 2 > FSourceLen) then Break;
+            if FSourceP[(i+2) - 1] = '>' then Break;
             Inc(i, 3);
           end
           else
             Inc(i, 2);
         end;
-        if (i + 2 <= Length(FSource)) and (FSource[i] = ']') and (FSource[i+1] = ']') and (FSource[i+2] = '>') then
+        if (i + 2 <= FSourceLen) and (FSourceP[(i) - 1] = ']') and (FSourceP[(i+1) - 1] = ']') and (FSourceP[(i+2) - 1] = '>') then
         begin
           Inc(i, 3);
           FlushText;
-          AppendInline(FRoot, NewInline(itHtmlInline, Copy(FSource, startPos, i - startPos + 1)));
+          AppendInline(FRoot, NewInline(itHtmlInline, SliceCopyP(FSourceP, FSourceLen, startPos, i - startPos + 1)));
           Result := i + 1;
           Exit;
         end;
@@ -3274,15 +3374,15 @@ begin
     else
     begin
       { declaration: <! [A-Za-z]+ [^>]* > } 
-      if (j + 1 <= Length(FSource)) and IsAlpha(FSource[j+1]) then
+      if (j + 1 <= FSourceLen) and IsAlpha(FSourceP[(j+1) - 1]) then
       begin
         i := j + 1;
-        while (i <= Length(FSource)) and IsAlpha(FSource[i]) do Inc(i);
-        while (i <= Length(FSource)) and (FSource[i] <> '>') do Inc(i);
-        if (i <= Length(FSource)) and (FSource[i] = '>') then
+        while (i <= FSourceLen) and IsAlpha(FSourceP[(i) - 1]) do Inc(i);
+        while (i <= FSourceLen) and (FSourceP[(i) - 1] <> '>') do Inc(i);
+        if (i <= FSourceLen) and (FSourceP[(i) - 1] = '>') then
         begin
           FlushText;
-          AppendInline(FRoot, NewInline(itHtmlInline, Copy(FSource, startPos, i - startPos + 1)));
+          AppendInline(FRoot, NewInline(itHtmlInline, SliceCopyP(FSourceP, FSourceLen, startPos, i - startPos + 1)));
           Result := i + 1;
           Exit;
         end;
@@ -3295,23 +3395,23 @@ begin
     { processing instruction: <? content ?> ; content =
       ([^?>\x00]+ | [?][^>\x00] | [>])+  (empty allowed) } 
     i := j + 1;
-    while (i <= Length(FSource)) do
+    while (i <= FSourceLen) do
     begin
-      if (FSource[i] <> '?') and (FSource[i] <> '>') then
+      if (FSourceP[(i) - 1] <> '?') and (FSourceP[(i) - 1] <> '>') then
         Inc(i)
-      else if FSource[i] = '?' then
+      else if FSourceP[(i) - 1] = '?' then
       begin
-        if (i + 1 > Length(FSource)) or (FSource[i+1] = '>') then Break;
+        if (i + 1 > FSourceLen) or (FSourceP[(i+1) - 1] = '>') then Break;
         Inc(i, 2);
       end
       else
         Inc(i);
     end;
-    if (i + 1 <= Length(FSource)) and (FSource[i] = '?') and (FSource[i+1] = '>') then
+    if (i + 1 <= FSourceLen) and (FSourceP[(i) - 1] = '?') and (FSourceP[(i+1) - 1] = '>') then
     begin
       Inc(i); { land on the terminating '>' }
       FlushText;
-      AppendInline(FRoot, NewInline(itHtmlInline, Copy(FSource, startPos, i - startPos + 1)));
+      AppendInline(FRoot, NewInline(itHtmlInline, SliceCopyP(FSourceP, FSourceLen, startPos, i - startPos + 1)));
       Result := i + 1;
       Exit;
     end;
@@ -3324,7 +3424,7 @@ begin
     if i > 0 then
     begin
       FlushText;
-      AppendInline(FRoot, NewInline(itHtmlInline, Copy(FSource, startPos, i - startPos + 1)));
+      AppendInline(FRoot, NewInline(itHtmlInline, SliceCopyP(FSourceP, FSourceLen, startPos, i - startPos + 1)));
       Result := i + 1;
       Exit;
     end;
@@ -3337,7 +3437,7 @@ var
   value: string;
   n: Integer;
 begin
-  n := TryDecodeEntity(FSource, startPos, value);
+  n := TryDecodeEntityP(FSourceP, FSourceLen, startPos, value);
   if n <= 0 then Exit(0);
   FlushText;
   AppendInline(FRoot, NewInline(itText, value));
@@ -3356,24 +3456,24 @@ var
   s: string;
   k: Integer;
 begin
-  ch := FSource[startPos];
+  ch := FSourceP[(startPos) - 1];
   num := 0;
   j := startPos;
-  while (j <= Length(FSource)) and (FSource[j] = ch) do begin Inc(num); Inc(j); end;
+  while (j <= FSourceLen) and (FSourceP[(j) - 1] = ch) do begin Inc(num); Inc(j); end;
   { codepoint immediately before the run (newline/space if at start) } 
   if startPos <= 1 then
     beforeCP := 10
   else
   begin
     bp := startPos - 1;
-    while (bp > 1) and ((Ord(FSource[bp]) and $C0) = $80) do Dec(bp);
-    DecodeUtf8Char(FSource, bp, beforeCP, blen);
+    while (bp > 1) and ((Ord(FSourceP[(bp) - 1]) and $C0) = $80) do Dec(bp);
+    DecodeUtf8CharP(FSourceP, FSourceLen, bp, beforeCP, blen);
   end;
   { codepoint immediately after the run (newline/space if at end) } 
-  if j > Length(FSource) then
+  if j > FSourceLen then
     afterCP := 10
   else
-    DecodeUtf8Char(FSource, j, afterCP, alen);
+    DecodeUtf8CharP(FSourceP, FSourceLen, j, afterCP, alen);
   { CommonMark 0.31 flanking rules (Unicode space / punct-or-symbol):
     left-flanking  = not followed by whitespace, and (not followed by
                      punct/symbol, or preceded by whitespace or punct/symbol).
@@ -3417,13 +3517,13 @@ begin
   Result := 0;
   numTicks := 0;
   j := startPos;
-  while (j <= Length(FSource)) and (FSource[j] = '`') do begin Inc(numTicks); Inc(j); end;
-  while j <= Length(FSource) do
+  while (j <= FSourceLen) and (FSourceP[(j) - 1] = '`') do begin Inc(numTicks); Inc(j); end;
+  while j <= FSourceLen do
   begin
-    if FSource[j] = '`' then
+    if FSourceP[(j) - 1] = '`' then
     begin
       spaces := 0;
-      while (j <= Length(FSource)) and (FSource[j] = '`') do begin Inc(spaces); Inc(j); end;
+      while (j <= FSourceLen) and (FSourceP[(j) - 1] = '`') do begin Inc(spaces); Inc(j); end;
       if spaces = numTicks then
       begin
         Result := j;
@@ -3444,43 +3544,43 @@ var
 begin
   Result := 0;
   j := pos + 1; { just after '<' }
-  if j > Length(FSource) then Exit(0);
+  if j > FSourceLen then Exit(0);
   i := ScanAutolinkUri(j);
   if i > 0 then Exit(i + 1);
   i := ScanAutolinkEmail(j);
   if i > 0 then Exit(i + 1);
-  c := FSource[j];
+  c := FSourceP[(j) - 1];
   if c = '!' then
   begin
-    if (j + 1 <= Length(FSource)) and (FSource[j+1] = '-') then
+    if (j + 1 <= FSourceLen) and (FSourceP[(j+1) - 1] = '-') then
     begin
       { comment } 
-      if (j + 2 <= Length(FSource)) and (FSource[j+2] = '-') then
+      if (j + 2 <= FSourceLen) and (FSourceP[(j+2) - 1] = '-') then
       begin
-        if (j + 3 <= Length(FSource)) and (FSource[j+3] = '>') then
+        if (j + 3 <= FSourceLen) and (FSourceP[(j+3) - 1] = '>') then
           i := j + 3
-        else if (j + 4 <= Length(FSource)) and (FSource[j+4] = '>') and (FSource[j+3] = '-') then
+        else if (j + 4 <= FSourceLen) and (FSourceP[(j+4) - 1] = '>') and (FSourceP[(j+3) - 1] = '-') then
           i := j + 4
         else
         begin
           i := j + 2;
-          while i <= Length(FSource) do
+          while i <= FSourceLen do
           begin
-            if FSource[i] <> '-' then
+            if FSourceP[(i) - 1] <> '-' then
               Inc(i)
-            else if (i + 1 <= Length(FSource)) and (FSource[i+1] = '-') then
+            else if (i + 1 <= FSourceLen) and (FSourceP[(i+1) - 1] = '-') then
             begin
-              if (i + 2 > Length(FSource)) then Break;
-              if FSource[i+2] = '>' then Break;
+              if (i + 2 > FSourceLen) then Break;
+              if FSourceP[(i+2) - 1] = '>' then Break;
               Inc(i, 3);
             end
             else
             begin
-              if (i + 1 > Length(FSource)) then Break;
+              if (i + 1 > FSourceLen) then Break;
               Inc(i, 2);
             end;
           end;
-          if (i + 2 <= Length(FSource)) and (FSource[i] = '-') and (FSource[i+1] = '-') and (FSource[i+2] = '>') then
+          if (i + 2 <= FSourceLen) and (FSourceP[(i) - 1] = '-') and (FSourceP[(i+1) - 1] = '-') and (FSourceP[(i+2) - 1] = '>') then
             Inc(i, 3)
           else
             i := 0;
@@ -3488,26 +3588,26 @@ begin
         if i > 0 then Exit(i + 1);
       end;
     end
-    else if (j + 1 <= Length(FSource)) and (FSource[j+1] = '[') then
+    else if (j + 1 <= FSourceLen) and (FSourceP[(j+1) - 1] = '[') then
     begin
       { CDATA } 
-      if (j + 8 <= Length(FSource)) and (Copy(FSource, j + 2, 6) = 'CDATA[') then
+      if (j + 8 <= FSourceLen) and (SliceCopyP(FSourceP, FSourceLen, j + 2, 6) = 'CDATA[') then
       begin
         i := j + 8;
-        while i <= Length(FSource) do
+        while i <= FSourceLen do
         begin
-          if FSource[i] <> ']' then
+          if FSourceP[(i) - 1] <> ']' then
             Inc(i)
-          else if (i + 1 <= Length(FSource)) and (FSource[i+1] = ']') then
+          else if (i + 1 <= FSourceLen) and (FSourceP[(i+1) - 1] = ']') then
           begin
-            if (i + 2 > Length(FSource)) then Break;
-            if FSource[i+2] = '>' then Break;
+            if (i + 2 > FSourceLen) then Break;
+            if FSourceP[(i+2) - 1] = '>' then Break;
             Inc(i, 3);
           end
           else
             Inc(i, 2);
         end;
-        if (i + 2 <= Length(FSource)) and (FSource[i] = ']') and (FSource[i+1] = ']') and (FSource[i+2] = '>') then
+        if (i + 2 <= FSourceLen) and (FSourceP[(i) - 1] = ']') and (FSourceP[(i+1) - 1] = ']') and (FSourceP[(i+2) - 1] = '>') then
         begin
           Inc(i, 3);
           Exit(i);
@@ -3517,12 +3617,12 @@ begin
     else
     begin
       { declaration } 
-      if (j + 1 <= Length(FSource)) and IsAlpha(FSource[j+1]) then
+      if (j + 1 <= FSourceLen) and IsAlpha(FSourceP[(j+1) - 1]) then
       begin
         i := j + 1;
-        while (i <= Length(FSource)) and IsAlpha(FSource[i]) do Inc(i);
-        while (i <= Length(FSource)) and (FSource[i] <> '>') do Inc(i);
-        if (i <= Length(FSource)) and (FSource[i] = '>') then
+        while (i <= FSourceLen) and IsAlpha(FSourceP[(i) - 1]) do Inc(i);
+        while (i <= FSourceLen) and (FSourceP[(i) - 1] <> '>') do Inc(i);
+        if (i <= FSourceLen) and (FSourceP[(i) - 1] = '>') then
           Exit(i + 1);
       end;
     end;
@@ -3532,19 +3632,19 @@ begin
   begin
     { processing instruction } 
     i := j + 1;
-    while i <= Length(FSource) do
+    while i <= FSourceLen do
     begin
-      if (FSource[i] <> '?') and (FSource[i] <> '>') then
+      if (FSourceP[(i) - 1] <> '?') and (FSourceP[(i) - 1] <> '>') then
         Inc(i)
-      else if FSource[i] = '?' then
+      else if FSourceP[(i) - 1] = '?' then
       begin
-        if (i + 1 > Length(FSource)) or (FSource[i+1] = '>') then Break;
+        if (i + 1 > FSourceLen) or (FSourceP[(i+1) - 1] = '>') then Break;
         Inc(i, 2);
       end
       else
         Inc(i);
     end;
-    if (i + 1 <= Length(FSource)) and (FSource[i] = '?') and (FSource[i+1] = '>') then
+    if (i + 1 <= FSourceLen) and (FSourceP[(i) - 1] = '?') and (FSourceP[(i+1) - 1] = '>') then
       Exit(i + 2);
     Exit(0);
   end
@@ -3560,7 +3660,7 @@ end;
 function TInlineParser.ScanSpaceChars(pos: Integer): Integer;
 begin
   Result := 0;
-  while (pos <= Length(FSource)) and IsSpaceCh(FSource[pos]) do
+  while (pos <= FSourceLen) and IsSpaceCh(FSourceP[(pos) - 1]) do
   begin
     Inc(Result);
     Inc(pos);
@@ -3578,32 +3678,32 @@ var
 begin
   Result := -1;
   AUrl^ := '';
-  if pos > Length(FSource) then Exit(-1);
-  if FSource[pos] = '<' then
+  if pos > FSourceLen then Exit(-1);
+  if FSourceP[(pos) - 1] = '<' then
   begin
     i := pos + 1;
-    while i <= Length(FSource) do
+    while i <= FSourceLen do
     begin
-      if FSource[i] = '>' then Break;
-      if FSource[i] = #92 then
+      if FSourceP[(i) - 1] = '>' then Break;
+      if FSourceP[(i) - 1] = #92 then
         Inc(i, 2)
-      else if (FSource[i] = #10) or (FSource[i] = '<') then
+      else if (FSourceP[(i) - 1] = #10) or (FSourceP[(i) - 1] = '<') then
         Exit(-1)
       else
         Inc(i);
     end;
-    if (i > Length(FSource)) or (FSource[i] <> '>') then Exit(-1);
-    AUrl^ := Copy(FSource, pos + 1, i - pos - 1);
+    if (i > FSourceLen) or (FSourceP[(i) - 1] <> '>') then Exit(-1);
+    AUrl^ := SliceCopyP(FSourceP, FSourceLen, pos + 1, i - pos - 1);
     Result := i + 1 - pos;
   end
   else
   begin
     i := pos;
     nbp := 0;
-    while i <= Length(FSource) do
+    while i <= FSourceLen do
     begin
-      c := FSource[i];
-      if (c = #92) and (i + 1 <= Length(FSource)) and IsPunct(FSource[i+1]) then
+      c := FSourceP[(i) - 1];
+      if (c = #92) and (i + 1 <= FSourceLen) and IsPunct(FSourceP[(i+1) - 1]) then
         Inc(i, 2)
       else if c = '(' then
       begin
@@ -3625,8 +3725,8 @@ begin
       else
         Inc(i);
     end;
-    if (i > Length(FSource)) or (nbp <> 0) then Exit(-1);
-    AUrl^ := Copy(FSource, pos, i - pos);
+    if (i > FSourceLen) or (nbp <> 0) then Exit(-1);
+    AUrl^ := SliceCopyP(FSourceP, FSourceLen, pos, i - pos);
     Result := i - pos;
   end;
 end;
@@ -3641,25 +3741,25 @@ var
 begin
   Result := 0;
   ATitle^ := '';
-  if pos > Length(FSource) then Exit(0);
-  d := FSource[pos];
+  if pos > FSourceLen then Exit(0);
+  d := FSourceP[(pos) - 1];
   if (d <> '"') and (d <> #$27) and (d <> '(') then Exit(0);
   { quotes close with themselves; a paren title closes with ')' }
   if d = '(' then closeD := ')'
   else closeD := d;
   i := pos + 1;
-  while i <= Length(FSource) do
+  while i <= FSourceLen do
   begin
-    if FSource[i] = #92 then
+    if FSourceP[(i) - 1] = #92 then
     begin
-      if (i + 1 <= Length(FSource)) and IsPunct(FSource[i+1]) then
+      if (i + 1 <= FSourceLen) and IsPunct(FSourceP[(i+1) - 1]) then
         Inc(i, 2)
       else
         Inc(i);
     end
-    else if FSource[i] = closeD then
+    else if FSourceP[(i) - 1] = closeD then
     begin
-      ATitle^ := Copy(FSource, pos + 1, i - pos - 1);
+      ATitle^ := SliceCopyP(FSourceP, FSourceLen, pos + 1, i - pos - 1);
       Result := i - pos + 1;
       Exit;
     end
@@ -3679,7 +3779,7 @@ begin
   Result := 0;
   ADest^ := '';
   ATitle^ := '';
-  if (j > Length(FSource)) or (FSource[j] <> '(') then Exit(0);
+  if (j > FSourceLen) or (FSourceP[(j) - 1] <> '(') then Exit(0);
   sps := ScanSpaceChars(j + 1);
   n := ScanLinkUrl(j + 1 + sps, @url);
   if n < 0 then Exit(0);
@@ -3690,7 +3790,7 @@ begin
   else
     endtitle := starttitle + ScanLinkTitle(starttitle, @title);
   endall := endtitle + ScanSpaceChars(endtitle);
-  if (endall <= Length(FSource)) and (FSource[endall] = ')') then
+  if (endall <= FSourceLen) and (FSourceP[(endall) - 1] = ')') then
   begin
     ADest^ := url;
     ATitle^ := title;
@@ -3708,18 +3808,18 @@ var
 begin
   Result := 0;
   ALabel^ := '';
-  if (j > Length(FSource)) or (FSource[j] <> '[') then Exit(0);
+  if (j > FSourceLen) or (FSourceP[(j) - 1] <> '[') then Exit(0);
   i := j + 1;
   lblen := 0;
-  while i <= Length(FSource) do
+  while i <= FSourceLen do
   begin
-    c := FSource[i];
+    c := FSourceP[(i) - 1];
     if (c = '[') or (c = ']') then Break;
     if c = #92 then
     begin
       Inc(i);
       Inc(lblen);
-      if (i <= Length(FSource)) and IsPunct(FSource[i]) then
+      if (i <= FSourceLen) and IsPunct(FSourceP[(i) - 1]) then
       begin
         Inc(i);
         Inc(lblen);
@@ -3732,9 +3832,9 @@ begin
     end;
     if lblen > 1000 then Exit(0);
   end;
-  if (i <= Length(FSource)) and (FSource[i] = ']') then
+  if (i <= FSourceLen) and (FSourceP[(i) - 1] = ']') then
   begin
-    ALabel^ := TrimStr(Copy(FSource, j + 1, i - j - 1));
+    ALabel^ := TrimStr(SliceCopyP(FSourceP, FSourceLen, j + 1, i - j - 1));
     Result := i + 1;
   end;
 end;
@@ -3750,12 +3850,12 @@ begin
   Result := False;
   if (not isImage) and nloAtClose then Exit(False);
   { 1. inline destination } 
-  if (q + 1 <= Length(FSource)) and (FSource[q+1] = '(') then
+  if (q + 1 <= FSourceLen) and (FSourceP[(q+1) - 1] = '(') then
   begin
     if ScanInlineDest(q + 1, @dest, @title) > 0 then Exit(True);
   end;
   { 2. full reference [label] } 
-  if (q + 1 <= Length(FSource)) and (FSource[q+1] = '[') then
+  if (q + 1 <= FSourceLen) and (FSourceP[(q+1) - 1] = '[') then
   begin
     if ScanRefLabel(q + 1, @lbl) > 0 then
     begin
@@ -3768,9 +3868,9 @@ begin
   if not hasNested then
   begin
     if isImage then
-      lbl := Copy(FSource, p + 2, q - p - 2)
+      lbl := SliceCopyP(FSourceP, FSourceLen, p + 2, q - p - 2)
     else
-      lbl := Copy(FSource, p + 1, q - p - 1);
+      lbl := SliceCopyP(FSourceP, FSourceLen, p + 1, q - p - 1);
     if FindRef(lbl) >= 0 then Exit(True);
   end;
 end;
@@ -3796,7 +3896,7 @@ begin
   Result := 0;
   if isImage then
   begin
-    if (startPos + 1 > Length(FSource)) or (FSource[startPos+1] <> '[') then Exit(0);
+    if (startPos + 1 > FSourceLen) or (FSourceP[(startPos+1) - 1] <> '[') then Exit(0);
     q := startPos + 2;
   end
   else
@@ -3806,12 +3906,12 @@ begin
   stackPos[0] := startPos;
   stackImage[0] := isImage;
   stackBA[0] := False;
-  while q <= Length(FSource) do
+  while q <= FSourceLen do
   begin
-    c := FSource[q];
+    c := FSourceP[(q) - 1];
     if c = #92 then
     begin
-      if (q + 1 <= Length(FSource)) and IsPunct(FSource[q+1]) then
+      if (q + 1 <= FSourceLen) and IsPunct(FSourceP[(q+1) - 1]) then
         Inc(q, 2)
       else
         Inc(q);
@@ -3828,7 +3928,7 @@ begin
     end
     else if c = '!' then
     begin
-      if (q + 1 <= Length(FSource)) and (FSource[q+1] = '[') then
+      if (q + 1 <= FSourceLen) and (FSourceP[(q+1) - 1] = '[') then
       begin
         if sp > 200 then Exit(0);
         stackBA[sp-1] := True;
@@ -3919,11 +4019,11 @@ begin
   if (not isImage) and nlo then Exit(0);
   { the label text (raw, between the brackets); the ']' is at j-1 } 
   if isImage then
-    text := Copy(FSource, startPos + 2, j - startPos - 3)
+    text := SliceCopyP(FSourceP, FSourceLen, startPos + 2, j - startPos - 3)
   else
-    text := Copy(FSource, startPos + 1, j - startPos - 2);
+    text := SliceCopyP(FSourceP, FSourceLen, startPos + 1, j - startPos - 2);
   { 1. inline destination: [label](dest "title") }
-  if (j <= Length(FSource)) and (FSource[j] = '(') then
+  if (j <= FSourceLen) and (FSourceP[(j) - 1] = '(') then
   begin
     k := ScanInlineDest(j, @dest, @title);
     if k > 0 then
@@ -3938,7 +4038,7 @@ begin
       past the label's ']' } 
   end;
   { 2. full reference: [label][ref] }
-  if (j <= Length(FSource)) and (FSource[j] = '[') then
+  if (j <= FSourceLen) and (FSourceP[(j) - 1] = '[') then
   begin
     j := ScanRefLabel(j, @lbl);
     if j > 0 then
@@ -4099,9 +4199,9 @@ var
   ch: Char;
 begin
   i := 1;
-  while i <= Length(FSource) do
+  while i <= FSourceLen do
   begin
-    ch := FSource[i];
+    ch := FSourceP[(i) - 1];
     if ch = '`' then
     begin
       n := ParseCodeSpan(i);
@@ -4116,30 +4216,30 @@ begin
           append it and skip past the run (cmark treats a backtick run as a
           single unit, so we must not re-scan from the next backtick) } 
         trail := 0;
-        while (i + trail <= Length(FSource)) and (FSource[i + trail] = '`') do Inc(trail);
-        FBuf := FBuf + Copy(FSource, i, trail);
+        while (i + trail <= FSourceLen) and (FSourceP[(i + trail) - 1] = '`') do Inc(trail);
+        BufAppend(FSourceP, i - 1, trail);
         i := i + trail;
         Continue;
       end;
     end
     else if ch = #92 then
     begin
-      if (i + 1 <= Length(FSource)) and IsPunct(FSource[i+1]) then
+      if (i + 1 <= FSourceLen) and IsPunct(FSourceP[(i+1) - 1]) then
       begin
         FlushText;
-        AppendInline(FRoot, NewInline(itBackslashEscape, FSource[i+1]));
+        AppendInline(FRoot, NewInline(itBackslashEscape, FSourceP[(i+1) - 1]));
         Inc(i, 2);
         Continue;
       end
-      else if (i + 1 <= Length(FSource)) and (FSource[i+1] = #10) then
+      else if (i + 1 <= FSourceLen) and (FSourceP[(i+1) - 1] = #10) then
       begin
         { hard break: backslash immediately before the line ending } 
-        while (Length(FBuf) > 0) and IsBlankChar(FBuf[Length(FBuf)]) do
-          SetLength(FBuf, Length(FBuf) - 1);
+        while (FBufLen > 0) and IsBlankChar(FBufP[FBufLen - 1]) do
+          Dec(FBufLen);
         FlushText;
         AppendInline(FRoot, NewInline(itHardBreak, ''));
         Inc(i, 2);
-        while (i <= Length(FSource)) and IsBlankChar(FSource[i]) do Inc(i);
+        while (i <= FSourceLen) and IsBlankChar(FSourceP[(i) - 1]) do Inc(i);
         Continue;
       end;
     end
@@ -4199,32 +4299,32 @@ begin
     else if ch = #10 then
     begin
       { final spaces/tabs are stripped; 2+ of them make a hard break } 
-      trail := Length(FBuf);
-      while (trail > 0) and IsBlankChar(FBuf[trail]) do Dec(trail);
-      if (Length(FBuf) - trail) >= 2 then
+      trail := FBufLen;
+      while (trail > 0) and IsBlankChar(FBufP[trail - 1]) do Dec(trail);
+      if (FBufLen - trail) >= 2 then
       begin
-        SetLength(FBuf, trail);
+        FBufLen := trail;
         FlushText;
         AppendInline(FRoot, NewInline(itHardBreak, ''));
       end
       else
       begin
-        SetLength(FBuf, trail);
+        FBufLen := trail;
         FlushText;
         AppendInline(FRoot, NewInline(itNewline, ''));
       end;
       Inc(i);
       { leading spaces/tabs of the next line are not content (cmark
         handle_newline -> skip_spaces) } 
-      while (i <= Length(FSource)) and IsBlankChar(FSource[i]) do Inc(i);
+      while (i <= FSourceLen) and IsBlankChar(FSourceP[(i) - 1]) do Inc(i);
       Continue;
     end;
-    FBuf := FBuf + ch;
+    BufAppendChar(ch);
     Inc(i);
   end;
   { strip trailing spaces/tabs from the final line } 
-  while (Length(FBuf) > 0) and IsBlankChar(FBuf[Length(FBuf)]) do
-    SetLength(FBuf, Length(FBuf) - 1);
+  while (FBufLen > 0) and IsBlankChar(FBufP[FBufLen - 1]) do
+    Dec(FBufLen);
   FlushText;
 end;
 

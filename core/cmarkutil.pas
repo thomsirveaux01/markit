@@ -29,6 +29,12 @@ function ValidCodePoint(code: LongInt): Boolean;
 function CodePointToUtf8(code: LongInt): string;
 function DecodeUtf8Char(const S: string; pos: Integer; out code: LongInt;
   out len: Integer): Boolean;
+{ Pointer+length twin of DecodeUtf8Char, for callers that do not keep the text
+  in a managed `string`. The string version is a thin wrapper over this one, so
+  there is exactly one body. `base` may be Nil when n = 0: every access is
+  guarded by `pos <= n`. }
+function DecodeUtf8CharP(base: PChar; n, pos: Integer; out code: LongInt;
+  out len: Integer): Boolean;
 function CaseFold(const S: string): string;
 function NormalizeLabel(const S: string): string;
 function IsSpaceCP(cp: LongInt): Boolean;
@@ -257,45 +263,52 @@ end;
 
 { Decode one UTF-8 character at S[pos]; sets code and len (bytes consumed).
   On an invalid sequence, consumes one byte and returns it as the code. } 
-function DecodeUtf8Char(const S: string; pos: Integer; out code: LongInt;
+function DecodeUtf8CharP(base: PChar; n, pos: Integer; out code: LongInt;
   out len: Integer): Boolean;
 var
   b: Byte;
 begin
   Result := False;
-  if pos > Length(S) then Exit(False);
-  b := Ord(S[pos]);
+  if pos > n then Exit(False);
+  b := Ord(base[pos - 1]);
   if b < $80 then
   begin
     code := b; len := 1; Result := True; Exit;
   end;
   if (b >= $C0) and (b < $E0) then
   begin
-    if (pos + 1 > Length(S)) or ((Ord(S[pos+1]) and $C0) <> $80) then
+    if (pos + 1 > n) or ((Ord(base[pos]) and $C0) <> $80) then
     begin code := b; len := 1; Result := True; Exit; end;
-    code := LongInt((b and $1F) shl 6) or LongInt(Ord(S[pos+1]) and $3F);
+    code := LongInt((b and $1F) shl 6) or LongInt(Ord(base[pos]) and $3F);
     len := 2; Result := True; Exit;
   end;
   if (b >= $E0) and (b < $F0) then
   begin
-    if (pos + 2 > Length(S)) or ((Ord(S[pos+1]) and $C0) <> $80) or
-       ((Ord(S[pos+2]) and $C0) <> $80) then
+    if (pos + 2 > n) or ((Ord(base[pos]) and $C0) <> $80) or
+       ((Ord(base[pos + 1]) and $C0) <> $80) then
     begin code := b; len := 1; Result := True; Exit; end;
-    code := LongInt((b and $0F) shl 12) or LongInt((Ord(S[pos+1]) and $3F) shl 6) or
-            LongInt(Ord(S[pos+2]) and $3F);
+    code := LongInt((b and $0F) shl 12) or LongInt((Ord(base[pos]) and $3F) shl 6) or
+            LongInt(Ord(base[pos + 1]) and $3F);
     len := 3; Result := True; Exit;
   end;
   if (b >= $F0) and (b < $F8) then
   begin
-    if (pos + 3 > Length(S)) or ((Ord(S[pos+1]) and $C0) <> $80) or
-       ((Ord(S[pos+2]) and $C0) <> $80) or ((Ord(S[pos+3]) and $C0) <> $80) then
+    if (pos + 3 > n) or ((Ord(base[pos]) and $C0) <> $80) or
+       ((Ord(base[pos + 1]) and $C0) <> $80) or ((Ord(base[pos + 2]) and $C0) <> $80) then
     begin code := b; len := 1; Result := True; Exit; end;
-    code := LongInt((b and $07) shl 18) or LongInt((Ord(S[pos+1]) and $3F) shl 12) or
-            LongInt((Ord(S[pos+2]) and $3F) shl 6) or LongInt(Ord(S[pos+3]) and $3F);
+    code := LongInt((b and $07) shl 18) or LongInt((Ord(base[pos]) and $3F) shl 12) or
+            LongInt((Ord(base[pos + 1]) and $3F) shl 6) or LongInt(Ord(base[pos + 2]) and $3F);
     len := 4; Result := True; Exit;
   end;
   { invalid leading byte: consume one byte } 
   code := b; len := 1; Result := True;
+end;
+
+{ Thin wrapper: one body, two shapes. }
+function DecodeUtf8Char(const S: string; pos: Integer; out code: LongInt;
+  out len: Integer): Boolean;
+begin
+  Result := DecodeUtf8CharP(PChar(S), Length(S), pos, code, len);
 end;
 
 { UAX#15 full case folding (cmark_utf8proc_case_fold). ASCII A-Z fold to a-z;

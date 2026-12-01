@@ -159,6 +159,7 @@ never sum:
 | + `blobtags` + `htmlbt` (T3+T4, one build) | **189,562** | **−1,162** | **59,382** | **6,154** |
 | + link-reference table de-managed (pooling stage 3a) | **188,092** | **−1,470** | **59,160** | **6,376** |
 | + pooling stage 3b: `FLines` / `path` / `FDelims` dynamic arrays gone | **186,972** | **−1,120** | **58,136** | **7,400** |
+| + pooling stage 3c: `TInlineParser.FSource` / `.FBuf` de-managed | **185,304** | **−1,668** | **58,084** | **7,452** |
 
 **Re-measured by the next agent (2026-12-01), same recipe:** the `reftab` row reproduces exactly
 (`bash /root/sb.sh reftab -O2 -Os` → `size=188092 dgroup=59160`), with staged sources md5-matched to
