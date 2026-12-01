@@ -6,8 +6,10 @@
  * Generator: tools/gen_punctsym.awk (run it with LC_ALL=C).
  * Data lineage: the hand-transcribed comparison chain this file
  *   replaced, which was itself cmark_utf8proc_is_punctuation_or_symbol.
- * FORMAT: v2 (sorted range table). 334 ranges covering 8580 code points
- *   (parsed 334 from the source chain,  adjacent pairs merged).
+ * FORMAT: v3 (sorted range table, page-biased Word starts).
+ *   334 ranges covering 8580 code points (parsed 334 from
+ *   the source chain,  adjacent pairs merged):
+ *   199 ranges in page 0, 135 in page 1.
  *
  * WHY A TABLE AND NOT THE COMPARISON CHAIN IT REPLACED.
  *   The old chain declared `cp: Integer`. On i8086 Integer is 16-bit
@@ -29,6 +31,16 @@
  * Word only because 7 ranges exceed 255; it is widened into a LongInt
  * local before it is ever compared.
  *
+ * STARTS ARE PAGE-BIASED WORDS. PSSymStart holds a Word per range:
+ * the true start for the first PSSymPageSplit entries, and
+ * (true start - 65536) for the rest. The generator ASSERTS that no
+ * range straddles U+10000 and that page 1 is a contiguous tail, so
+ * one compare against PSSymPageSplit picks the right bias. The
+ * reconstruction `if mid >= PSSymPageSplit then Inc(s, 65536)` must
+ * stay - dropping it silently re-points every astral range at the
+ * BMP. 65536 is a named LongInt constant, never a bare literal, for
+ * the same 16-bit reason as above.
+ *
  * PROOF. After any regeneration run BOTH:
  *   tests/punct_test.pas  ref chain vs table, every cp U+0000..U+10FFFF
  *   tests/cm_test.pas     652 spec examples
@@ -44,7 +56,9 @@ end;
 
 const
   PSSymCount = 334;
-  PSSymStart: array[0..333] of LongInt = (
+  PSSymPage0 = 199;   { count of ranges whose start is below U+10000 }
+  PSSymPageBase: LongInt = 65536;  { U+10000, as a LONGINT on purpose }
+  PSSymStart: array[0..333] of Word = (
     161, 171, 174, 180, 182, 187, 191, 215, 247, 706, 722, 741, 749, 751
    , 885, 894, 900, 903, 1014, 1154, 1370, 1417, 1421, 1470, 1472, 1475
    , 1478, 1523, 1542, 1563, 1565, 1642, 1748, 1758, 1769, 1789, 1792, 2038
@@ -62,21 +76,20 @@ const
    , 42752, 42784, 42889, 43048, 43062, 43124, 43214, 43256, 43260, 43310
    , 43359, 43457, 43486, 43612, 43639, 43742, 43760, 43867, 43882, 44011
    , 64297, 64434, 64830, 64975, 65020, 65040, 65072, 65108, 65128, 65281
-   , 65306, 65339, 65371, 65504, 65512, 65532, 65792, 65847, 65913, 65932
-   , 65936, 65952, 66000, 66463, 66512, 66927, 67671, 67703, 67871, 67903
-   , 68176, 68223, 68296, 68336, 68409, 68505, 69293, 69461, 69510, 69703
-   , 69819, 69822, 69952, 70004, 70085, 70093, 70107, 70109, 70200, 70313
-   , 70731, 70746, 70749, 70854, 71105, 71233, 71264, 71353, 71484, 71739
-   , 72004, 72162, 72255, 72346, 72350, 72448, 72769, 72816, 73463, 73539
-   , 73685, 73727, 74864, 77809, 92782, 92917, 92983, 92996, 93847, 94178
-   , 113820, 113823, 118608, 118784, 119040, 119081, 119146, 119171, 119180
-   , 119214, 119296, 119365, 119552, 120513, 120539, 120571, 120597, 120629
-   , 120655, 120687, 120713, 120745, 120771, 120832, 121399, 121453, 121462
-   , 121477, 123215, 123647, 125278, 126124, 126128, 126254, 126704, 126976
-   , 127024, 127136, 127153, 127169, 127185, 127245, 127462, 127504, 127552
-   , 127568, 127584, 127744, 128732, 128752, 128768, 128891, 128992, 129008
-   , 129024, 129040, 129104, 129120, 129168, 129200, 129280, 129632, 129648
-   , 129664, 129680, 129727, 129742, 129760, 129776, 129792, 129940
+   , 65306, 65339, 65371, 65504, 65512, 65532, 256, 311, 377, 396, 400, 416
+   , 464, 927, 976, 1391, 2135, 2167, 2335, 2367, 2640, 2687, 2760, 2800
+   , 2873, 2969, 3757, 3925, 3974, 4167, 4283, 4286, 4416, 4468, 4549, 4557
+   , 4571, 4573, 4664, 4777, 5195, 5210, 5213, 5318, 5569, 5697, 5728, 5817
+   , 5948, 6203, 6468, 6626, 6719, 6810, 6814, 6912, 7233, 7280, 7927, 8003
+   , 8149, 8191, 9328, 12273, 27246, 27381, 27447, 27460, 28311, 28642
+   , 48284, 48287, 53072, 53248, 53504, 53545, 53610, 53635, 53644, 53678
+   , 53760, 53829, 54016, 54977, 55003, 55035, 55061, 55093, 55119, 55151
+   , 55177, 55209, 55235, 55296, 55863, 55917, 55926, 55941, 57679, 58111
+   , 59742, 60588, 60592, 60718, 61168, 61440, 61488, 61600, 61617, 61633
+   , 61649, 61709, 61926, 61968, 62016, 62032, 62048, 62208, 63196, 63216
+   , 63232, 63355, 63456, 63472, 63488, 63504, 63568, 63584, 63632, 63664
+   , 63744, 64096, 64112, 64128, 64144, 64191, 64206, 64224, 64240, 64256
+   , 64404
     );
   PSSymLen: array[0..333] of Word = (
     9, 2, 4, 1, 3, 1, 1, 1, 1, 4, 14, 7, 1, 17, 1, 1, 2, 1, 1, 1, 6, 2, 3, 1
@@ -113,7 +126,10 @@ begin
   while lo <= hi do
   begin
     mid := (lo + hi) shr 1;
-    s := PSSymStart[mid];
+    s := PSSymStart[mid];        { Word -> LongInt widening }
+    if mid >= PSSymPage0 then
+      Inc(s, PSSymPageBase);     { stored bias: astral starts are }
+                                 { relative to U+10000, not 0 }
     if cp < s then
       hi := mid - 1
     else

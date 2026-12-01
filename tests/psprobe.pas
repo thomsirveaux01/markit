@@ -25,9 +25,20 @@ program psprobe;
 uses
   cmarkutil;
 
+{ The ORIGINAL comparison chain, widened to LongInt, compiled here by
+  ppcross8086. Having both implementations in the same on-target binary is what
+  makes this a differential test on the machine that matters: it is the i8086
+  code generator, not the native one, that has to get the arithmetic right. }
+{$I punctsym_ref.inc}
+
+{ Generated edge list: start-1, start, end, end+1 for every range. }
+{$I psprobe_cases.inc}
+
 var
   F: Text;
   n, fails: LongInt;
+  i, cp: LongInt;
+  a, b: Boolean;
 
 procedure Check(cp: LongInt; want: Boolean; const what: string);
 var
@@ -70,10 +81,90 @@ begin
   Check($2FFFF, False, 'U+2FFFF (Cn unassigned)            ABOVE WALL');
   Check($10FFFF, False, 'U+10FFFF last code point (Cn)     ABOVE WALL');
 
+  { ---- edge sweep: every range edge, table vs chain, ON TARGET ----
+    The page-split encoding means an astral range's start is rebuilt as
+    stored + 65536 inside the search. If that bias were dropped, misapplied to
+    the wrong half, or done in 16-bit arithmetic, the first place it shows is a
+    range edge. So probe all four edges of all 334 ranges. }
+  for i := 0 to PSCaseCount - 1 do
+  begin
+    cp := PSCase[i];
+    a := IsPunctOrSymbolRef(cp);
+    b := IsPunctOrSymbolCP(cp);
+    Inc(n);
+    if a <> b then
+    begin
+      Inc(fails);
+      if fails <= 25 then
+        WriteLn(F, 'EDGEMISMATCH cp=', cp, ' hex=', HexStr(cp, 5),
+                    ' ref=', a, ' table=', b);
+    end;
+  end;
+  WriteLn(F, 'edge sweep done cases=', PSCaseCount, ' running fails=', fails);
+
+  { ---- dense sweep across the page boundary ----
+    U+FFFD is the highest code point any page-0 range reaches and U+10100 is the
+    lowest any page-1 range starts at, so the whole transition lives inside this
+    window. Sweeping it densely catches a wrong split index, which the edge
+    probes alone could miss if the split were off in a way that still happened
+    to hit the sampled edges. }
+  for cp := 65500 to 65850 do
+  begin
+    a := IsPunctOrSymbolRef(cp);
+    b := IsPunctOrSymbolCP(cp);
+    Inc(n);
+    if a <> b then
+    begin
+      Inc(fails);
+      if fails <= 25 then
+        WriteLn(F, 'BOUNDARYMISMATCH cp=', cp, ' hex=', HexStr(cp, 5),
+                    ' ref=', a, ' table=', b);
+    end;
+  end;
+  { And the very top of the table: the highest range ends at U+1FBCA, the
+    largest constant anywhere in the encoding. } 
+  for cp := 129900 to 130050 do
+  begin
+    a := IsPunctOrSymbolRef(cp);
+    b := IsPunctOrSymbolCP(cp);
+    Inc(n);
+    if a <> b then
+    begin
+      Inc(fails);
+      if fails <= 25 then
+        WriteLn(F, 'TOPMISMATCH cp=', cp, ' hex=', HexStr(cp, 5),
+                    ' ref=', a, ' table=', b);
+    end;
+  end;
+
   WriteLn(F, 'checked=', n, ' fails=', fails);
   if fails = 0 then
     WriteLn(F, 'PSPROBE OK')
   else
     WriteLn(F, 'PSPROBE FAIL');
   Close(F);
+
+  { The verdict is ALSO printed to the screen, deliberately, because reading
+    PSRESULT.TXT back off the raw image is unreliable in this harness.
+
+    MEASURED 2026-12-02, same run, same file, three reads:
+      - guest still running                 -> 0 bytes
+      - after `pkill -9 -x dosbox` (KILL)    -> 0 bytes
+      - after `pkill -TERM -x dosbox` (TERM) -> 1,064 bytes, full content
+    DOSBox buffers the guest's disk writes in its own process and flushes them
+    on a GRACEFUL exit. SIGKILL destroys the buffer, and the directory entry is
+    left sitting there at size 0. So a 0-byte result file means the harness
+    killed the emulator too hard. It does NOT mean the program crashed.
+
+    This is worth stating loudly because it was previously misread that way: a
+    control probe was recorded as having 'created a 0-byte file and died before
+    flushing, cause not established'. It never died. It completed, and the
+    SIGKILL ate its output. Any earlier conclusion built on a 0-byte probe file
+    should be re-run, not trusted.
+
+    Rule for this project: to read a file a guest wrote, send SIGTERM and wait.
+    Never SIGKILL first. The screen readout stays as a belt-and-braces second
+    opinion because it needs no flush at all. }
+  WriteLn('PSPROBE checked=', n, ' fails=', fails);
+  if fails = 0 then WriteLn('PSPROBE OK') else WriteLn('PSPROBE FAIL');
 end.
