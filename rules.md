@@ -74,11 +74,35 @@
   - **`realmode-pc`** — 8088/real-mode + original IBM PC BIOS (segment:offset, IVT, BDA, INT 11/12/13/16/1A/1B), cited to the 1981 PC TR & Intel 8086 manual.
   - **`pc-video-adapters`** — MDA/CGA/EGA/VGA (INT 10h, video memory, modes, CRTC ports, attribute bytes), cited to IBM OA2 1984 & RBIL.
   - **`fpc-dos`** — Free Pascal i8086/msdos (DOS unit, memory models, interrupt directive, Mem/Port, managed types), cited to FPC 3.2.2 docs/source.
-  - **⚠ The `msdos-programming` skill's known-bad #5 is SUPERSEDED by our own measurement.** It says
-    hand-rolled INT 21h/36h via `Intr()` returns garbage and to use the RTL `DiskFree`. That is the
-    **original, wrong probe** (it multiplied `BX x CX x DX` and omitted AX, and ran against a
-    fake-geometry dir-mount). Re-measured on a real FAT16 volume the raw call matches RTL `DiskFree`
-    **byte-for-byte**, and the export pre-flight now calls INT 21h/36h directly - see *The `DiskFree`
+  - **⚠ Skills carry errors too. Three were found and FIXED AT SOURCE on 2026-12-02** (user order;
+    edited via `skill.install` - see the Permissions Log). **A skill citation is not a verification:**
+    two of the three sat inside the skill's own *"do not repeat these errors"* list, phrased as
+    verified corrections **with citations**, and one contradicted a table vendored in that same
+    skill's own `data/` folder. Before acting on any bit-layout, register or interrupt claim, get a
+    **second independent source, or measure** (gotcha 106). What was wrong, and what is true:
+    * **`pc-video-adapters` - text-mode attribute byte.** It claimed "bit 4 = blink, bits 5-7 =
+      background", and for MDA "bit 7 = intensity, bit 5 = reverse, bit 3 = underline". **Truth,
+      identical on MDA/CGA/EGA/VGA: bit 7 blink (or background intensity when blink is off) · bits
+      6-4 background · bit 3 foreground intensity · bits 2-0 foreground** - IBM PC TR form 6025008
+      pp.2-39 and 2-49, IBM PC XT TR (1502234), IBM PCjr TR, RBIL Table 00014, and our own CGA
+      measurement. On MDA, reverse is the **value `$70`**, not a bit, and underline is **bit 0**.
+      **No code change - our `$07`/`$70`/`$08` were already right.** Open question now recorded in
+      the skill: our mono `AT_DIM = $04` is not one of the four attribute patterns IBM documents for
+      MDA, so it is **unverified on real MDA/Hercules**.
+    * **`msdos-programming` - INT 1Bh was labelled "warm boot".** It is the **Ctrl-Break handler**
+      (INT 09h invokes it, it returns via IRET, the ROM default is an IRET stub, and DOS points it at
+      the Ctrl-C flag so INT 23h runs). **The warm boot is Ctrl-Alt-Del → INT 09h sets
+      0040:0072=1234h → POST → INT 19h (Bootstrap Loader)**; calling INT 19h directly is not the same
+      thing and can lock the machine. This one mattered because **the app hooks INT 1Bh**
+      (`CtrlBreakHook`: restores the video mode, then chains by restoring the saved vector and
+      re-issuing `Intr($1B)`) - a reader who believed the label could "fix" a working video-restore
+      hook into a reboot path.
+  - **⚠ INT 21h/36h: keep the raw call, never the RTL `DiskFree`.** The old "the raw call returns
+    garbage" claim - which stood in `msdos-programming` known-bad #5 tagged `[MEAS]`, and is now
+    corrected there too - came from a **bad probe**: it multiplied `BX x CX x DX`, omitted AX, and ran
+    against a fake-geometry dir-mount. **Free bytes = AX x BX x CX**; DX is the *total* cluster count
+    and is not part of the product. On a real FAT16 volume the raw call matches RTL `DiskFree`
+    **byte-for-byte**, and the export pre-flight calls INT 21h/36h directly - see *The `DiskFree`
     finding*. **Do not "fix" the raw call back to the RTL**: that drags the 7303h CD-ROM probe, which
     build 21 deliberately removed (984 B).
 
@@ -867,6 +891,16 @@ error but does stop. **`container exec -i` is REQUIRED when piping a file in**, 
 105. **`container exec` cannot untar macOS-made archives** (gotcha 1 again, hit again): GNU tar in the
     container fails on Apple xattrs with `Cannot open: Function not implemented`. **Push files
     individually** with `container exec -i <c> bash -c "cat > /abs/path" < file`.
+106. **A skill's known-bad list can itself be the thing carrying the error.** Two of the three wrong
+    claims found in the retrocomputing skills on 2026-12-02 sat inside their *"do not repeat these
+    errors"* sections, phrased as verified corrections **with citations** - and one (the
+    `pc-video-adapters` attribute byte) contradicted RBIL Table 00014 **vendored in that same skill's
+    own `data/` folder**. The third was tagged `[MEAS]` on a probe that had simply been miscalculated
+    (INT 21h/36h). **A citation inside a skill is a claim, not a verification.** Before acting on a
+    bit layout, register field or interrupt identity: find a **second independent source** or
+    **measure**, and check whether the skill's own data files already disagree with its prose. When
+    correcting, keep the bad string quoted inside an explicit "WRONG - never use this" frame, so the
+    guard survives the fix.
 
 
 1. **GNU `tar` is broken under Rosetta-in-container** (ENOSYS) — extract with Python `tarfile`
@@ -1686,3 +1720,11 @@ in that review's report and get folded in here once the user has chosen which to
   agent to use them for codebase review. Installed under `~/.lmstudio/skills/` by that route; this
   agent installed nothing. See the caveat in *What this file deliberately does NOT contain*: the
   `msdos-programming` skill's known-bad #5 is superseded by our own re-measurement.
+- 2026-12-02: **User** order - verify three suspect skill claims against external sources and delete
+  the bad information so it cannot be reused. **This agent modified two installed global skills**,
+  `pc-video-adapters` and `msdos-programming`, staged in the session scratchpad and applied with
+  `skill.install` (**nothing under `~/.lmstudio/` was written with file tools or shell**). Corrected:
+  the text-mode attribute byte (CGA/EGA/VGA **and** MDA), the INT 1Bh / INT 19h identities, and the
+  INT 21h/36h vs RTL `DiskFree` claim; new IBM/RBIL sources were added to each skill's
+  `data/sources.md`. **None of the three produced a source-code change** - the app's attribute bytes,
+  its INT 1Bh hook and its raw free-space call were all already correct. See gotcha 106.
