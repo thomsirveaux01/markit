@@ -1988,7 +1988,18 @@ begin
       BName := Copy(seedFile, i + 1, Length(seedFile) - i);
     end
     else
-      BName := seedFile;   { bare name: current drive and root are kept }
+    begin
+      { Bare name (no directory separator). A leading "X:" was already applied
+        to BDrive above, so it MUST be stripped here: leaving it in BName makes
+        CloseBrowser compose "B:\" + "b:sample.html" = B:\b:sample.html, which
+        is not a valid path and made export of any drive-relative document (e.g.
+        one opened as `markit b:sample.md`) fail with "cannot create file". }
+      if (Length(seedFile) >= 2) and (seedFile[2] = ':') and
+         (UpCase(seedFile[1]) >= 'A') and (UpCase(seedFile[1]) <= 'Z') then
+        BName := Copy(seedFile, 3, Length(seedFile) - 2)
+      else
+        BName := seedFile;   { current drive and root are kept }
+    end;
     if Length(BName) > 46 then SetLength(BName, 46);
   end;
   BFileSel    := 0;
@@ -2077,6 +2088,11 @@ end;
 procedure BrowserEnter;
 begin
   case BFocus of
+    { Focus opens in the File Name field (BFocus = 0) and that is where the user
+      has just typed the target, so Enter must accept. It previously had no case
+      here, making Enter a silent no-op: the dialog gave no feedback and the only
+      way to accept was Tab to < OK >. }
+    0: CloseBrowser(True);
     1: BrowserFileEnter;
     2: BrowserDirEnter;
     3: CloseBrowser(True);
