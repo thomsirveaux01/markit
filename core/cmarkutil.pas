@@ -312,15 +312,19 @@ begin
 end;
 
 { UAX#15 full case folding (cmark_utf8proc_case_fold). ASCII A-Z fold to a-z;
-  code points >= U+20000 copy through; the rest are looked up in CFTable. } 
+  code points >= U+20000 copy through; the rest are looked up in the range
+  table (CFStart/CFInfo/CFRepl - see casefold.inc, and the header of
+  tools/gen_casefold.py for what each bit of CFInfo means and why the records
+  are LongWord). The covered sets of the records are disjoint and CFStart is
+  sorted, so the ONLY record that can contain a code point is the last one that
+  starts at or below it - one binary search, then a range test. } 
 function CaseFold(const S: string): string;
 var
-  i, len, lo, hi, mid: Integer;
+  i, len, lo, hi, mid, hit, n, r: Integer;
   code: LongInt;
-  key: LongWord;
-  entry: LongWord;
-  found: Boolean;
-  r: Integer;
+  key, dist: LongWord;
+  info: LongWord;
+  folded: Boolean;
 begin
   Result := '';
   i := 1;
@@ -343,31 +347,53 @@ begin
     else
     begin
       key := LongWord(code);
-      lo := 0; hi := CFTableSize - 1;
-      found := False;
+      lo := 0; hi := CFRecCount - 1; hit := -1;
       while lo <= hi do
       begin
         mid := (lo + hi) div 2;
-        entry := CFTable[mid];
-        if (entry and $1FFFF) < key then
-          lo := mid + 1
-        else if (entry and $1FFFF) > key then
-          hi := mid - 1
+        if CFStart[mid] <= key then
+        begin
+          hit := mid;
+          lo := mid + 1;
+        end
+        else
+          hi := mid - 1;
+      end;
+      folded := False;
+      if hit >= 0 then
+      begin
+        info := CFInfo[hit];
+        dist := key - CFStart[hit];
+        if (info and $80000000) <> 0 then
+        begin
+          { exception: covers exactly its own code point, replacement in CFRepl }
+          if dist = 0 then
+          begin
+            n := Integer((info shr 24) and $F);
+            for r := 0 to n - 1 do
+              Result := Result + AnsiChar(CFRepl[Integer(info and $FFFFFF) + r]);
+            folded := True;
+          end;
+        end
         else
         begin
-          found := True;
-          Break;
+          { run: start + stride*k for k < count, each folding to cp + delta }
+          if (info and $200) <> 0 then        { stride 2 }
+          begin
+            if (dist and 1) = 0 then
+            begin
+              dist := dist shr 1;
+              if dist < LongWord((info and $1FF) + 1) then folded := True;
+            end;
+          end
+          else if dist < LongWord((info and $1FF) + 1) then folded := True;
+          if folded then
+            Result := Result +
+              CodePointToUtf8(code + (LongInt((info shr 10) and $1FFFF) - 65536));
         end;
       end;
-      if found then
-      begin
-        for r := 0 to (entry shr 29) - 1 do
-          Result := Result + AnsiChar(CFRepl[((entry shr 17) and $FFF) * 2 + r]);
-      end
-      else
-      begin
+      if not folded then
         Result := Result + Copy(S, i, len);
-      end;
     end;
     Inc(i, len);
   end;
