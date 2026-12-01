@@ -260,6 +260,8 @@ var
   ExportErrName: string; { class name of the exception that killed the last export }
   ExportErrKind: Byte;    { which EXP_* below describes the last failure }
   ExportErrCode: Integer; { raw IOResult code, when the failure was an I/O error }
+  FileErrKind: Byte;    { why the last Open/Save failed - one of the FIO_* below }
+  FileErrCode: Integer; { raw IOResult code, when the failure was an I/O error }
   ReadBuf: array[0..4095] of Byte;
 
 const
@@ -1462,50 +1464,170 @@ begin
   end;
 end;
 
+{ ---- whole-file read / write ------------------------------------------------
+  Why an Open or Save failed, so the status line can name the reason instead of
+  just saying "failed". As with the export writer there is deliberately no
+  "disk full" detection after the write: MS-DOS 3.3 (our minimum spec) has no
+  such INT 21h error code, so a full disk reaches us as an I/O error code. }
+const
+  FIO_OK     = 0;
+  FIO_NOFILE = 1;   { could not open, or could not create, the file }
+  FIO_TOOBIG = 2;   { document does not fit in one string on this target }
+  FIO_IO     = 3;   { a read, write or close failed; FileErrCode has the code }
+  FIO_MEM    = 4;   { the buffer could not be allocated }
+
+{ Largest document this target can hold in ONE string. On a 16-bit target a
+  long string's length is stored in a signed Int16 (the header is 4 bytes:
+  refcount at data-4, length at data-2 - see rules.md), so a document past
+  32767 bytes ends up with a Length() that reads NEGATIVE. That is what made
+  both of these functions lie: the writer's loop condition was false on the
+  first test, so it wrote an EMPTY file and returned success, and the reader
+  could not represent such a file at all. Refuse over-size documents here,
+  with a clear message, rather than truncating silently. Supporting documents
+  larger than one string is the buffer-pooling project, not this function. }
+const
+  {$ifdef CPU16}
+  MaxDocBytes = 32767;
+  {$else}
+  MaxDocBytes = MaxInt;
+  {$endif}
+
 function ReadFileAll(const path: string; var data: string): Boolean;
 var
   f: file of Byte;
-  n: LongInt;
+  n, err: LongInt;
 begin
   data := '';
   Result := False;
+  FileErrKind := FIO_OK;
+  FileErrCode := 0;
+  { I/O checking is off for the whole routine: every failure has to be
+    reported to the user, so the code must be captured, not raised. }
+  {$I-}
   try
     Assign(f, NormPath(path));
     Reset(f);
+    err := IoResult;
+    if err <> 0 then
+    begin
+      FileErrKind := FIO_NOFILE; FileErrCode := err;
+      Exit;
+    end;
+    { The over-size test is the running total in the loop below, checked after
+      every chunk. Deliberately NOT FileSize(): on this target it returns Int64
+      and costs ~377 B of runtime (FILESIZE + do_FileSize + do_FilePos +
+      do_Seek) to learn what the loop finds out anyway. }
     repeat
       BlockRead(f, ReadBuf, SizeOf(ReadBuf), n);
+      err := IoResult;
+      if err <> 0 then
+      begin
+        FileErrKind := FIO_IO; FileErrCode := err;
+        Close(f); IoResult;
+        Exit;
+      end;
       if n = 0 then Break;
+      if Length(data) + n > MaxDocBytes then
+      begin
+        FileErrKind := FIO_TOOBIG;
+        Close(f); IoResult;
+        Exit;
+      end;
       SetLength(data, Length(data) + n);
       Move(ReadBuf[0], data[Length(data)-n+1], n);
     until n = 0;
     Close(f);
+    err := IoResult;
+    if err <> 0 then
+    begin
+      FileErrKind := FIO_IO; FileErrCode := err;
+      Exit;
+    end;
     Result := True;
   except
-    { I/O error (file not found, etc.) -> Result stays False };
+    { allocation failure on the document buffer }
+    FileErrKind := FIO_MEM;
+    Result := False;
   end;
+  {$I+}
 end;
 
 function WriteFileAll(const path, data: string): Boolean;
 var
   f: file of Byte;
-  i, n: Integer;
+  { i and want stay Integer ON PURPOSE: the Length(data) < 0 guard below proves
+    the length is 0..32767, so the loop counter cannot pass 32768 and 16-bit
+    arithmetic is both correct and far cheaper on an 8086 than the emulated
+    32-bit kind. n must be LongInt - it is BlockWrite's record-count out-param. }
+  i, want: Integer;
+  n, err: LongInt;
 begin
   Result := False;
+  FileErrKind := FIO_OK;
+  FileErrCode := 0;
+  { A Length() that has gone negative means the caller handed us a document
+    this target cannot hold. Writing it would produce an empty file. }
+  if Length(data) < 0 then
+  begin
+    FileErrKind := FIO_TOOBIG;
+    Exit;
+  end;
+  {$I-}
   try
     Assign(f, NormPath(path));
     Rewrite(f);
+    err := IoResult;
+    if err <> 0 then
+    begin
+      FileErrKind := FIO_NOFILE; FileErrCode := err;
+      Exit;
+    end;
     i := 1;
     while i <= Length(data) do
     begin
-      n := Length(data) - i + 1;
-      if n > SizeOf(ReadBuf) then n := SizeOf(ReadBuf);
-      BlockWrite(f, data[i], n);
-      Inc(i, n);
+      want := Length(data) - i + 1;
+      if want > SizeOf(ReadBuf) then want := SizeOf(ReadBuf);
+      { The 4th parameter is how many records were ACTUALLY written. MS-DOS
+        reports a partial write as "no error" (INT 21h/AH=40h returns carry
+        clear with AX < CX), so comparing it is the only way to notice a
+        truncated file - the same check OutFlush does for export. Ignoring it
+        is what let a short write be reported to the user as a successful Save. }
+      BlockWrite(f, data[i], want, n);
+      err := IoResult;
+      if (n <> want) or (err <> 0) then
+      begin
+        FileErrKind := FIO_IO; FileErrCode := err;
+        Close(f); IoResult;
+        Exit;
+      end;
+      Inc(i, want);
     end;
     Close(f);
+    err := IoResult;
+    if err <> 0 then
+    begin
+      FileErrKind := FIO_IO; FileErrCode := err;
+      Exit;
+    end;
     Result := True;
   except
-    { I/O error }; 
+    FileErrKind := FIO_MEM;
+    Result := False;
+  end;
+  {$I+}
+end;
+
+{ Names why the last Open/Save failed. `what` is the caller's own phrase, so
+  the status line reads "Save failed: document too large ...". }
+function FileFailMsg(const what: string): string;
+begin
+  case FileErrKind of
+    FIO_NOFILE: Result := what + ': cannot open file';
+    FIO_TOOBIG: Result := what + ': document too large';
+    FIO_IO:     Result := what + ': error ' + IntToStr(FileErrCode);
+    FIO_MEM:    Result := what + ': not enough memory';
+  else
+    Result := what;
   end;
 end;
 
@@ -1519,7 +1641,7 @@ var
 begin
   if not ReadFileAll(path, data) then
   begin
-    StatusMsg := 'Open failed';
+    StatusMsg := FileFailMsg('Open failed');
     RenderAll;
     Exit;
   end;
@@ -1571,9 +1693,28 @@ var
   data: string;
   eol: string;
   i: Integer;
+  need: LongInt;
 begin
+  Result := False;
   eol := #10;
   if UseCRLF then eol := #13#10;
+  { Size pre-flight, in LongInt arithmetic, BEFORE the document is assembled.
+    On the 16-bit build a document larger than one string can hold produced a
+    concatenation whose Length() read negative, and the writer then created an
+    EMPTY file (truncating whatever was there) and reported success. Refusing
+    here means the existing file is left untouched. }
+  need := 0;
+  for i := 0 to High(Lines) do
+  begin
+    need := need + Length(Lines[i]);
+    if i < High(Lines) then need := need + Length(eol);
+  end;
+  if need > MaxDocBytes then
+  begin
+    FileErrKind := FIO_TOOBIG;
+    FileErrCode := 0;
+    Exit;
+  end;
   data := '';
   for i := 0 to High(Lines) do
   begin
@@ -2109,7 +2250,7 @@ begin
     if SaveFile(CurFile) then
       StatusMsg := 'Saved'
     else
-      StatusMsg := 'Save failed';
+      StatusMsg := FileFailMsg('Save failed');
   end;
 end;
 
@@ -3138,7 +3279,7 @@ begin
           1: LoadFile(BResult);
           2: begin
                if SaveFile(BResult) then StatusMsg := 'Saved'
-               else StatusMsg := 'Save failed';
+               else StatusMsg := FileFailMsg('Save failed');
              end;
           3: begin
                if ExportHtml(BResult) then
