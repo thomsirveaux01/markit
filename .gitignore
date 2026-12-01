@@ -20,3 +20,14 @@ out/
 *.vhd
 *.DSK
 *.img
+
+# --- External test documents: kept locally as hand-test input, not vendored ---
+# Third-party reference material used to drive the editor/exporter by hand.
+# Not ours to commit, and no harness reads it, so it stays out of the repo on
+# purpose. Do NOT edit it: its value as a test input is that it is byte-for-byte
+# what upstream published.
+# NOTE: sample2.md is deliberately NOT ignored and NOT yet committed either - it
+# is our own kitchen-sink stress document and whether to track it is an open
+# decision. Leaving it untracked keeps it visible in `git status` so that
+# decision does not get lost.
+MarkdownTestReference-GFM.md

@@ -138,8 +138,50 @@ const
     that is why the two data items moved RAM far more than the code items.
     163,978 B, DGROUP 42,508 (headroom 23,028, was 7,452). Built -Tmsdos
     -WmLarge -CX -XX -Xm -O2 -Os. }
+  { build 22 = correctness first, and the size work continued. -8,270 B off the
+    app and -4,974 B off DGROUP since build 21, with the export of SAMPLE.MD
+    still byte-identical to the build-20 reference output. The user-visible
+    fixes:
+      - EMPHASIS FLANKING WAS WRONG FOR EVERY NON-ASCII CODE POINT ABOVE
+        U+7FFF. The Unicode punctuation/symbol predicate took a 16-bit SIGNED
+        Integer while its table runs to 129,994, so the compiler proved 177 of
+        its 334 ranges unreachable and deleted them: 4,453 code points answered
+        "not punctuation" on this target, which is why asterisk and underscore
+        emphasis came out wrong around astral and high-BMP characters. Invisible
+        natively, where Integer is 32-bit. Replaced the whole predicate with a
+        generated sorted range table plus one binary search, proven over all
+        1,114,112 code points against the original chain and re-proven on the
+        i8086 target itself. The same class of bug also made WaitTick's
+        anti-hang bound always-false, so a stuck timer counter spun forever;
+        fixed. The i8086 build now reports ZERO "comparison might be always
+        false" warnings, down from 307, and that count is a standing gate.
+      - A LARGE EXPORT CAN NO LONGER CRASH OR WEDGE THE MACHINE. All seven
+        engine allocation sites are checked; out-of-memory is reported as
+        'Export failed: not enough memory' and an oversized document as
+        'Export failed: document too large' instead of writing through a nil
+        pointer at 0000:0000. The parse now runs BEFORE the output file is
+        created, so a failed export leaves no 0-byte file behind.
+      - KEYBOARD: the modifier flag byte was read from a register that INT 16h
+        never fills, so it was always zero and Alt+letter and Shift+Tab could
+        never work. It now comes from the BIOS data area keyboard flags.
+        Alt+letter confirmed working by the user on real AT-class hardware.
+      - FILE BROWSER: a volume label is no longer listed as if it were a file.
+      - SAVE AND QUIT: free space is checked before writing, a failed save no
+        longer quits the editor, and the exported name uses .HTM, not .HTML,
+        because 8.3 filenames are the contract here.
+      - ADAPTER PALETTE: the four duplicated attribute triples are now defined
+        once. Documented while doing it: MDA decodes only four foreground
+        patterns and has NO dim at all, so the mono dim attribute is a
+        placeholder pending real-MDA verification, not a dim colour.
+    Memory work, none of it user-visible but all of it headroom: allocation
+    peaks cut (exact-sized splits, +25% growth instead of doubling, content
+    slices borrow the pool), hot-path per-character allocations removed, the
+    4 KB file buffer moved off DGROUP onto the heap, and the default stack
+    halved to 8 KB, which is +8,240 B of free conventional memory at start-up.
+    155,708 B, DGROUP 37,534 (headroom 27,998, was 23,028). Built -Tmsdos
+    -WmLarge -CX -XX -Xm -O2 -Os. } 
   APP_VERSION = 'v0.1.0';
-  APP_BUILD   = 21;
+  APP_BUILD   = 22;
 
   COLS = 80;
   ROWS = 25;
