@@ -1446,23 +1446,55 @@ begin
 end;
 
 { Free bytes on a drive (0=A), or -1 if it cannot be queried.
-  Uses the RTL's own DiskFree (system unit - no SysUtils) rather than a
-  hand-rolled INT 21h AH=36H. Measured reason (probe4, DOS 3.3 in the test
-  DOSBox): the raw 36H call came back through Intr() with values that do not
-  add up - on a 360K disk with 8,192 B free it reported CX=512 BX=2790 DX=2847,
-  whose product is -228,084,736. A NEGATIVE free-space count silently disabled
-  the pre-flight (it is skipped when free < 0, the invalid-drive case), so the
-  export ran into a full disk and DOS answered with its own "Abort, Retry,
-  Fail?" prompt. Lesson for this codebase: prefer the RTL call over hand-
-  rolling the interrupt, and never trust a hand-rolled 16-bit register product. } 
+  Hand-rolled INT 21h AH=36H. MS-DOS 3.3 Programmer's Reference, function 36H
+  (RBIL documents the same call): DL = drive number (0 = default, 1 = A); on
+  return AX = sectors per cluster ($FFFF = invalid drive), BX = available
+  clusters, CX = bytes per sector, DX = clusters per drive, so free = AX*BX*CX.
+
+  Why NOT the RTL's DiskFree: it is a wrapper around Do_DiskData, which links
+  THREE handlers because the choice between them is made at run time - the link
+  map pulls dos.a members dos0s28..dos0s32 (DISKFREE, DO_DISKDATA,
+  DISKDATA_CDROM, DISKDATA_7303, DISKDATA_36), measured at -1,144 B by ablation.
+  Two of the three are dead on the DOS 3.3-6.22 FAT12/FAT16 machines we target,
+  and AX=7303H answers "unimplemented" by returning CARRY CLEAR with every
+  field zero (measured in the guest on MS-DOS 3.3, all drives): a "successful"
+  query reporting zero free space, which would refuse every export on old DOS.
+
+  Measured here (probe DFP, MS-DOS 3.3 in the container, real FAT16 volume):
+  the raw call agrees with the RTL's DiskFree byte for byte - drive 3 returned
+  AX=4 BX=15844 CX=512 DX=16329, product 32,448,512, RTL DiskFree 32,448,512 -
+  and returns AX=$FFFF for an absent A:/B: with no INT 24h prompt.
+
+  Correction for the record: an earlier revision of this function said the raw
+  call "does not add up" (CX=512 BX=2790 DX=2847, product -228,084,736) and
+  concluded "prefer the RTL call over hand-rolling the interrupt". That probe
+  multiplied BX*CX*DX and OMITTED AX, and it ran against a directory-mounted
+  DOSBox drive, which reports invented geometry. Both halves of that lesson are
+  wrong; do not re-derive them.
+
+  A zero AX or CX is impossible geometry (the 7303H zero response looks like
+  that), so it is reported as -1 = unknown and the pre-flight is skipped rather
+  than falsely refusing every export. BX=0 is a genuinely full disk and must
+  still come back as 0 so the pre-flight can refuse it. } 
 function FreeBytesOn(d: Byte): LongInt;
+var
+  r: Registers;
+  spc, bytesec, freeclus: LongInt;
 begin
-  { DiskFree takes a Byte drive NUMBER where 0 = default drive, 1 = A:, 2 = B:, 
+  { DL takes a drive NUMBER where 0 = default drive, 1 = A:, 2 = B:, 
     so our 0-based drive number is d + 1. } 
-  if d > 25 then
-    FreeBytesOn := -1
-  else
-    FreeBytesOn := DiskFree(Byte(d + 1));
+  Result := -1;
+  if d > 25 then Exit;
+  FillChar(r, SizeOf(r), 0);
+  r.AX := $3600;
+  r.DL := Byte(d + 1);
+  Intr($21, r);
+  if r.AX = $FFFF then Exit;              { invalid drive }
+  spc := r.AX;
+  bytesec := r.CX;
+  freeclus := r.BX;
+  if (spc <= 0) or (bytesec <= 0) then Exit;  { impossible geometry }
+  Result := spc * bytesec * freeclus;
 end;
 
 { Normalize a path the user gave us (command line or browser name field).
