@@ -78,12 +78,18 @@ BEGIN {
   MAXREPL = 8                        # the LENCHAR set encodes 1..8
 }
 
+/FORMAT: v3/ { FMT = 3 }
 /FORMAT: v2/ { FMT = 2 }
 /FORMAT: v1/ { FMT = 1 }
 
-/ENT_DATA: string = '/ {
+/ENT_DATA: string = / {
   blob = $0
-  sub(/.*ENT_DATA: string = '/, "", blob)
+  # NOT `/ENT_DATA: string = '/` - a v3 literal can start with an escaped header
+  # byte (`= #129#195...`) because the first header is >= 0x80 and therefore has
+  # no opening quote in front of it. Anchoring on the quote silently matches
+  # nothing and the script then reports "expected exactly one ENT_DATA line,
+  # saw 0" (rules.md gotcha 95). unescape() drops the quotes either way.
+  sub(/.*ENT_DATA: string = /, "", blob)
   # Strip the line's Pascal tail from the END, because the literal may legally
   # end either with a quote or with a #ddd escape (the last replacement byte is
   # escaped more often than not), so there is no "';" to search for.
@@ -132,7 +138,8 @@ END {
   if (read != 1) { printf "gen_entities: expected exactly one ENT_DATA line, saw %d\n", read > "/dev/stderr"; exit 1 }
 
   n = 0
-  if (FMT == 2)      dec_v2(blob)
+  if (FMT == 3)      dec_v3(blob)
+  else if (FMT == 2) dec_v2(blob)
   else if (FMT == 1) dec_v1(blob)
   else if (T1[ORD[substr(blob, 1, 1)]] >= 0) dec_v1(blob)
   else               dec_v0(blob)
@@ -162,10 +169,9 @@ END {
     sfx = substr(NAME[i], pre + 1)
     suffix += length(sfx)
     rb = length(HEX[i]) / 2
-    putb(V2P[pre])                                     # prefix char
-    for (j = 1; j <= length(sfx); j++) putb(ORD[substr(sfx, j, 1)])
-    putb(V2L[rb - 1])                                  # length char
+    putb(128 + pre * 8 + (rb - 1))        # ONE header byte: prefix<<3 | (len-1)
     for (j = 0; j < rb; j++) putb(h2(substr(HEX[i], 2 * j + 1, 2)))
+    for (j = 1; j <= length(sfx); j++) putb(ORD[substr(sfx, j, 1)])
   }
   if (inq) out = out "'"
   if (outlen > 65535) { printf "gen_entities: blob %d bytes exceeds the 64 KB Word-offset ceiling\n", outlen > "/dev/stderr"; exit 1 }
@@ -175,50 +181,54 @@ END {
   printf " *\n"
   printf " * AUTO-GENERATED - do not edit by hand.\n"
   printf " * Generator: tools/gen_entities.awk (run it with LC_ALL=C). Data lineage: cmark\n"
-  printf " * 0.31.2 src/entities.inc, %d entities. FORMAT: v2\n", n
+  printf " * 0.31.2 src/entities.inc, %d entities. FORMAT: v3\n", n
   printf " * After any regeneration, prove the data is unchanged with:\n"
   printf " *   diff <(awk -v MODE=decode -f tools/gen_entities.awk NEW.inc) \\\n"
   printf " *        <(awk -v MODE=decode -f tools/gen_entities.awk OLD.inc)\n"
   printf " *\n"
   printf " * ENT_DATA is a packed run of (name, replacement) pairs:\n"
-  printf " *     entry := PREFIXCHAR NAMESUFFIX LENCHAR REPLBYTES\n"
-  printf " *   - PREFIXCHAR : one of 16 punctuation chars = bytes shared with the previous\n"
-  printf " *                  name (0..15; forced to 0 at every ENT_BLOCK_SIZE-th entry).\n"
-  printf " *   - NAMESUFFIX : the rest of the name, [A-Za-z0-9]. Names are byte-wise sorted,\n"
-  printf " *                  so the run is sorted and each block is a contiguous slice.\n"
-  printf " *   - LENCHAR    : one of 8 punctuation chars whose ENT_PREFIX_OF value is\n"
-  printf " *                  -(len+1): the separator byte IS the replacement length, so the\n"
-  printf " *                  reader never scans for an end and the replacement can be RAW\n"
-  printf " *                  UTF-8 bytes (v1 stored them as hex, 2 bytes per byte).\n"
-  printf " *                  Multi-code-point references (ngE = U+2267 U+0338) are the\n"
-  printf " *                  concatenated UTF-8 bytes.\n"
-  printf " *   - REPLBYTES  : len raw bytes. Bytes >= 0x80, the literal delimiter, the\n"
-  printf " *                  hash escape marker, semicolon, and control bytes are written\n"
-  printf " *                  as #ddd (exactly three digits) so this file stays pure ASCII\n"
-  printf " *                  and the compiler can never code-page-convert it; #ddd costs 4\n"
-  printf " *                  source chars and ONE byte in the binary.\n"
+  printf " *     entry := HEADER REPLBYTES NAMESUFFIX\n"
+  printf " *   - HEADER    : ONE byte, always >= 0x80, packing the two fields that v2\n"
+  printf " *                 spent a whole punctuation character each on:\n"
+  printf " *                   header = 0x80 + (prefix << 3) + (len - 1)\n"
+  printf " *                 prefix = bytes shared with the PREVIOUS name (0..15; forced\n"
+  printf " *                 to 0 at every ENT_BLOCK_SIZE-th entry, whose offset is\n"
+  printf " *                 listed in ENT_BLOCK_OF, so a lookup binary-searches the block\n"
+  printf " *                 starts and then scans at most ENT_BLOCK_SIZE delta-coded\n"
+  printf " *                 names); len = replacement length, 1..8.\n"
+  printf " *                 The HIGH BIT is what makes one byte enough: name bytes are\n"
+  printf " *                 [A-Za-z0-9] and therefore always < 0x80, so a byte >= 0x80\n"
+  printf " *                 can only ever be a header - the name needs no terminator and\n"
+  printf " *                 the replacement needs no separator. v2 could not do this\n"
+  printf " *                 because its header bytes had to stay printable ASCII; a\n"
+  printf " *                 high-bit byte written as #ddd costs four source chars and\n"
+  printf " *                 ONE binary byte, so the packing is free.\n"
+  printf " *   - REPLBYTES : len raw UTF-8 bytes, placed BEFORE the name so the reader\n"
+  printf " *                 reads the length from the header and skips them without\n"
+  printf " *                 scanning. Multi-code-point references (ngE = U+2267 U+0338)\n"
+  printf " *                 are the concatenated UTF-8 bytes. A replacement may contain\n"
+  printf " *                 ANY byte at all - including 0x3B (';' in &semi;) and bytes\n"
+  printf " *                 >= 0x80 - because nothing ever scans through one.\n"
+  printf " *   - NAMESUFFIX: the rest of the name, [A-Za-z0-9], running up to the next\n"
+  printf " *                 header byte (or the end of the blob). Names are byte-wise\n"
+  printf " *                 sorted, so the run is sorted and each block is a contiguous\n"
+  printf " *                 slice.\n"
+  printf " * Bytes >= 0x80, the literal delimiter, the hash escape marker, semicolon, and\n"
+  printf " * control bytes are written as #ddd (exactly three digits) so this file stays\n"
+  printf " * pure ASCII and the compiler can never code-page-convert it.\n"
   printf " * Looked up in place - nothing is parsed into strings at run time (see cmark.pas).\n"
   printf " * ENT_BLOCK_OF holds the 1-based BYTE offset of every ENT_BLOCK_SIZE-th entry\n"
   printf " * (offsets are into the bytes ENT_DATA holds, not into this source text); each\n"
   printf " * such entry stores its name in full, which is what makes binary search possible.\n"
+  printf " * v3 needs NO decode table: v2 emitted a 256-byte ENT_PREFIX_OF array whose only\n"
+  printf " * job was telling name bytes from prefix/length chars, and the high bit now does\n"
+  printf " * that with one comparison.\n"
   printf " *!*)\n"
   printf "const\n"
   printf "  ENT_COUNT = %d;\n", n
   printf "  ENT_BLOCK_SIZE = %d;\n", BLOCK
-  # 256-entry decode table: 0..15 = PREFIXCHAR value, -1 = ordinary name byte,
-  # -2..-9 = LENCHAR encoding lengths 1..8. Emitted here so the data and its
-  # table cannot drift apart.
-  printf "  ENT_PREFIX_OF: array[AnsiChar] of ShortInt = (\n"
-  line = ""
-  for (i = 0; i < 256; i++) {
-    v = T2[i]; if (v == "") v = -1
-    line = line v ","
-    if (i % 16 == 15) {
-      if (i == 255) { sub(/,$/, "", line); printf "  %s);\n", line }
-      else { printf "  %s\n", line }
-      line = ""
-    }
-  }
+  # v3 needs no decode table (the header's high bit replaces v2's 256-byte
+  # ENT_PREFIX_OF), so nothing is emitted here.
   # out already carries its own quote delimiters (putb opens and closes them)
   printf "  ENT_DATA: string = %s;\n", out
   # Block start offsets, 1-based into the bytes of ENT_DATA. Every one stores an
@@ -282,6 +292,25 @@ function dec_v2(b,  raw, i, L, prev, pre, s, v, len, nm, rb) {
     rb = substr(raw, i, len); i += len
     nm = substr(prev, 1, pre) s
     n++; NAME[n] = nm; HEX[n] = tohex(rb); prev = nm
+  }
+}
+
+function dec_v3(b,  raw, i, L, prev, h, pre, len, s, nm, rb, j) {
+  raw = unescape(b)
+  i = 1; L = length(raw); prev = ""
+  while (i <= L) {
+    h = ORD[substr(raw, i, 1)]
+    if (h < 128) { print "gen_entities: v3 entry does not start with a header byte at byte " i > "/dev/stderr"; exit 1 }
+    pre = int((h - 128) / 8)
+    len = (h - 128) % 8 + 1
+    if (i + len > L) { print "gen_entities: v3 replacement truncated at byte " i > "/dev/stderr"; exit 1 }
+    rb = substr(raw, i + 1, len)
+    j = i + 1 + len
+    s = ""
+    while (j <= L) { if (ORD[substr(raw, j, 1)] >= 128) break; s = s substr(raw, j, 1); j++ }
+    nm = substr(prev, 1, pre) s
+    n++; NAME[n] = nm; HEX[n] = tohex(rb); prev = nm
+    i = j
   }
 }
 

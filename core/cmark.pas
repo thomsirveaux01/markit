@@ -2197,23 +2197,29 @@ end;
   (The previous version built 4,250 heap strings here — ~101 KB — on the first
   lookup in any document.)
 
-  Blob layout: a run of  PREFIXCHAR NAMESUFFIX LENCHAR REPLBYTES  entries in
-  byte-wise sorted name order. PREFIXCHAR says how many leading bytes a name
-  shares with the previous name (0..15). LENCHAR - one of 8 punctuation chars -
-  is the field separator AND the replacement's length, which is what lets the
-  replacement be raw UTF-8 bytes instead of hex text (6,216 B of this table);
-  nothing scans for the end of a replacement, so a replacement may contain any
-  byte at all, and several do. Every ENT_BLOCK_SIZE-th entry is
-  forced to store its name in full and its offset is listed in ENT_BLOCK_OF;
-  both are emitted by tools/gen_entities.awk, so the data and its index cannot
-  drift apart. That is what makes the blob searchable with nothing built up
+  Blob layout (v3): a run of  HEADER REPLBYTES NAMESUFFIX  entries in byte-wise
+  sorted name order. HEADER is ONE byte with the high bit set, packing
+  0x80 + (prefix << 3) + (len - 1): prefix is how many leading bytes the name
+  shares with the previous name (0..15) and len is the replacement length (1..8)
+  - the two fields v2 spent a whole punctuation character each on. The high bit
+  is what makes one byte enough: name bytes are [A-Za-z0-9], always < 0x80, so a
+  byte >= 0x80 can only be a header. That is why the name needs no terminator and
+  the replacement needs no separator, and why v3 needs no decode table at all
+  (v2 shipped a 256-byte ENT_PREFIX_OF array for exactly that job).
+  The replacement sits BETWEEN the header and the name, so its length is read
+  from the header and it is skipped without scanning - nothing ever scans
+  through a replacement, so it may contain any byte at all, and several do
+  (';' in &semi;, and bytes >= 0x80). Every ENT_BLOCK_SIZE-th entry is forced to
+  store its name in full and its offset is listed in ENT_BLOCK_OF; both are
+  emitted by tools/gen_entities.awk, so the data and its index cannot drift
+  apart. That is what makes the blob searchable with nothing built up
   front: binary search the block starts, then walk at most one block of
   delta-coded names. Worst case is ~7 block probes plus 16 entries, and a miss
   stops as soon as it passes the target in sort order. }
 
 const
   ENT_NAME_MAX = 31;   { longest entity name; the generator asserts the same }
-  ENT_NAMECHAR = -1;   { ENT_PREFIX_OF value of an ordinary name byte }
+  ENT_HDR_BIT  = $80;  { a blob byte with this bit set is always an entry header }
   ENT_BLOCKS   = (ENT_COUNT + ENT_BLOCK_SIZE - 1) div ENT_BLOCK_SIZE;
 
 type
@@ -2226,29 +2232,46 @@ begin
   EntBlobLen := Length(ENT_DATA);
 end;
 
-{ Decode the name of the entry starting at APos. APre/APreLen are the previous
+{ Decode the entry whose HEADER byte is at APos. APre/APreLen are the previous
   entry's name and are unused when the entry stores its name in full (prefix 0).
-  Returns the name length, or ENT_NAME_MAX + 1 when it does not fit the buffer,
-  and sets ASep to the offset of the entry's LENCHAR. }
-function EntDecodeName(APos: Word; const APre: TEntName; APreLen: Integer;
-  var ANm: TEntName; var ASep: Word): Integer;
+  Returns the name length, or ENT_NAME_MAX + 1 when it does not fit the buffer.
+  Sets ANext to the offset of the NEXT entry's header (past the blob after the
+  last entry) - the name scan already stops exactly there, so walking forward
+  costs nothing extra - and ARepl/AReplLen to this entry's replacement bytes. }
+function EntDecodeEntry(APos: Word; const APre: TEntName; APreLen: Integer;
+  var ANm: TEntName; var ANext: Word; var ARepl: Word; var AReplLen: Integer): Integer;
 var
-  n, pre: Integer;
+  n, pre, len, h: Integer;
+  p: Word;
   L: Word;
 begin
   L := EntBlobLen;
-  pre := ENT_PREFIX_OF[ENT_DATA[APos]];
+  { `and $FF` is NOT decoration: Ord(AnsiChar) is SIGNED on this target, so a
+    header byte like $81 reads as -127 and `h shr 3` would shift a negative.
+    Normalise first, then extract. } 
+  h := Ord(ENT_DATA[APos]) and $FF;
+  if (h and ENT_HDR_BIT) = 0 then
+  begin
+    { the offset we were handed is not a header - refuse rather than run off }
+    ANext := APos; ARepl := APos; AReplLen := 0;
+    Result := ENT_NAME_MAX + 1;
+    Exit;
+  end;
+  pre := (h and $7F) shr 3;
+  len := (h and 7) + 1;
   if pre > APreLen then pre := APreLen;     { never trust the data over the state }
   n := pre;
   if n > 0 then Move(APre[0], ANm[0], n);
-  Inc(APos);
-  while (APos <= L) and (ENT_PREFIX_OF[ENT_DATA[APos]] = ENT_NAMECHAR) do
+  ARepl := APos + 1;                        { replacement comes first ... }
+  AReplLen := len;
+  p := APos + 1 + len;                      { ... so the name starts after it }
+  while (p <= L) and ((Ord(ENT_DATA[p]) and ENT_HDR_BIT) = 0) do
   begin
-    if n <= ENT_NAME_MAX then ANm[n] := ENT_DATA[APos];
+    if n <= ENT_NAME_MAX then ANm[n] := ENT_DATA[p];
     Inc(n);
-    Inc(APos);
+    Inc(p);
   end;
-  ASep := APos;
+  ANext := p;                               { next header, or past the blob }
   if n > ENT_NAME_MAX then Result := ENT_NAME_MAX + 1
   else Result := n;
 end;
@@ -2274,17 +2297,13 @@ begin
     else if ALen > al then Result := 1;
 end;
 
-{ The matched entry's replacement, as raw UTF-8 bytes. ASep is the offset of
-  that entry's LENCHAR, which carries the length: its ENT_PREFIX_OF value is
-  -(len+1). No scanning and no decoding - this is the whole point of v2, and it
-  replaces the hex loop and its 16-byte staging buffer that v1 needed. }
-procedure EntTakeRepl(ASep: Word; out ARepl: string);
-var
-  k: Integer;
+{ The matched entry's replacement, as raw UTF-8 bytes. The header already gave
+  the offset and the length, so this is a SetLength and a Move - no scanning and
+  no decoding, which is the whole point of the packed format. }
+procedure EntTakeRepl(AStart: Word; ALen: Integer; out ARepl: string);
 begin
-  k := -(ENT_PREFIX_OF[ENT_DATA[ASep]] + 1);
-  SetLength(ARepl, k);
-  if k > 0 then Move(ENT_DATA[ASep + 1], ARepl[1], k);
+  SetLength(ARepl, ALen);
+  if ALen > 0 then Move(ENT_DATA[AStart], ARepl[1], ALen);
 end;
 
 { Look up AName (an entity name, without '&' and ';'). On success sets ARepl to
@@ -2292,7 +2311,8 @@ end;
 function EntityLookup(const AName: string; out ARepl: string): Boolean;
 var
   lo, hi, mid, nlen, plen, k, cmp: Integer;
-  p, sep: Word;
+  p, nxt, rstart: Word;
+  rlen: Integer;
   nm, prev: TEntName;
 begin
   Result := False;
@@ -2306,11 +2326,11 @@ begin
   while lo <= hi do
   begin
     mid := (lo + hi) shr 1;
-    nlen := EntDecodeName(ENT_BLOCK_OF[mid], prev, 0, nm, sep);
+    nlen := EntDecodeEntry(ENT_BLOCK_OF[mid], prev, 0, nm, nxt, rstart, rlen);
     cmp := EntCmp(nm, nlen, AName);
     if cmp = 0 then
     begin
-      EntTakeRepl(sep, ARepl);
+      EntTakeRepl(rstart, rlen, ARepl);
       Exit(True);
     end;
     if cmp < 0 then lo := mid + 1
@@ -2324,20 +2344,18 @@ begin
   k := 0;
   while k < ENT_BLOCK_SIZE do
   begin
-    nlen := EntDecodeName(p, prev, plen, nm, sep);
+    nlen := EntDecodeEntry(p, prev, plen, nm, nxt, rstart, rlen);
     if nlen > ENT_NAME_MAX then Exit(False);  { longer than anything we can match }
     cmp := EntCmp(nm, nlen, AName);
     if cmp = 0 then
     begin
-      EntTakeRepl(sep, ARepl);
+      EntTakeRepl(rstart, rlen, ARepl);
       Exit(True);
     end;
     if cmp > 0 then Exit(False);              { sorted run: cannot appear later }
     prev := nm;                               { the next entry deltas off this one }
     plen := nlen;
-    { Length-driven walk to the next entry: the LENCHAR says how many bytes the
-      replacement occupies, so there is nothing to search for. } 
-    p := sep + 1 - (ENT_PREFIX_OF[ENT_DATA[sep]] + 1);
+    p := nxt;              { the name scan stopped on the next header byte }
     if p > EntBlobLen then Exit(False);
     Inc(k);
   end;
