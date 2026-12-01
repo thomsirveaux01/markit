@@ -782,8 +782,18 @@ function IsBlockTagName(const S: string): Boolean;
 }
 const
   Blob: string = '|address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h1|h2|h3|h4|h5|h6|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul|';
+var
+  t: string;
 begin
-  Result := Pos('|' + S + '|', Blob) > 0;
+  { Built by sequential append, NOT as '|' + S + '|'. A three-operand `+`
+    chain compiles to RTL _fpc_ansistr_concat_multi_ (1,167 B); a two-operand
+    one uses _fpc_ansistr_concat_, which is linked anyway. Every multi-way
+    concat in the program has to go for that helper to unlink - see rules.md
+    T9 and gotcha 71. } 
+  t := '|';
+  t := t + S;
+  t := t + '|';
+  Result := Pos(t, Blob) > 0;
 end;
 
 { Validate a complete open or close HTML tag in t (t[1] = '<').
@@ -2740,7 +2750,7 @@ var
   c: PBlock;
   i, last: LongInt;
   tight: Boolean;
-  word: string;
+  word, s: string;
 begin
   if B = Nil then Exit;
   case B^.bt of
@@ -2766,9 +2776,17 @@ begin
     btHeading:
       begin
         DoCr(W);
-        W('<h' + IntToStrLocal(B^.level) + '>');
+        { sequential appends, never a 3-operand `+` chain - see IsBlockTagName
+          and rules.md T9 } 
+        s := '<h';
+        s := s + IntToStrLocal(B^.level);
+        s := s + '>';
+        W(s);
         RenderInlineList(B^.inlines, W);
-        W('</h' + IntToStrLocal(B^.level) + '>'#10);
+        s := '</h';
+        s := s + IntToStrLocal(B^.level);
+        s := s + '>'#10;
+        W(s);
       end;
     btThematicBreak:
       begin
@@ -2833,7 +2851,13 @@ begin
         if B^.listType = 1 then
         begin
           if B^.listStart = 1 then W('<ol>'#10)
-          else W('<ol start="' + IntToStrLocal(B^.listStart) + '">'#10);
+          else
+          begin
+            s := '<ol start="';
+            s := s + IntToStrLocal(B^.listStart);
+            s := s + '">'#10;
+            W(s);
+          end;
         end
         else W('<ul>'#10);
         c := B^.firstChild;

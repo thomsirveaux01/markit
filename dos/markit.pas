@@ -1140,7 +1140,9 @@ begin
   if t < 0 then t := 0;
   ms    := t div 1193;
   tenth := ((t mod 1193) * 10) div 1193;
-  Result := IntToStr(ms) + '.' + Chr(48 + tenth);
+  Result := IntToStr(ms);
+  Result := Result + '.';
+  Result := Result + Chr(48 + tenth);
 end;
 
 { BIOS tick word (0040:6C), incremented by IRQ0 at 18.2065 Hz - 54.925 ms per
@@ -1161,7 +1163,9 @@ end;
 
 function TenthStr(t10: LongInt): string;
 begin
-  Result := IntToStr(t10 div 10) + '.' + Chr(48 + (t10 mod 10));
+  Result := IntToStr(t10 div 10);
+  Result := Result + '.';
+  Result := Result + Chr(48 + (t10 mod 10));
 end;
 
 { Longest line in the document, in bytes. Drives the horizontal scrollbar
@@ -1268,7 +1272,10 @@ begin
   if CurCol > Length(line) then CurCol := Length(line);
   EditIdx := CurLine;
   EditOldLen := Length(line);
-  Lines[CurLine] := Copy(line, 1, CurCol) + c + Copy(line, CurCol+1, MaxInt);
+  line := Copy(line, 1, CurCol);
+  line := line + c;
+  line := line + Copy(Lines[CurLine], CurCol+1, MaxInt);
+  Lines[CurLine] := line;
   Inc(CurCol, Length(c));
   Inc(DocRev);
   LineDirty[CurLine] := True;
@@ -1540,6 +1547,8 @@ end;
   drive letter means at the prompt, and a bare "B:" to "B:\". Anything else
   (already-absolute "B:\DIR\FILE", plain "FILE") is returned unchanged. }
 function NormPath(const path: string): string;
+var
+  s: string;
 begin
   Result := path;
   if (Length(Result) >= 2) and (Result[2] = ':') and
@@ -1547,7 +1556,13 @@ begin
   begin
     if Length(Result) = 2 then Result := Result + '\'
     else if Result[3] <> '\' then
-      Result := Copy(Result, 1, 2) + '\' + Copy(Result, 3, Length(Result) - 2);
+    begin
+      { sequential appends, never a 3-operand `+` chain (rules.md T9) } 
+      s := Copy(Result, 1, 2);
+      s := s + '\';
+      s := s + Copy(Result, 3, Length(Result) - 2);
+      Result := s;
+    end;
   end;
 end;
 
@@ -1711,7 +1726,11 @@ begin
   case FileErrKind of
     FIO_NOFILE: Result := what + ': cannot open file';
     FIO_TOOBIG: Result := what + ': document too large';
-    FIO_IO:     Result := what + ': error ' + IntToStr(FileErrCode);
+    FIO_IO:
+      begin
+        Result := what + ': error ';
+        Result := Result + IntToStr(FileErrCode);
+      end;
     FIO_MEM:    Result := what + ': not enough memory';
   else
     Result := what;
@@ -1771,7 +1790,10 @@ begin
   CurLine := 0; CurCol := 0;
   VScroll := 0; HScroll := 0;
   Modified := False;
-  StatusMsg := 'Loaded ' + IntToStr(Length(data)) + 'B ' + IntToStr(Length(Lines)) + 'L';
+  StatusMsg := 'Loaded ' + IntToStr(Length(data));
+  StatusMsg := StatusMsg + 'B ';
+  StatusMsg := StatusMsg + IntToStr(Length(Lines));
+  StatusMsg := StatusMsg + 'L';
   RenderAll;
 end;
 
@@ -2094,7 +2116,11 @@ begin
   if BPath = '\' then
     BPath := '\' + name
   else
-    BPath := BPath + '\' + name;
+  begin
+    { sequential appends, never a 3-operand `+` chain (rules.md T9) } 
+    BPath := BPath + '\';
+    BPath := BPath + name;
+  end;
 end;
 
 procedure GoUp;
@@ -2123,7 +2149,12 @@ begin
   while (u > 1) and (n[u] <> '_') do Dec(u);
   if n[u] <> '_' then Exit;
   if (u - 1 <= 8) and (total - u <= 3) then
-    Result := Copy(n, 1, u-1) + '.' + Copy(n, u+1, total-u);
+  begin
+    { sequential appends, never a 3-operand `+` chain (rules.md T9) } 
+    Result := Copy(n, 1, u-1);
+    Result := Result + '.';
+    Result := Result + Copy(n, u+1, total-u);
+  end;
 end;
 
 { ---- classic INT 21h directory search ------------------------------------
@@ -2193,7 +2224,9 @@ begin
   { List via the classic INT 21h search above, with a FULL path
     (drive:dir+pattern). The drive COLON is required: C\*.* without it parses as
     a relative directory named C and fails with error 3 (path not found). }
-  fullpath := Chr(65+BDrive) + ':' + BPath + '*.*';
+  fullpath := Chr(65+BDrive) + ':';
+  fullpath := fullpath + BPath;
+  fullpath := fullpath + '*.*';
   SetLength(BFiles, 0);
   SetLength(BDirs, 0);
   { Floppy drives that the BIOS cannot see/reset (missing or empty B:) are
@@ -2236,7 +2269,8 @@ begin
   for d := 0 to 3 do
   begin
     SetLength(BDirs, Length(BDirs)+1);
-    BDirs[High(BDirs)] := '~' + Chr(65+d) + '~';
+    name := '~' + Chr(65+d);
+    BDirs[High(BDirs)] := name + '~';
   end;
 end;
 
@@ -2302,13 +2336,18 @@ begin
   BResultOk := ok;
   if ok then
   begin
-    BResult := Chr(65+BDrive) + ':' + BPath;
+    BResult := Chr(65+BDrive) + ':';
+    BResult := BResult + BPath;
     if BName <> '' then
     begin
       if BPath = '\' then
         BResult := BResult + BName
       else
-        BResult := BResult + '\' + BName;
+      begin
+        { sequential appends, never a 3-operand `+` chain (rules.md T9) } 
+        BResult := BResult + '\';
+        BResult := BResult + BName;
+      end;
     end;
   end;
 end;
@@ -2662,17 +2701,31 @@ begin
             means the VM is underclocked and scales every figure here)
       k17 = BIOS keyboard flags, q = key queued, a = Alt presses seen,
       n   = keys consumed by NextKey }
-    center := 'bt' + IntToStr(BootMs div 10) +
-              ' tp' + TenthStr(BenchType) +
-              ' ch' + TenthStr(BenchChrome) +
-              ' fs' + TenthStr(BenchFlush) +
-              ' cpu' + TenthStr(BenchCpu) +
-              ' fu' + TenthStr(BenchFull) +
-              ' ta' + TenthStr(BenchText) +
-              ' k17=' + HexB(Bda17Ptr) +
-              ' q=' + Chr(48 + Ord(KeyQueued)) +
-              ' a' + IntToStr(AltSeen) +
-              ' n=' + IntToStr(KeyCount);
+    { Sequential appends throughout. A 22-operand `+` chain compiled to one
+      _fpc_ansistr_concat_multi_ call; that helper is 1,167 B and unlinks only
+      when NO multi-way concat is left anywhere in the program (rules.md T9). } 
+    center := 'bt';
+    center := center + IntToStr(BootMs div 10);
+    center := center + ' tp';
+    center := center + TenthStr(BenchType);
+    center := center + ' ch';
+    center := center + TenthStr(BenchChrome);
+    center := center + ' fs';
+    center := center + TenthStr(BenchFlush);
+    center := center + ' cpu';
+    center := center + TenthStr(BenchCpu);
+    center := center + ' fu';
+    center := center + TenthStr(BenchFull);
+    center := center + ' ta';
+    center := center + TenthStr(BenchText);
+    center := center + ' k17=';
+    center := center + HexB(Bda17Ptr);
+    center := center + ' q=';
+    center := center + Chr(48 + Ord(KeyQueued));
+    center := center + ' a';
+    center := center + IntToStr(AltSeen);
+    center := center + ' n=';
+    center := center + IntToStr(KeyCount);
     left := '';
   end
   else if InMenuBar then
@@ -2726,11 +2779,17 @@ begin
 end;
 
 procedure DrawButton(c, r: Integer; const cap: string; active: Boolean);
+var
+  s: string;
+  a: Byte;
 begin
-  if active then
-    PutStr(c, r, '< ' + cap + ' >', AT_TEXT)
-  else
-    PutStr(c, r, '< ' + cap + ' >', AT_INV);
+  { one PutStr and two appends instead of a 3-operand concat duplicated across
+    both branches (rules.md T9) } 
+  if active then a := AT_TEXT else a := AT_INV;
+  s := '< ';
+  s := s + cap;
+  s := s + ' >';
+  PutStr(c, r, s, a);
 end;
 
 procedure DrawBrowser;
@@ -2751,7 +2810,8 @@ begin
   PutStr(10, 6, 'File Name:', AT_INV);
   FillRect(22, 6, 68, 6, 32, AT_TEXT);
   PutStr(23, 6, BName, AT_TEXT);
-  driveStr := Chr(65+BDrive) + ':' + BPath;
+  driveStr := Chr(65+BDrive) + ':';
+  driveStr := driveStr + BPath;
   PutStr(10, 8, driveStr, AT_INV);
   PutStr(25, 10, 'Files', AT_INV);
   PutStr(55, 10, 'Dirs/Drives', AT_INV);
@@ -2819,8 +2879,12 @@ begin
   DrawBox(20, 8, 60, 16, AT_INV);
   for r := 0 to High(txt) do
     PutStr(24, 10+r, txt[r], AT_INV);
-  Str(APP_BUILD, vs);
-  PutStr(24, 11, APP_VERSION + ' build ' + vs, AT_INV);
+  { IntToStr, not Str(): this was the only Str() call in the program, and
+    Str() pulls the RTL value-to-string machinery. Two appends, never a
+    3-operand `+` chain (rules.md T9). } 
+  vs := APP_VERSION + ' build ';
+  vs := vs + IntToStr(APP_BUILD);
+  PutStr(24, 11, vs, AT_INV);
   PutStr(32, 15, '< Press any key >', AT_TEXT);
 end;
 
@@ -3414,7 +3478,8 @@ begin
   if PerfOn then
   begin
     BootMs := TicksToMs10Per(BiosTicks - BootTicks, 1);
-    StatusMsg := 'boot ' + TenthStr(BootMs) + 'ms';
+    StatusMsg := 'boot ' + TenthStr(BootMs);
+    StatusMsg := StatusMsg + 'ms';
     RenderAll;
     if ParamBench then RunBench;  { /B only: takes ~a minute on an 8088 }
   end;
