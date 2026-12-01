@@ -239,12 +239,16 @@ it is a RAM purchase, not a size regression, which is why it is its own row and 
 `+10` DGROUP on the appends row is alignment noise from the linker, recorded because it is real.
 
 **Two gates, both green at every step of this session:** native conformance **652/652 with `-Cr -Co -Ci`**, 
-and a **187-case differential corpus** (`<scratchpad>/batchD/diff.pas`, golden 
-`golden2.txt` 17,602 B md5 `0edc60d79300e23124a1640b671d5f31`) that renders every case through the 
+and a **187-case differential corpus** (`tests/corpus_test.pas`, golden 
+`tests/corpus_golden.txt` 17,606 B md5 `5880fa57ce42a715a01a9aa462a1537c`) that renders every case through the 
 engine and compares the whole output byte-for-byte. 652/652 alone **cannot see behaviour drift in 
 branches the spec never exercises** - it is exactly what the two link-reference parsers had drifted in, 
-and the corpus is what priced and then gated that merge. ⚠ **The corpus is NOT in the repo** - it lives 
-in the session scratchpad and will not survive it; committing it is an open user decision.
+and the corpus is what priced and then gated that merge. **Committed 2026-12-02 as `tests/corpus_test.pas` and `tests/corpus_golden.txt`.** To run it: 
+`fpc -Cr -Co -Ci -Fu$PWD/core -FE$D tests/corpus_test.pas && $D/corpus_test sample.md`, then `cmp` the
+output against the golden. `sample.md` is argument 1 - case 156 renders it, so the golden is only
+reproducible with it. The golden recorded here is the **post-paren-fix** behaviour: 3 cases intentionally
+moved when the reference-definition parsers were unified (gotcha 101 records why 652/652 could not see
+that drift).
 
 **That last row moves no column in this table, which is the point:** the ledger tracks the binary and
 DGROUP, and halving the stack changes neither - it returns **8,192 bytes of conventional RAM to the
