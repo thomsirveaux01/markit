@@ -214,8 +214,56 @@ not to HEAD.
 of value was salvaged into `dosbox-test` - see the *Second container* section, which now records where
 everything lives.
 
-## OPEN BUG - T1: 16-bit export death
+## BUG T1: 16-bit export death - **FIXED 2026-12-01** (all four gates met; hardware pass outstanding)
 
+**STATUS 2026-12-01: FIXED**, by the document-buffer pooling project (B1 = T14), completed as stages
+3a/3b/3c. **All four validation gates are met for the first time in this bug's history**, including the
+real app's `ExportHtml`. **NOT yet run on the user's physical machines** - see "What is NOT yet proven".
+
+### HOW IT WAS FIXED, AND THE PROOF THAT IS NOT "A PROBE SURVIVED"
+The fault family (rules.md's own finding) is the FPC i8086 compiler's **automatic managed-type
+bookkeeping on heap records**. B1 removes the mechanism by taking every managed field off the document
+path. Stages 1-2 did `TBlock` and `TInline`; this session finished the job:
+* **3a** `TLinkRef` (`url`/`title` -> pooled `TSlice`); `TParser.FRefs`/`FRefLabels` -> raw `GetMem`.
+* **3b** `TParser.FLines: array of string` -> pooled `PSlice` array; `Parse`'s per-line
+  `path: array of PBlock` -> a raw growable array; **`TInlineParser.FDelims` + `FDelimCount` deleted
+  outright - written on every delimiter run and NEVER READ by anything.** The engine now has **zero
+  dynamic arrays**.
+* **3c - the one that mattered, and the one the plan had missed:** `TInlineParser` still had **two
+  `string` FIELDS** (`FSource`, `FBuf`) inside a **heap-allocated class the parser creates and destroys
+  once per LINE**. That is verbatim the fatal shape from the bisect table, and neither rules.md nor the
+  pooling plan had listed it. Now `FSourceP/FSourceLen` and `FBufP/FBufLen/FBufCap` - raw `GetMem`
+  buffers freed by hand. `DecodeUtf8Char`/`TryDecodeEntity` gained `PChar`+length twins (string
+  versions are thin wrappers, so still exactly one body each).
+**THE EVIDENCE (link map, not survival):** an engine-only driver (no TUI, no app dynamic arrays) links
+**144,716 B / 77 `fpc_*` helpers** with the stage-2 engine and **136,636 B / 64** with this one.
+Gone for good: `fpc_dynarray_setlength`, `fpc_dynarray_high`, `FPC_DYNARRAY_ASSIGN`,
+`FPC_DYNARRAY_INCR_REF`, `FPC_COPY`, `fpc_copy_proc`, `FPC_INITIALIZE`, `FPC_INITIALIZE_ARRAY`,
+`FPC_ADDREF`, `FPC_INTF_ASSIGN`, `FPC_INTF_INCR_REF`, `FPC_UNICODESTR_INCR_REF`,
+`FPC_UNICODESTR_DECR_REF`, `FPC_VARIANT_INIT`, `fpc_finalize`. **The compiler no longer emits automatic
+managed bookkeeping anywhere on the document path** - the mechanism is absent, not dodged.
+**THE GATES (MS-DOS 3.3, `dosbox-test`, zero keystrokes, probe `PEXP6` = app-shaped join + Parse +
+render into both a counting sink and the app's 512-byte buffered `BlockWrite`):** 13 inputs - the 10
+reference-definition constructs D01-D10, `sample.md` (5,408 B), T51 (3,060 B, the historic death point)
+and U96 (5,760 B) - **all byte-exact against the native reference, both phases, `END`, zero
+exceptions**, in **two consecutive boots**. Native reference: D01 39/5587 D02 65/12177 D03 79/16056
+D04 109/27606 D05 80/16352 D06 96/21788 D07 88/18918 D08 100/23075 D09 85/17939 D10 90/19494
+sample 5883/435881 T51 3067/381693 U96 5767/399054.
+**GATE 4 - THE REAL APP (this is what the user reported broken):** a container-only test build of
+`dos/markit.pas` with a `/X` hook that calls the **real `ExportHtml`** with no keystrokes, then logs
+whether the app survived. On MS-DOS 3.3: **`EXPORT OK` for all five documents and "app still alive
+after export" for all five** - no crash, no hang, no drive prompt, no 0-byte file. Byte-exactness
+proved arithmetically, since the head/footer are fixed and the body is checksum-verified:
+head + body + 17-byte footer = the actual file size in all five cases
+(sample 263+5883+17=**6163**=actual, D01 260+39+17=**316**, D02 260+65+17=**342**, T51
+260+3067+17=**3344**, U96 260+5767+17=**6044**). `mtype` confirms correct HTML.
+**What is NOT yet proven:** (1) the user's **physical** DOS 3.3 machine and the **64 MB DOS 6.22**
+machine - the 6.22 hang was one of the two reported symptoms and has only ever been reproduced in the
+container; (2) the full deploy checklist in two agent VMs. Both need the user to name the VMs. **No
+deploy has happened: `APP_BUILD` is still 19 and `markit35.DSK` was verified byte-identical
+(`5fffa3d7b57e41b610131067f0ff3def`) before and after this session.**
+
+### Superseded diagnosis (kept for the record - do not re-derive any of it)
 **STATUS 2026-12-01: NOT FIXED.** The diagnosis has gone as far as black-box probing can take it.
 Root cause is narrowed to a **fault family in the FPC i8086 compiler's automatic managed-type
 bookkeeping** (`string` / `array of` fields inside heap records), which is **engine-free
@@ -700,6 +748,38 @@ error but does stop. **`container exec -i` is REQUIRED when piping a file in**, 
     shows nothing (gotcha 6), and it is how the app's status line is read with **zero keystrokes**:
     put `C:\MARKIT.EXE C:\SOME.MD` in C:'s `AUTOEXEC.BAT`, boot, and read the status line.
 
+### Gotchas won while fixing T1 (2026-12-01) - these cost real time
+60. **The probe was destroying its own batch.** `pexp5` phase 2 caught the exception, logged it, then
+    **fell through to `finally p.Destroy`** - the wedge pexp3 had already measured. So one faulting
+    input silently wiped every log after it, and "D03/D05-D10/T51 produced no logs" was read as "those
+    inputs also fail". They do not. **`pexp6` Halts from inside every handler and never reaches the
+    teardown: one boot now reports all 13 inputs.** A probe that falls through to a teardown after a
+    caught exception is lying about everything after its first failure.
+61. **`C:`'s FAT16 root directory FILLS UP**, and mtools then says `No directory slots` while `mcopy`
+    keeps cheerfully printing `Copying ...` for the files that did fit - a half-staged batch that looks
+    staged. Two boots lost. **`mdel -i /tmp/cpart.img "::*.LOG" "::*.HTM" "::PEX*.EXE"` before
+    staging**, and **write the cleaned `cpart.img` BACK to `322-raw.img`**: a run script that opens with
+    `dd if=$IMG of=$P` re-extracts the full directory over your cleanup otherwise.
+62. **`mdir` prints name and extension separated by SPACES, not `name.ext`**, so `grep '\.LOG'` finds
+    nothing and `mdir ::/*.LOG` reports 0 matches. Grep for `" LOG "`, delete with `mdel -i img "::*.LOG"`.
+63. **`sb.sh` takes the optimisation flags as ARGUMENTS.** `bash /root/sb.sh <dir>` builds
+    **unoptimised** (197,074 B) and is not comparable to the ledger. Always `bash /root/sb.sh <dir>
+    -O2 -Os`. It also needed `chmod +x` once.
+64. **The definitive test for "the engine emits no managed bookkeeping" is the link map, not a probe
+    surviving.** Build an engine-only driver (no TUI, no app dynamic arrays) against old and new engine
+    and `comm` the two helper lists - `/root/engonly/engonly.pas` and both builds are in `dosbox-test`.
+    Stage-2 = 77 helpers / 144,716 B; stage-3c = 64 / 136,636 B. This is what finally distinguishes
+    "removed the mechanism" from "re-rolled the layout dice".
+65. **A `Halt(0)` from inside the app leaves the screen in text mode**, so later `ECHO` markers print
+    *over* the last editor frame. Cosmetic - read the log files, not the screen.
+66. **FPC string literals may not contain literal newlines** (`Fatal: String exceeds line`) - use
+    `+ #10 +`.
+67. **`edit_file_tool` refuses a file it has not read this session, and `sed` invalidates that read.**
+    After any shell edit of a file, `read_file_lines` it again before the next `edit_file_tool`.
+68. **Never chain a doc update to a generator script with a bare newline** - if the script asserts, the
+    `git commit` on the next line still runs and commits a partial edit under a message describing the
+    whole thing. Use `&&`, and re-`grep` the file after committing.
+
 ### Container gotchas (all hit and worked around)
 1. **GNU `tar` is broken under Rosetta-in-container** (ENOSYS) — extract with Python `tarfile`
    (`filter="fully_trusted"`) or on the host. `apt`/coreutils/Python are fine.
@@ -1172,14 +1252,11 @@ export to measure; (4) then mechanical dedup; (5) then RAM; (6) conditional and 
 nothing is paid for twice.
 
 ### Phase 0 — unblock (gates everything downstream)
-* **T1. Fix the 16-bit defect that kills HTML export of anything but a tiny document.**
-  **NOT FIXED — gates T2, T20, T21.** Diagnosis is as far as black-box probing can take it: an
-  engine-free, silent, **layout-dependent** fault in the compiler's automatic managed-type
-  bookkeeping. **No shape-level fix exists** - see
-  [bisect results](#t1-bisect-results-2026-12-01-engine-free-repro-the-fault-is-a-layout-lottery).
-  **DECISION 2026-12-01 - B1 (= T14) IN PROGRESS.** B2 is closed (3.0.4 clean, app does not fit) and
-  the trunk 3.3.1 snapshot was **declined by the user** as too unstable to ship on - do not re-propose
-  either. Only the pooling rewrite removes the mechanism.
+* ~~**T1. Fix the 16-bit defect that kills HTML export of anything but a tiny document.**~~
+  **FIXED 2026-12-01** by the pooling project (B1 = T14, stages 3a/3b/3c) - all four validation
+  gates met, including the real app's `ExportHtml` on MS-DOS 3.3. See **BUG T1 - FIXED** above for
+  the evidence and for what is still outstanding (the user's two physical machines, and the
+  two-VM deploy checklist). **T2, T20 and T21 are now unblocked.**
   ⛔ Do **not** re-try: guard allocators / a custom memory manager, `NewBlock`/`FreeBlock` or
   `TInline` record reshaping, pre-sized arrays, `-Oo*`/codegen flags, stack resizing,
   memory-supply theories, or any "it survived, therefore it is fixed" claim.
@@ -1247,7 +1324,7 @@ All three are engine-only, already **652/652**, no behaviour change on any input
   After T12. The engine recurses and keeps fixed stacks (`array[0..200]`) — find the high-water mark, don't guess.
 * **T14. Document-buffer pooling** (size-audit item 4) — one heap string per line is ~16–20 B/line of
   pure overhead and is what caps document size on 640 KB. Biggest RAM win, biggest effort, **own
-  project**. **IN PROGRESS 2026-12-01** — this is the export fix; see *Current state (2026-12-01)*.
+  project**. **COMPLETE 2026-12-01** - stages 1-3c landed; the engine emits no managed-type bookkeeping and no dynamic array — this is the export fix; see *Current state (2026-12-01)*.
   **⟸ THIS IS FIX ROUTE B1 FOR T1** - see
   [B1 vs the master to-do](#t1-and-the-master-to-do--overlap-and-re-sequencing); scope it as one project, not a patch.
 
