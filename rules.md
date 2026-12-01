@@ -157,6 +157,13 @@ never sum:
 | + pooling stage 2: `TInline.data/url/title` de-managed | **190,724** | **−28** | 60,160 | 5,376 |
 | + `.HTM` extension (committed `66466f4`) | **190,724** | **0** | 60,160 | 5,376 |
 | + `blobtags` + `htmlbt` (T3+T4, one build) | **189,562** | **−1,162** | **59,382** | **6,154** |
+| + link-reference table de-managed (pooling stage 3a) | **188,092** | **−1,470** | **59,160** | **6,376** |
+
+**Re-measured by the next agent (2026-12-01), same recipe:** the `reftab` row reproduces exactly
+(`bash /root/sb.sh reftab -O2 -Os` → `size=188092 dgroup=59160`), with staged sources md5-matched to
+the working tree (`cmark.pas` `e85f2aa1dee4cb2b04813180ee6a2f5b`). ⚠ `sb.sh` takes the optimisation
+flags as **arguments** — `bash /root/sb.sh <dir>` with no flags builds **unoptimised** (197,074 B) and
+is not comparable to the table. Always pass `-O2 -Os`.
 
 **Stage 2 detail:** `TInline` is now fully unmanaged too, so `New`/`Dispose` of the engine's most
 numerous record emits no bookkeeping. Delimiter-run text is built straight into the pool
@@ -218,6 +225,25 @@ bookkeeping off the document path - which **is to-do T14** - plus two cheap side
 defect upstream** (the V1/V3/V7 table is ready-made for it).
 **DECISION 2026-12-01: B1 (= T14) IN PROGRESS.** The trunk-snapshot route was **declined by the user**
 ("unstable - don't ship on a snapshot"); do not re-propose it. Reporting upstream is still open.
+
+### MEASURED 2026-12-01 (pooling stage 3a) - THE LINK-REFERENCE-DEFINITION CLASS IS FIXED; THE DEATH MOVED
+Commit `HEAD` ("link-reference table de-managed"). The ref table was the last managed structure on the
+document path that grew **only** when a document contained a link reference definition - and documents
+containing one were exactly the documents that died. `TLinkRef.url/.title` are now `TSlice`, and
+`TParser.FRefs`/`FRefLabels` are raw `GetMem` growable arrays (`RefArrAppend`/`RefArrFree`); the inline
+parser **borrows** the table instead of deep-copying two long strings per reference per line.
+* **Measured on MS-DOS 3.3 (probe `PEXP5`, engine = this tree):** the previously-fatal **62 B** unused-ref
+  input and **105 B** full-ref input now render **byte-exact** and reach `END`. **`sample.md` (5,408 B) -
+  the real gate - rendered `html=5883 chk=435881`, file 5,883 B, byte-exact vs the native reference.**
+  First time the real document has ever rendered correctly in the probe.
+* **But the batch then wedged:** the next input (`D02`, 65 B) died in **phase 2** (the buffered-file
+  render) and everything after it logged nothing. **The death has moved, not gone. T1 stays OPEN.**
+* Size **188,092 / DGROUP 59,160** (−1,470 B), 652/652 native with `-Cr -Co -Ci`.
+* **Next: pooling stage 3b** - `TParser.FLines: array of string` and `TInlineParser.FDelims` are the
+  **last two dynamic arrays in the engine**. Removing them is what finally unlinks
+  `fpc_dynarray_setlength` (1,219 B) + `FPC_DYNARRAY_CLEAR` (257 B) ≈ **1.5 KB**, and it removes the last
+  managed field (`FLines` is an `array of string`) from the document path. Do that before any further
+  black-box probing.
 
 ### MEASURED 2026-12-01 (LATEST) - **THE SIZE CLIFF IS GONE; WHAT REMAINS IS A CONTENT TRIGGER INSIDE `Parse`**
 Probe `pexp2`/`pexp3` (scratchpad `f4/probe/`, staged as `PEXP3.EXE` on guest C:,

@@ -83,17 +83,29 @@ type
 
   TWriteProc = procedure(const S: string);
 
+  { A link reference definition: its destination and title.
+    Both are pooled slices, so this record has NO managed field. It used to be
+    two long strings, which made `array of TLinkRef` a MANAGED dynamic array -
+    and it was the only managed dynamic array in the engine that grew solely
+    because a document contained a link reference definition. Documents
+    containing one are exactly the documents that died on the i8086 target.
+    See rules.md T1. }
   TLinkRef = record
-    url: string;
-    title: string;
+    url: TSlice;
+    title: TSlice;
   end;
+  PLinkRef = ^TLinkRef;
 
   TParser = class
   private
     FLines: array of string;
     FCurrent: PBlock;
-    FRefs: array of TLinkRef;
-    FRefLabels: array of string;
+    { raw growable arrays, not dynamic arrays: see RefArrAppend. The table
+      holds no managed field at all, so the compiler emits no bookkeeping
+      around it. } 
+    FRefs: PLinkRef;
+    FRefLabels: PSlice;
+    FRefCount, FRefCap: Integer;
     function FindRef(const ALabel: string): Integer;
     procedure AddRef(const ALabel, AUrl, ATitle: string);
     function IsContainer(B: PBlock): Boolean;
@@ -144,8 +156,8 @@ function ParseListMarker(const ALine: string; out IsOrdered: Boolean;
 procedure FinalizeLists(B: PBlock); forward;
 procedure ClearAncestorFlags(B: PBlock); forward;
 function EndsWithBlankLine(B: PBlock): Boolean; forward;
-function ParseInlineString(const S: string; const ARefs: array of TLinkRef;
-  const ARefLabels: array of string): PInline; forward;
+function ParseInlineString(const S: string; ARefs: PLinkRef;
+  ARefLabels: PSlice; ARefCount: Integer): PInline; forward;
 procedure FreeInline(I: PInline); forward;
 function DecodeUrlOrTitle(const S: string): string; forward;
 function PlainText(I: PInline): string; forward;
@@ -330,6 +342,66 @@ begin
   end;
   SlicePut(arr, count, s);
   Inc(count);
+end;
+
+{ Compare a pooled slice against a long string, byte for byte, without first
+  building a string out of the slice. } 
+function SliceEqStr(const A: TSlice; const B: string): Boolean;
+var
+  i, n: Integer;
+begin
+  n := Length(B);
+  if A.len <> n then Exit(False);
+  if n = 0 then Exit(True);
+  if A.p = Nil then Exit(False);
+  for i := 0 to n - 1 do
+    if A.p[i] <> B[i + 1] then Exit(False);
+  Result := True;
+end;
+
+{ The link-reference table, grown by hand: a raw GetMem array of TLinkRef plus
+  a parallel raw array of labels, both append-only and both freed wholesale.
+  Deliberately NOT dynamic arrays - stage 1 used exactly this shape for
+  TBlock.content for exactly this reason. Slots past `count` are never read, so
+  the freshly allocated tail needs no initialisation. }
+procedure RefArrAppend(var refs: PLinkRef; var labels: PSlice;
+  var count, cap: Integer; const ALabel, AUrl, ATitle: TSlice);
+var
+  ncap: Integer;
+  rp: PLinkRef;
+  lp: PSlice;
+begin
+  if count >= cap then
+  begin
+    if cap <= 0 then ncap := 4 else ncap := cap * 2;
+    GetMem(rp, LongInt(ncap) * SizeOf(TLinkRef));
+    GetMem(lp, LongInt(ncap) * SizeOf(TSlice));
+    if cap > 0 then
+    begin
+      Move(refs^, rp^, LongInt(count) * SizeOf(TLinkRef));
+      Move(labels^, lp^, LongInt(count) * SizeOf(TSlice));
+      FreeMem(refs);
+      FreeMem(labels);
+    end;
+    refs := rp;
+    labels := lp;
+    cap := ncap;
+  end;
+  refs[count].url := AUrl;
+  refs[count].title := ATitle;
+  SlicePut(labels, count, ALabel);
+  Inc(count);
+end;
+
+procedure RefArrFree(var refs: PLinkRef; var labels: PSlice;
+  var count, cap: Integer);
+begin
+  if refs <> Nil then FreeMem(refs);
+  if labels <> Nil then FreeMem(labels);
+  refs := Nil;
+  labels := Nil;
+  count := 0;
+  cap := 0;
 end;
 
 { ===================== block helpers ===================== }
@@ -1190,8 +1262,8 @@ begin
   if (Length(ALabel) < 1) or (Length(ALabel) > 1000) then Exit(-1);
   norm := NormalizeLabel(ALabel);
   if norm = '' then Exit(-1);
-  for i := 0 to High(FRefLabels) do
-    if FRefLabels[i] = norm then
+  for i := 0 to FRefCount - 1 do
+    if SliceEqStr(FRefLabels[i], norm) then
     begin
       Result := i;
       Exit;
@@ -1205,11 +1277,8 @@ var
 begin
   norm := NormalizeLabel(ALabel);
   if norm = '' then Exit;
-  SetLength(FRefLabels, Length(FRefLabels) + 1);
-  FRefLabels[High(FRefLabels)] := norm;
-  SetLength(FRefs, Length(FRefs) + 1);
-  FRefs[High(FRefs)].url := AUrl;
-  FRefs[High(FRefs)].title := ATitle;
+  RefArrAppend(FRefs, FRefLabels, FRefCount, FRefCap,
+    PoolAddStr(norm), PoolAddStr(AUrl), PoolAddStr(ATitle));
 end;
 
 { ===================== container matching ===================== }
@@ -1405,8 +1474,10 @@ constructor TParser.Create;
 begin
   inherited Create;
   FCurrent := Nil;
-  SetLength(FRefs, 0);
-  SetLength(FRefLabels, 0);
+  FRefs := Nil;
+  FRefLabels := Nil;
+  FRefCount := 0;
+  FRefCap := 0;
 end;
 
 destructor TParser.Destroy;
@@ -1428,8 +1499,11 @@ begin
   end;
   FCurrent := Nil;
   { the tree is gone, so every slice in it is dead: hand the pooled text back.
-    Parse() calls this first, so a re-parse starts from an empty pool. }
+    Parse() calls this first, so a re-parse starts from an empty pool. The
+    reference labels/urls/titles live in that pool too, so the table goes with
+    them. } 
   PoolReset;
+  RefArrFree(FRefs, FRefLabels, FRefCount, FRefCap);
 end;
 
 procedure TParser.DoSplit(const AText: string);
@@ -1683,9 +1757,8 @@ var
   cur: PBlock;
   refdefSkip: Integer;
 begin
+  { FreeTree resets the pool AND the reference table } 
   FreeTree;
-  SetLength(FRefs, 0);
-  SetLength(FRefLabels, 0);
   DoSplit(AText);
 
   doc := NewBlock(btDocument, 1);
@@ -2075,7 +2148,7 @@ begin
           if i > 0 then txt := txt + #10;
           txt := txt + SliceToStr(SliceAt(B^.content, i));
         end;
-        B^.inlines := ParseInlineString(txt, FRefs, FRefLabels);
+        B^.inlines := ParseInlineString(txt, FRefs, FRefLabels, FRefCount);
       end;
     btHeading:
       begin
@@ -2085,7 +2158,8 @@ begin
           if i > 0 then txt := txt + #10;
           txt := txt + SliceToStr(SliceAt(B^.content, i));
         end;
-        B^.inlines := ParseInlineString(TrimRight(txt), FRefs, FRefLabels);
+        B^.inlines := ParseInlineString(TrimRight(txt), FRefs, FRefLabels,
+                                        FRefCount);
       end;
   end;
 end;
@@ -2697,8 +2771,11 @@ private
   FBuf: string;
   FDelims: array of PInline;
   FDelimCount: Integer;
-  FRefs: array of TLinkRef;
-  FRefLabels: array of string;
+  { borrowed from the owning parse, never copied: the table outlives every
+    inline parser the parse creates } 
+  FRefs: PLinkRef;
+  FRefLabels: PSlice;
+  FRefCount: Integer;
   FNoLinks: Boolean;
   procedure FlushText;
   function CharAt(pos: Integer): Char;
@@ -2733,26 +2810,25 @@ private
   function IsDelimNode(D: PInline): Boolean;
   procedure ProcessMatch(opener, closer: PInline);
 public
-  constructor Create(const ASource: string; const ARefs: array of TLinkRef;
-    const ARefLabels: array of string);
+  constructor Create(const ASource: string; ARefs: PLinkRef;
+    ARefLabels: PSlice; ARefCount: Integer);
   destructor Destroy; override;
   function Parse: PInline;
   function DetachRoot: PInline;
 end;
 
 constructor TInlineParser.Create(const ASource: string;
-  const ARefs: array of TLinkRef; const ARefLabels: array of string);
-var
-  ri: Integer;
+  ARefs: PLinkRef; ARefLabels: PSlice; ARefCount: Integer);
 begin
   inherited Create;
   FSource := ASource;
-  SetLength(FRefs, Length(ARefs));
-  for ri := 0 to High(ARefs) do
-    FRefs[ri] := ARefs[ri];
-  SetLength(FRefLabels, Length(ARefLabels));
-  for ri := 0 to High(ARefLabels) do
-    FRefLabels[ri] := ARefLabels[ri];
+  { Borrow, do not copy. The old code deep-copied two long strings per
+    reference for EVERY line of the document, and those copies were the
+    managed-record assignments this engine no longer wants on the document
+    path. } 
+  FRefs := ARefs;
+  FRefLabels := ARefLabels;
+  FRefCount := ARefCount;
   FNoLinks := False;
   FBuf := '';
   FDelimCount := 0;
@@ -2798,8 +2874,8 @@ begin
   if (Length(ALabel) < 1) or (Length(ALabel) > 1000) then Exit(-1);
   norm := NormalizeLabel(ALabel);
   if norm = '' then Exit(-1);
-  for i := 0 to High(FRefLabels) do
-    if FRefLabels[i] = norm then
+  for i := 0 to FRefCount - 1 do
+    if SliceEqStr(FRefLabels[i], norm) then
     begin
       Result := i;
       Exit;
@@ -3755,7 +3831,7 @@ var
     { the label is re-parsed as a fresh inline context; links/images inside
       are determined independently (cmark no_link_openers is reset on every
       non-image '[' push, so each bracket depends only on its own label). }
-    sub := TInlineParser.Create(text, FRefs, FRefLabels);
+    sub := TInlineParser.Create(text, FRefs, FRefLabels, FRefCount);
     try
       sub.Scan;
       sub.ProcessEmphasis;
@@ -3803,8 +3879,10 @@ begin
         if refIdx >= 0 then
         begin
           MakeLink;
-          node^.url := PoolAddStr(FRefs[refIdx].url);
-          node^.title := PoolAddStr(FRefs[refIdx].title);
+          { the ref's bytes are already in the pool and live as long as the
+            tree does, so the node just points at them } 
+          node^.url := FRefs[refIdx].url;
+          node^.title := FRefs[refIdx].title;
           Result := j; { just past the full-ref ']' }
           Exit;
         end;
@@ -3822,8 +3900,8 @@ begin
     if refIdx >= 0 then
     begin
       MakeLink;
-      node^.url := PoolAddStr(FRefs[refIdx].url);
-      node^.title := PoolAddStr(FRefs[refIdx].title);
+      node^.url := FRefs[refIdx].url;
+      node^.title := FRefs[refIdx].title;
       Result := j;
       Exit;
     end;
@@ -4095,12 +4173,12 @@ begin
   FRoot := Nil;
 end;
 
-function ParseInlineString(const S: string; const ARefs: array of TLinkRef;
-  const ARefLabels: array of string): PInline;
+function ParseInlineString(const S: string; ARefs: PLinkRef;
+  ARefLabels: PSlice; ARefCount: Integer): PInline;
 var
   p: TInlineParser;
 begin
-  p := TInlineParser.Create(S, ARefs, ARefLabels);
+  p := TInlineParser.Create(S, ARefs, ARefLabels, ARefCount);
   try
     p.Parse;
     Result := p.DetachRoot;
