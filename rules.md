@@ -154,6 +154,26 @@ never sum:
 | + the two browser fixes | 188,454 | +146 | 59,982 | 5,554 |
 | + the two file-I/O fixes (committed, `e04c7cf`) | **189,654** | +1,200 | 60,098 | 5,438 |
 | + pooling stage 1: `TBlock.content` / `.info` de-managed | 190,752 | +1,098 | 60,204 | 5,332 |
+| + pooling stage 2: `TInline.data/url/title` de-managed | **190,724** | **−28** | 60,160 | 5,376 |
+
+**Stage 2 detail:** `TInline` is now fully unmanaged too, so `New`/`Dispose` of the engine's most
+numerous record emits no bookkeeping. Delimiter-run text is built straight into the pool
+(`PoolAddChar`) instead of `for k := 1 to num do s := s + ch` - the hottest string loop in the parser -
+and shortening a delimiter run is now `Dec(slice.len)` instead of two `Copy` calls. The `url`-as-
+delimiter-flag trick (`'1'`/`'0'`/two chars, and `Length(url)=2` as the delimiter test) is preserved
+behaviour-for-behaviour. 652/652 native with `-Cr -Co -Ci`; guest smoke test still loads `sample.md`
+(`Loaded 5408B 130L`). Note the TUI's plain view does **not** run the engine, so the guest pass proves
+the app, not the renderer - the engine's gate is 652/652 plus the probes.
+
+**What is still pinned, measured from the stage-2 link map** (`/root/sb/V3.txt`), i.e. the prize for
+stage 3 and the size items:
+`fpc_dynarray_setlength` **1,219** + `FPC_DYNARRAY_CLEAR` **257** - held alive only by the four
+remaining dynamic arrays (`TParser.FLines/FRefs/FRefLabels`, `TInlineParser.FDelims` + its two
+ref copies) ⇒ **stage 3 is worth ~1.5 KB and is the last piece of the pooling work**.
+`fpc_ansistr_concat_multi` **1,167** is linked - exactly to-do **T9**'s quoted figure, so T9 is live.
+Unicode-string machinery is also still linked (`fpc_unicodestr_concat` 524, `_setlength` 433,
+`INITUNICODESTRINGMANAGER` 176 = 1,133 B) - recorded as an observation only; T18 already closed that
+route, do not re-open it without new evidence.
 
 Ablation split of the +1,200 B: **608 B is the checking code, 592 B is `FileFailMsg`** naming the reason (dropping it buys 592 B back, at the cost of bare "Save failed"). Same two builds without `-O2 -Os`: 196,948 -> 198,268 B, so `-O2 -Os` is worth **-8,494 B** on the current tree.
 

@@ -33,9 +33,12 @@ type
   PInline = ^TInline;
   TInline = record
     it: TInlineType;
-    data: string;
-    url: string;
-    title: string;
+    { all three are pooled slices - see the document byte pool. `url` also does
+      double duty as the emphasis-delimiter flag pair (see CanOpenD/CanCloseD),
+      which is preserved exactly as it was. }
+    data: TSlice;
+    url: TSlice;
+    title: TSlice;
     origLen: Byte; { original delimiter-run length (emphasis only) }
     parent: PInline;
     firstChild: PInline;
@@ -239,6 +242,38 @@ begin
   PoolBytes := 0;
 end;
 
+{ n copies of one character, straight into the pool. Replaces the old
+  `for k := 1 to num do s := s + ch` loop that built every emphasis delimiter
+  run one concatenation at a time. }
+function PoolAddChar(c: Char; n: Integer): TSlice;
+begin
+  if n <= 0 then
+  begin
+    Result.p := Nil;
+    Result.len := 0;
+    Exit;
+  end;
+  Result.len := n;
+  Result.p := PoolAlloc(n);
+  FillChar(Result.p^, n, c);
+end;
+
+{ s with one more character on the end. The old bytes stay pooled (append-only
+  pool) - two bytes at worst, and only for delimiter flag strings. }
+function SliceWithChar(const s: TSlice; c: Char): TSlice;
+begin
+  Result.len := s.len + 1;
+  Result.p := PoolAlloc(Result.len);
+  if s.len > 0 then Move(s.p^, Result.p^, s.len);
+  (Result.p + s.len)^ := c;
+end;
+
+{ 1-based, exactly like S[i], so the converted call sites read unchanged. }
+function SliceChar(const s: TSlice; i: Integer): Char;
+begin
+  Result := (s.p + (i - 1))^;
+end;
+
 function PoolAddStr(const s: string): TSlice;
 begin
   Result.len := Length(s);
@@ -376,9 +411,11 @@ function NewInline(AType: TInlineType; const AData: string = ''): PInline;
 begin
   New(Result);
   Result^.it := AType;
-  Result^.data := AData;
-  Result^.url := '';
-  Result^.title := '';
+  Result^.data := PoolAddStr(AData);
+  Result^.url.p := Nil;
+  Result^.url.len := 0;
+  Result^.title.p := Nil;
+  Result^.title.len := 0;
   Result^.origLen := 0;
   Result^.parent := Nil;
   Result^.firstChild := Nil;
@@ -2426,7 +2463,7 @@ begin
   if I = Nil then Exit('');
   case I^.it of
     itText, itCodeSpan, itBackslashEscape:
-      Result := I^.data;
+      Result := SliceToStr(I^.data);
     itNewline:
       Result := #10;
     itHardBreak:
@@ -2456,13 +2493,13 @@ var
 begin
   if I = Nil then Exit;
   case I^.it of
-    itText: WriteEscaped(W, I^.data);
+    itText: WriteEscaped(W, SliceToStr(I^.data));
     itNewline: W(#10);
     itHardBreak: W('<br />'#10);
     itCodeSpan:
       begin
         W('<code>');
-        WriteEscaped(W, I^.data);
+        WriteEscaped(W, SliceToStr(I^.data));
         W('</code>');
       end;
     itEmph:
@@ -2482,11 +2519,11 @@ begin
     itLink:
       begin
         W('<a href="');
-        W(PercentEncodeUrl(I^.url));
-        if I^.title <> '' then
+        W(PercentEncodeUrl(SliceToStr(I^.url)));
+        if I^.title.len > 0 then
         begin
           W('" title="');
-          WriteEscaped(W, I^.title);
+          WriteEscaped(W, SliceToStr(I^.title));
         end;
         W('">');
         c := I^.firstChild;
@@ -2496,21 +2533,21 @@ begin
     itImage:
       begin
         W('<img src="');
-        W(PercentEncodeUrl(I^.url));
+        W(PercentEncodeUrl(SliceToStr(I^.url)));
         W('" alt="');
         { alt = plain string content of the whole label (emphasis stripped) }
         WriteEscaped(W, PlainTextChildren(I));
         W('"');
-        if I^.title <> '' then
+        if I^.title.len > 0 then
         begin
           W(' title="');
-          WriteEscaped(W, I^.title);
+          WriteEscaped(W, SliceToStr(I^.title));
           W('"');
         end;
         W(' />');
       end;
-    itHtmlInline: W(I^.data);
-    itBackslashEscape: WriteEscaped(W, I^.data);
+    itHtmlInline: W(SliceToStr(I^.data));
+    itBackslashEscape: WriteEscaped(W, SliceToStr(I^.data));
   end;
 end;
 
@@ -2924,9 +2961,9 @@ begin
   FlushText;
   link := NewInline(itLink, '');
   if (j = ScanAutolinkEmail(startPos + 1)) and (ScanAutolinkUri(startPos + 1) = 0) then
-    link^.url := 'mailto:' + url
+    link^.url := PoolAddStr('mailto:' + url)
   else
-    link^.url := url;
+    link^.url := PoolAddStr(url);
   AppendInline(FRoot, link);
   AppendInline(link, NewInline(itText, url));
   Result := j + 1;
@@ -3230,12 +3267,14 @@ begin
     canClose := rightFlanking;
   end;
   FlushText;
-  s := '';
-  for k := 1 to num do s := s + ch;
-  d := NewInline(itText, s);
+  { the delimiter run goes straight into the pool - it used to be built one
+    concatenation per character, the single hottest string loop in the parser }
+  d := NewInline(itText, '');
+  d^.data := PoolAddChar(ch, num);
   d^.origLen := num;
-  if canOpen then d^.url := '1' else d^.url := '0';
-  if canClose then d^.url := d^.url + '1' else d^.url := d^.url + '0';
+  if canOpen then d^.url := PoolAddChar('1', 1) else d^.url := PoolAddChar('0', 1);
+  if canClose then d^.url := SliceWithChar(d^.url, '1')
+  else d^.url := SliceWithChar(d^.url, '0');
   AppendInline(FRoot, d);
   SetLength(FDelims, FDelimCount + 1);
   FDelims[FDelimCount] := d;
@@ -3764,8 +3803,8 @@ begin
     if k > 0 then
     begin
       MakeLink;
-      node^.url := CleanUrl(dest);
-      node^.title := CleanTitle(title);
+      node^.url := PoolAddStr(CleanUrl(dest));
+      node^.title := PoolAddStr(CleanTitle(title));
       Result := k; { just past the final ')' }
       Exit;
     end;
@@ -3784,8 +3823,8 @@ begin
         if refIdx >= 0 then
         begin
           MakeLink;
-          node^.url := FRefs[refIdx].url;
-          node^.title := FRefs[refIdx].title;
+          node^.url := PoolAddStr(FRefs[refIdx].url);
+          node^.title := PoolAddStr(FRefs[refIdx].title);
           Result := j; { just past the full-ref ']' }
           Exit;
         end;
@@ -3803,8 +3842,8 @@ begin
     if refIdx >= 0 then
     begin
       MakeLink;
-      node^.url := FRefs[refIdx].url;
-      node^.title := FRefs[refIdx].title;
+      node^.url := PoolAddStr(FRefs[refIdx].url);
+      node^.title := PoolAddStr(FRefs[refIdx].title);
       Result := j;
       Exit;
     end;
@@ -3814,18 +3853,19 @@ end;
 
 function TInlineParser.CanOpenD(D: PInline): Boolean;
 begin
-  Result := (Length(D^.url) >= 1) and (D^.url[1] = '1');
+  Result := (D^.url.len >= 1) and (SliceChar(D^.url, 1) = '1');
 end;
 
 function TInlineParser.CanCloseD(D: PInline): Boolean;
 begin
-  Result := (Length(D^.url) >= 2) and (D^.url[2] = '1');
+  Result := (D^.url.len >= 2) and (SliceChar(D^.url, 2) = '1');
 end;
 
 function TInlineParser.IsDelimNode(D: PInline): Boolean;
 begin
-  Result := (D <> Nil) and (D^.it = itText) and (Length(D^.url) = 2) and
-            (D^.data <> '') and ((D^.data[1] = '*') or (D^.data[1] = '_'));
+  Result := (D <> Nil) and (D^.it = itText) and (D^.url.len = 2) and
+            (D^.data.len > 0) and
+            ((SliceChar(D^.data, 1) = '*') or (SliceChar(D^.data, 1) = '_'));
 end;
 
 { Wrap the nodes strictly between opener and closer in an emph/strong node,
@@ -3837,8 +3877,8 @@ var
   E: PInline;
   child, tmp: PInline;
 begin
-  oLen := Length(opener^.data);
-  cLen := Length(closer^.data);
+  oLen := opener^.data.len;
+  cLen := closer^.data.len;
   { cmark S_insert_emph: use 2 delims (strong) iff both runs currently have
     >= 2 chars, else 1 (emph). } 
   if (oLen >= 2) and (cLen >= 2) then
@@ -3857,14 +3897,11 @@ begin
     UnhookInline(tmp);
     AppendInline(E, tmp);
   end;
-  if oLen - use > 0 then
-    opener^.data := Copy(opener^.data, 1, oLen - use)
-  else
-    opener^.data := '';
-  if cLen - use > 0 then
-    closer^.data := Copy(closer^.data, 1, cLen - use)
-  else
-    closer^.data := '';
+  { shortening a delimiter run is just a shorter length - the bytes stay in the
+    pool and are simply not addressed any more. This replaces two Copy calls,
+    each of which allocated a fresh string and refcounted the old one. }
+  if oLen - use > 0 then Dec(opener^.data.len, use) else opener^.data.len := 0;
+  if cLen - use > 0 then Dec(closer^.data.len, use) else closer^.data.len := 0;
   opener^.nextSibling := E;
   E^.prevSibling := opener;
   E^.parent := FRoot;
@@ -3902,7 +3939,8 @@ begin
             Uses ORIGINAL run lengths. NOTE: 0.31.x has NO
             separated-by-both-flanking check (that was the pre-0.31
             algorithm); precedence is handled by the rescan + removal. } 
-          if IsDelimNode(opener) and (opener^.data[1] = closer^.data[1]) and
+          if IsDelimNode(opener) and
+             (SliceChar(opener^.data, 1) = SliceChar(closer^.data, 1)) and
              CanOpenD(opener) and
              ( (not (CanOpenD(closer) or CanCloseD(opener))) or
                (closer^.origLen mod 3 = 0) or
@@ -3918,7 +3956,7 @@ begin
         begin
           { Unmatched closer that can't open: keep its literal text but stop
             treating it as a delimiter (clear the flag, not the data). } 
-          closer^.url := '';
+          closer^.url.len := 0;
           progress := True;
         end;
       end;
