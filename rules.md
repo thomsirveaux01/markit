@@ -161,8 +161,19 @@
   runtime, mode verified after setting, original mode restored on exit. `/M` `/C` force either path.
   **All adapters white-on-black** (user's choice 2026-11-29); alternate palettes belong to a future
   Options menu the user will not open until the bug list is clear.
-- **No interrupt hooking in this app.** A past attempt wedged input entirely; a bad hook chain fails
-  as "renders fine, ignores all input".
+- **Interrupt hooking: exactly ONE hook is allowed - the INT 1Bh break guard.** This constraint read
+  as a blanket **"no interrupt hooking in this app"** for weeks and was **false as written** - the app
+  has always installed one handler. Corrected against the code on 2026-12-02 (third time raised).
+  The single hook is `CtrlBreakHook` ([dos/markit.pas:1049](<dos/markit.pas:1049>), INT 1Bh), whose only
+  job is `SetVideoMode(OrigMode)` before chaining; installed by `InstallBreakGuard` and uninstalled by
+  `RemoveBreakGuard`, both guarded by `BreakGuardOn`/`OldInt1B`. **Nothing else is hooked:** INT 24h
+  (critical error) is deliberately left to DOS so `Abort, Retry, Fail?` still works (gotcha 14), and
+  INT 23h (Ctrl-C) is left alone as the escape hatch for a wedged app. **Why the rule exists:** a past
+  **INT 9** hook wedged input entirely, and a bad hook chain fails as "renders fine, ignores all
+  input". **The chaining rule that made 1Bh safe** - and the reason it is the one exception - is: never
+  make a hand-rolled far call through a saved vector; put the original vector back with `SetIntVec` and
+  re-issue the interrupt with `Intr()`, which emits a real `INT` instruction. **Any new hook needs the
+  user's explicit approval first.**
 - **Menu contract (EDIT-style, verified on real hardware):** bare **Alt arms the menu bar**; ←/→ move
   between menus; ↓/Enter opens; Esc backs out; Alt again disarms. `Alt+F`/`Alt+H` open, `Alt+<hotkey>`
   executes, `F10` is a fallback.
@@ -995,7 +1006,8 @@ error but does stop. **`container exec -i` is REQUIRED when piping a file in**, 
     unknown drive. Generalise: on 16-bit, prefer the RTL over hand-rolled register arithmetic, and
     never trust a product of three 16-bit registers.
 14. **A full disk on DOS 3.3 produces DOS's own `Abort, Retry, Fail?` drawn over the app, then the app
-    waits for a key.** The app installs **no INT 24h handler** (and "no interrupt hooking" is locked) —
+    waits for a key.** The app installs **no INT 24h handler** (the only hook in the app is the INT 1Bh
+    break guard - see the interrupt-hooking constraint under *Decisions (locked)*) —
     which is exactly why export **pre-flights free space**: DOS 3.3 has no "disk full" INT 21h error to
     catch (MS-DOS 3.3 PG Table 1.15 lists 1..35, 36..49 Reserved; code 39 is DOS 4.0+ extended-error only).
 15. **A: is fine for READING but writes are ERRATIC, not reliably write-protected** — a probe write once
@@ -1701,11 +1713,37 @@ guest export of `sample.md` is byte-identical to build 20. Tracked as **T26**.
   reproducible in-repo Dockerfile baseline (the COW-clone is an ad-hoc checkpoint) · copy the size-rig
   scripts out of the throwaway container (`/root/p2/`) if the size programme continues ·
   backlog scratch: Windows release-notes "Y2K compliant" joke.
+* **T29. DEFERRED to the VM / real-hardware phase (user order 2026-12-02): the two INT 11h equipment-word
+  adapter tests poke bits that are not the video field, and cannot be fixed in DOSBox.** Found by the
+  2026-12-02 skills review. **The documented truth** - PS/2 & PC BIOS Interface TR Apr87 (pp. 2-45 and
+  3-3, BDA 40:10), Phoenix *System BIOS for IBM PC/XT/AT*, o3one DOSREF, and the standard BDA reference
+  all agree: initial video mode is **word bits 5,4 = `AL and $30`**, encoded 00 = reserved / EGA-PGA-VGA,
+  01 = 40x25 color, 10 = 80x25 color, 11 = 80x25 mono, and **there is no "EGA present" bit anywhere in
+  the equipment word**. Our tests are elsewhere: `MonoAdapter` ([dos/markit.pas:365](<dos/markit.pas:365>))
+  tests `AH and $30` = **word bits 12-13** (reserved / internal-modem / game), and `EgaPlusAdapter`
+  ([dos/markit.pas:529](<dos/markit.pas:529>)) tests `AH and $08` = **word bit 11**, the RS-232 adapter
+  **count** MSB. **Why it has never bitten, and why a blind "fix" is dangerous:** both bits are 0 on every
+  machine measured so far, so both tests return False and detection actually rides on the *other* signals
+  (the `IBM RUNTIME CONFIG` ROM signature at F000:AA55 and the CGA CRTC `$3DA` probe) - these two are
+  documented in-code as tie-breakers only. The comments also record a **real measurement**: build 8 asked
+  a real 86Box CGA card for mode 7 (black screen) because of a bit-3 test, on a BIOS returning `AX=$006D`
+  - so the current bit choices are a deliberate scar, not carelessness. Note the in-code comment's stated
+  reason ("the parallel-printer count bits live in AL") is **itself wrong** - printer count is word bits
+  14-15 = `AH and $C0`; bit 3 is "not used" on the original PC and "serial printer attached" on the PCjr,
+  which is probably what build 8 actually hit. **Also: `AL and $30` cannot identify EGA at all** (00 means
+  EGA *or* PGA *or* VGA *or* nothing), so switching to the documented field would not by itself make
+  `EgaPlusAdapter` meaningful - it would need INT 10h AX=1A00, which real CGA BIOSes answer as
+  "unsupported" and DOSBox-X implements on every machine type (already recorded in the code comment as
+  the reason it was rejected). **Do not change either test blind.** Action for the VM/hardware phase:
+  read and record `AX` from INT 11h plus INT 10h AX=1A00 on each real adapter type (MDA/Hercules, CGA,
+  EGA, VGA) and on each 86Box machine type, then rewrite the tests against the measurements. Until then
+  `/M` and `/C` remain the documented escape hatch. **No code change made.**
 
 **The trajectory projection is obsolete and beaten: the plan projected ~172-176 KB and ~13 KB of
 DGROUP headroom; HEAD is 156,312 B with 29,494 B of headroom.** What is left is no longer a size
-programme: **T28** (export capacity), **T21** (the VM + physical-hardware pass build 21 owes), and
-**T25** (+9,120 B of correctness, user's call). New items found by the 2026-12-02 skills review are
+programme: **T28** (export capacity), **T21** (the VM + physical-hardware pass build 21 owes, and **T29**
+- the INT 11h adapter-bit measurements - should ride along on that same pass, since neither can be
+settled in DOSBox), and **T25** (+9,120 B of correctness, user's call). New items found by the 2026-12-02 skills review are
 in that review's report and get folded in here once the user has chosen which to do.
 
 
