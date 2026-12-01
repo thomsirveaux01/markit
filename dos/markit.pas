@@ -1585,6 +1585,7 @@ const
   FIO_TOOBIG = 2;   { document does not fit in one string on this target }
   FIO_IO     = 3;   { a read, write or close failed; FileErrCode has the code }
   FIO_MEM    = 4;   { the buffer could not be allocated }
+  FIO_NOSPACE = 5;  { the target volume cannot hold the document }
 
   { Chunk size for reading and writing a document. This is all that is left of
     the old 4,096-byte global read buffer: the bytes now come from the heap for
@@ -1618,6 +1619,14 @@ begin
   Result := False;
   FileErrKind := FIO_OK;
   FileErrCode := 0;
+  { An empty path must be refused here: Assign(f, '') binds the file variable
+    to CON, so Reset would "succeed" by opening the console and the read would
+    return garbage instead of failing. (gotcha 18) }
+  if path = '' then
+  begin
+    FileErrKind := FIO_NOFILE; FileErrCode := 0;
+    Exit;
+  end;
   { I/O checking is off for the whole routine: every failure has to be
     reported to the user, so the code must be captured, not raised. }
   {$I-}
@@ -1699,6 +1708,15 @@ begin
   Result := False;
   FileErrKind := FIO_OK;
   FileErrCode := 0;
+  { An empty path must be refused here: Assign(f, '') binds the file variable to
+    CON, so Rewrite would appear to succeed while writing to the console - the
+    document would be echoed to the screen and reported as saved, and the file
+    the user meant would never be written. (gotcha 18) }
+  if path = '' then
+  begin
+    FileErrKind := FIO_NOFILE; FileErrCode := 0;
+    Exit;
+  end;
   { A Length() that has gone negative means the caller handed us a document
     this target cannot hold. Writing it would produce an empty file. }
   if Length(data) < 0 then
@@ -1764,6 +1782,7 @@ begin
         Result := Result + IntToStr(FileErrCode);
       end;
     FIO_MEM:    Result := what + ': not enough memory';
+    FIO_NOSPACE: Result := what + ': not enough space on disk';
   else
     Result := what;
   end;
@@ -1829,12 +1848,30 @@ begin
   RenderAll;
 end;
 
+{ FindFirstCls lives below with the browser; the pre-flight below needs it, so
+  forward-declare it rather than move code. }
+function FindFirstCls(var sr: SearchRec; attr: Word;
+  const spec: string): Boolean; forward;
+
+{ Size of an existing file, or -1 if it is absent or cannot be queried.
+  The free-space pre-flight needs this because an OVERWRITE reuses the clusters
+  the target already holds, so its current size counts towards the space
+  available for the new copy. Without that allowance a small edit to a large
+  file on a nearly-full floppy would be refused wrongly. }
+function ExistingFileSize(const path: string): LongInt;
+var sr: SearchRec;
+begin
+  Result := -1;
+  if path = '' then Exit;
+  if FindFirstCls(sr, $37, path) then Result := sr.Size;
+end;
+
 function SaveFile(const path: string): Boolean;
 var
   data: string;
   eol: string;
   i: Integer;
-  need: LongInt;
+  need, have, extra: LongInt;
 begin
   Result := False;
   eol := #10;
@@ -1855,6 +1892,25 @@ begin
     FileErrKind := FIO_TOOBIG;
     FileErrCode := 0;
     Exit;
+  end;
+  { Free-space pre-flight. Export has had one since build 19; Save did not, so
+    saving to a full disk went straight through DOS's own Abort, Retry, Fail?
+    (there is no INT 24h handler - gotcha 14) and, worse, Rewrite truncates the
+    target at OPEN, so a write that then failed could leave an EMPTY file where
+    the document used to be. Refusing before opening keeps the old file intact.
+    FreeBytesOn returns -1 when the geometry is unusable (old DOS, absent
+    drive): skip the check rather than refuse everything, as export does. }
+  have := FreeBytesOn(PathDrive(path));
+  if have >= 0 then
+  begin
+    extra := ExistingFileSize(path);
+    if extra > 0 then have := have + extra;
+    if have < need + 2048 then
+    begin
+      FileErrKind := FIO_NOSPACE;
+      FileErrCode := 0;
+      Exit;
+    end;
   end;
   data := '';
   for i := 0 to High(Lines) do
@@ -2268,12 +2324,23 @@ begin
   if (BDrive <= 1) and not DrivePresent(BDrive) then
     ok := False
   else
-    ok := FindFirstCls(sr, $3F, fullpath);
+    { $37, NOT $3F: bit 3 is the volume-label attribute, and asking for it makes
+      DOS return the disk's volume label as if it were a file - it then landed
+      in BFiles as a zero-length entry the user could try to open. The 3.3 PR
+      gives the recipe directly: "to search all directory entries except the
+      volume label, set the attribute byte to 16H"; $37 is the same set with our
+      own directory bit kept. RBIL notes mask bits 0 and 5 are ignored, so $37
+      and $16 behave identically here. }
+    ok := FindFirstCls(sr, $37, fullpath);
   if ok then
   begin
     repeat
       name := sr.Name;
-      if (name <> '.') and (name <> '..') then
+      { Belt and braces: never list a volume-label entry even if a DOS variant
+        hands one back. (DR DOS 3.41/5.0 are recorded as reporting the label
+        with the DIRECTORY attribute, which this cannot catch and which is
+        outside our MS-DOS 3.3/6.22 target - noted, not fixed.) }
+      if ((sr.Attr and $08) = 0) and (name <> '.') and (name <> '..') then
       begin
         if (sr.Attr and $10) <> 0 then
         begin
@@ -3271,8 +3338,16 @@ begin
       BeginBrowser(2)
     else
     begin
-      SaveFile(CurFile);
-      ExitApp;
+      { A failed save must NOT quit. The user chose "save then exit"; if the
+        write failed and we exit anyway the document is gone and nothing ever
+        said so - silent data loss, on the one path that exists to protect an
+        unsaved buffer. Stay in the editor with the reason on the status line,
+        so they can free space, save somewhere else, or quit and discard
+        deliberately. }
+      if SaveFile(CurFile) then
+        ExitApp
+      else
+        StatusMsg := FileFailMsg('Save failed - still in editor');
     end;
   end
   else if answer = 'N' then

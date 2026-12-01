@@ -2854,7 +2854,6 @@ private
   procedure FlushText;
   function CharAt(pos: Integer): Char;
   function IsPunctAt(pos: Integer): Boolean;
-  function IsSpaceAt(pos: Integer): Boolean;
   function FindRef(const ALabel: string): Integer;
   function ParseCodeSpan(startPos: Integer): Integer;
   function ScanCodeSpanEnd(startPos: Integer): Integer;
@@ -2978,15 +2977,6 @@ end;
 function TInlineParser.IsPunctAt(pos: Integer): Boolean;
 begin
   Result := (pos >= 1) and (pos <= FSourceLen) and IsPunct(FSourceP[(pos) - 1]);
-end;
-
-function TInlineParser.IsSpaceAt(pos: Integer): Boolean;
-begin
-  { the beginning and end of the line count as Unicode whitespace }
-  if (pos < 1) or (pos > FSourceLen) then
-    Result := True
-  else
-    Result := IsSpace(FSourceP[(pos) - 1]);
 end;
 
 { Same normalization as TParser.FindRef (labels stored normalized). } 

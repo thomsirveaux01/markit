@@ -9,7 +9,6 @@ unit cmarkutil;
 
 interface
 
-function IsSpace(c: Char): Boolean;
 function IsBlankChar(c: Char): Boolean;
 function IsPunct(c: Char): Boolean;
 function IsDigit(c: Char): Boolean;
@@ -47,10 +46,16 @@ implementation
 
 { ===================== char / string helpers ===================== }
 
-function IsSpace(c: Char): Boolean;
-begin
-  Result := (c = ' ') or (c = #9) or (c = #10) or (c = #13) or (c = #146);
-end;
+{ IsSpace was REMOVED 2026-12-02, together with its only caller
+  TInlineParser.IsSpaceAt: neither was reachable from anywhere. It carried a
+  defect (it counted #146 as whitespace and omitted FF), which is why it looked
+  like a live bug - but the whitespace test the engine actually uses is
+  TInlineParser.IsSpaceCh, and that one is correct. Leaving a near-miss
+  duplicate of a live predicate in the unit is a trap: the next reader greps for
+  "is this space?", finds this one, and believes it. If a byte-level blank test
+  is ever needed again, write it as the twin of IsSpaceCP, not of IsSpaceCh -
+  they are NOT the same set (cmark_utf8proc_is_space = Zs + LF + CR + TAB + FF,
+  with no VT; IsSpaceCh additionally skips VT because it is a scanner). }
 
 function IsBlankChar(c: Char): Boolean;
 begin
