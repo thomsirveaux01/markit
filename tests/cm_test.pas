@@ -35,16 +35,16 @@ end;
 
 function RenderDoc(const md: string): string;
 var
-  p: TParser;
+  p: PParser;
   b: PBlock;
 begin
   gOut := '';
-  p := TParser.Create;
+  New(p, Create);
   try
-    b := p.Parse(md);
+    b := p^.Parse(md);
     RenderBlockToStream(b, @WriteStr);
   finally
-    p.Destroy;
+    Dispose(p);
   end;
   Result := TrimRightLocal(gOut);
 end;

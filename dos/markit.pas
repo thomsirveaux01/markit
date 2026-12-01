@@ -279,7 +279,6 @@ var
   KeyCh:   Char;
   KeyScan: Byte;
   KeyFlags: Byte;   { INT 16h flag byte (bit1=right shift, bit3=left shift) }
-  ExportErrName: string; { class name of the exception that killed the last export }
   ExportErrKind: Byte;    { which EXP_* below describes the last failure }
   ExportErrCode: Integer; { raw IOResult code, when the failure was an I/O error }
   FileErrKind: Byte;    { why the last Open/Save failed - one of the FIO_* below }
@@ -1776,7 +1775,7 @@ const
   EXP_NOFILE    = 1;   { could not create the file }
   EXP_DISKFULL  = 2;   { free-space pre-flight refused (or IOResult 39) }
   EXP_WRITE     = 3;   { a write or the close failed }
-  EXP_EXCEPTION = 4;   { the engine raised; ExportErrName has the class }
+  EXP_EXCEPTION = 4;   { the engine raised }
 var
   OutFile: file of Byte;
   OutOpen, OutFailed: Boolean;
@@ -1873,7 +1872,7 @@ end;
 
 function ExportHtml(const path: string): Boolean;
 var
-  p: TParser;
+  p: PParser;
   root: PBlock;
   body, title: string;
   i, total, pos, ln, err: Integer;
@@ -1881,7 +1880,6 @@ var
 begin
   Result := False;
   ExportErrKind := EXP_OK;
-  ExportErrName := '';
   ExportErrCode := 0;
   OutFailed := False;
 
@@ -1952,26 +1950,29 @@ begin
   OutRaw('</title>'#10'</head>'#10'<body>'#10);
 
   { try..finally does NOT catch: an exception here used to escape main and kill
-    the app (runtime error 217 on DOS 6.22, silent freeze on 3.3). Catch it,
-    name it, and leave the editor intact. }
-  p := TParser.Create;
+    the app (runtime error 217 on DOS 6.22, silent freeze on 3.3). Catch it and
+    leave the editor intact. }
+  { TParser is an object, not a class: New/Dispose, no VMT, no TObject family.
+    Note the pair this replaces - `p := TParser.Create` with `p.Destroy` - ran
+    the destructor but never freed the instance, so every export leaked one
+    parser record. Dispose frees it. } 
+  New(p, Create);
   try
     try
-      root := p.Parse(body);
+      root := p^.Parse(body);
       RenderBlockToStream(root, @HtmlAppend);
-      p.FreeTree;
+      p^.FreeTree;
     except
-      { The app is SysUtils-free on purpose, so the Exception class is not in
-        scope; every exception object descends from TObject, and ClassName is a
-        TObject method, so this names the class without pulling in a unit. }
-      on E: TObject do
-      begin
-        ExportErrKind := EXP_EXCEPTION;
-        ExportErrName := E.ClassName;
-      end;
+      { Bare except, deliberately. Naming the class needs an `on E: TObject`
+        clause, and that clause is what pulls the whole TObject family into the
+        link - VMT, Dispatch, DispatchStr, NewInstance, Create, RTTI - 3,628 B
+        of it in the build-20 map. The class name was kept while the export bug
+        was open because it was the live diagnostic; the bug is fixed, so the
+        bytes now buy more than the name does. See rules.md T15. }
+      ExportErrKind := EXP_EXCEPTION;
     end;
   finally
-    p.Destroy;
+    Dispose(p);
   end;
   body := '';   { release the document copy before the last flush }
 
@@ -2014,7 +2015,7 @@ begin
     EXP_DISKFULL:  ExportFailMsg := 'Export failed: not enough space on disk';
     EXP_WRITE:     ExportFailMsg := 'Export failed: write error ' +
                                     IntToStr(ExportErrCode);
-    EXP_EXCEPTION: ExportFailMsg := 'Export failed: ' + ExportErrName;
+    EXP_EXCEPTION: ExportFailMsg := 'Export failed: error converting doc';
   else
     ExportFailMsg := 'Export failed';
   end;
@@ -2059,16 +2060,73 @@ begin
     Result := Copy(n, 1, u-1) + '.' + Copy(n, u+1, total-u);
 end;
 
+{ ---- classic INT 21h directory search ------------------------------------
+  The RTL's FindFirst asks the DOS whether long-file-name support exists
+  (INT 21h AX=7100h), and because that test happens at run time it links the
+  whole LFN wrapper set - LFNFindFirst, LFNFindNext, LFNFindClose,
+  LFNSearchRec2Dos, plus FindFirst/FindNext/FindClose themselves - about 1.1 KB
+  of code that can never execute on the DOS 3.3 to 6.22 machines we target.
+  The Dos unit's own classic entry point (DosFindFirst) is not in its
+  interface, so the three calls are made here instead.
+  Sequence: set the DTA (AH=1Ah) to our own SearchRec, then Find First
+  (AH=4Eh, CX = attribute mask, DS:DX = ASCIZ filespec) or Find Next (AH=4Fh);
+  CF is set on error with AX = the DOS error code. A SearchRec is laid out as
+  the FindFirst data block, so DOS fills it in place - only the ASCIZ name at
+  offset 30 has to be turned back into a length-prefixed string, which is what
+  the RTL's own DosSearchRec2SearchRec does.
+  Refs: Ralf Brown's Interrupt List, INT 21h/AH=1Ah (set DTA), AH=4Eh
+  (FindFirst), AH=4Fh (FindNext). } 
+procedure SetSrName(var sr: SearchRec);
+var
+  len: Integer;
+begin
+  len := StrLen(@sr.Name);
+  if len > 255 then len := 255;
+  Move(sr.Name[0], sr.Name[1], len);
+  sr.Name[0] := Chr(len);
+end;
+
+function FindFirstCls(var sr: SearchRec; attr: Word;
+  const spec: string): Boolean;
+var
+  r: Registers;
+  p: PChar;
+begin
+  p := PChar(spec);
+  FillChar(r, SizeOf(r), 0);
+  r.dx := Ofs(sr); r.ds := Seg(sr); r.ah := $1A;   { set DTA to our record }
+  MsDos(r);
+  r.cx := attr;
+  r.dx := Ofs(p^); r.ds := Seg(p^); r.ah := $4E;
+  MsDos(r);
+  FindFirstCls := (r.flags and fcarry) = 0;
+  if FindFirstCls then SetSrName(sr);
+end;
+
+function FindNextCls(var sr: SearchRec): Boolean;
+var
+  r: Registers;
+begin
+  FillChar(r, SizeOf(r), 0);
+  r.dx := Ofs(sr); r.ds := Seg(sr); r.ah := $1A;
+  MsDos(r);
+  r.ah := $4F;
+  MsDos(r);
+  FindNextCls := (r.flags and fcarry) = 0;
+  if FindNextCls then SetSrName(sr);
+end;
+
 procedure ListBrowserDir;
 var
   name: string;
   d: Byte;
   fullpath: string;
   sr: searchrec;
+  ok: Boolean;
 begin
-  { List via the Dos unit's FindFirst with a FULL path (drive:dir+pattern).
-    The drive COLON is required: "C\*.*" without it parses as a relative
-    directory named C and fails with DosError 3 (path not found). }
+  { List via the classic INT 21h search above, with a FULL path
+    (drive:dir+pattern). The drive COLON is required: C\*.* without it parses as
+    a relative directory named C and fails with error 3 (path not found). }
   fullpath := Chr(65+BDrive) + ':' + BPath + '*.*';
   SetLength(BFiles, 0);
   SetLength(BDirs, 0);
@@ -2077,10 +2135,10 @@ begin
     app. Fixed drives are listed directly (a missing fixed drive returns a
     plain error, no critical prompt). }
   if (BDrive <= 1) and not DrivePresent(BDrive) then
-    DosError := 1
+    ok := False
   else
-    FindFirst(fullpath, $3F, sr);
-  if DosError = 0 then
+    ok := FindFirstCls(sr, $3F, fullpath);
+  if ok then
   begin
     repeat
       name := sr.Name;
@@ -2097,9 +2155,9 @@ begin
           BFiles[High(BFiles)] := Fix83Name(name);
         end;
       end;
-      FindNext(sr);
-    until (DosError <> 0);
-    FindClose(sr);
+    until not FindNextCls(sr);
+    { no FindClose: the classic INT 21h 4Eh/4Fh search keeps no handle - that
+      call exists only to end an LFN search. }
   end;
   if BPath <> '\' then
   begin

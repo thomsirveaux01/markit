@@ -96,7 +96,7 @@ type
   end;
   PLinkRef = ^TLinkRef;
 
-  TParser = class
+  TParser = object
   private
     { The document's split lines: a raw growable array of pooled slices.
       It used to be `array of string` - a dynamic array is a MANAGED type even
@@ -135,10 +135,13 @@ type
   public
     Root: PBlock;
     constructor Create;
-    destructor Destroy; override;
+    destructor Destroy;
     function Parse(const AText: string): PBlock;
     procedure FreeTree;
   end;
+  { TParser/TInlineParser are objects, not classes (rules.md T12/T15): no VMT,
+    no NewInstance/Dispatch/Create family, allocated with New/Dispose. } 
+  PParser = ^TParser;
 
   procedure RenderBlockToStream(B: PBlock; W: TWriteProc);
 
@@ -1562,7 +1565,6 @@ end;
 
 constructor TParser.Create;
 begin
-  inherited Create;
   FCurrent := Nil;
   FRefs := Nil;
   FRefLabels := Nil;
@@ -1578,7 +1580,6 @@ end;
 destructor TParser.Destroy;
 begin
   FreeTree;
-  inherited Destroy;
 end;
 
 procedure TParser.FreeTree;
@@ -2873,7 +2874,7 @@ end;
 
 type
   PStr = ^string; { pointer to a (long) string, for out-params }
-  TInlineParser = class
+  TInlineParser = object
 private
   { The inline parser's own text. BOTH of these used to be `string` fields of a
     heap-allocated class that the block parser creates and destroys once per
@@ -2937,15 +2938,15 @@ private
 public
   constructor Create(const ASource: string; ARefs: PLinkRef;
     ARefLabels: PSlice; ARefCount: Integer);
-  destructor Destroy; override;
+  destructor Destroy;
   function Parse: PInline;
   function DetachRoot: PInline;
 end;
+  PInlineParser = ^TInlineParser;
 
 constructor TInlineParser.Create(const ASource: string;
   ARefs: PLinkRef; ARefLabels: PSlice; ARefCount: Integer);
 begin
-  inherited Create;
   { Private raw copy of the source. The old `FSource := ASource` was a managed
     assignment - a refcount bump on a heap-record field - which is exactly the
     bookkeeping this engine must not emit on the document path. }
@@ -2978,7 +2979,6 @@ begin
   FSourceP := Nil;
   FBufP := Nil;
   FBufCap := 0;
-  inherited Destroy;
 end;
 
 { Grow the accumulator so it can hold n more bytes past FBufLen. }
@@ -3988,7 +3988,7 @@ var
   nlo, hasNested: Boolean;
   dest, title, lbl: string;
   node: PInline;
-  sub: TInlineParser;
+  sub: PInlineParser;
   refIdx: Integer;
   procedure MakeLink;
   begin
@@ -4001,13 +4001,13 @@ var
     { the label is re-parsed as a fresh inline context; links/images inside
       are determined independently (cmark no_link_openers is reset on every
       non-image '[' push, so each bracket depends only on its own label). }
-    sub := TInlineParser.Create(text, FRefs, FRefLabels, FRefCount);
+    New(sub, Create(text, FRefs, FRefLabels, FRefCount));
     try
-      sub.Scan;
-      sub.ProcessEmphasis;
-      MoveInlineChildren(sub.FRoot, node);
+      sub^.Scan;
+      sub^.ProcessEmphasis;
+      MoveInlineChildren(sub^.FRoot, node);
     finally
-      sub.Destroy;
+      Dispose(sub);
     end;
   end;
 begin
@@ -4346,14 +4346,14 @@ end;
 function ParseInlineString(const S: string; ARefs: PLinkRef;
   ARefLabels: PSlice; ARefCount: Integer): PInline;
 var
-  p: TInlineParser;
+  p: PInlineParser;
 begin
-  p := TInlineParser.Create(S, ARefs, ARefLabels, ARefCount);
+  New(p, Create(S, ARefs, ARefLabels, ARefCount));
   try
-    p.Parse;
-    Result := p.DetachRoot;
+    p^.Parse;
+    Result := p^.DetachRoot;
   finally
-    p.Destroy;
+    Dispose(p);
   end;
 end;
 
