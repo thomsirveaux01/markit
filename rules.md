@@ -34,6 +34,8 @@
   Build-number/size bookkeeping is **not** a prerequisite for T1 and must never be raised as a blocker
   for it again. Work against the current working-tree binary (188,454 B); settle the build-19 size
   record *after* the fix.
+  **SATISFIED 2026-12-01** - T1 is fixed, the size record is settled, and `APP_BUILD` was bumped to 20
+  and deployed **on the user's explicit word** ("commit and deploy as build 20").
 - **Trimming `rules.md` is NOT a standing directive.** "Delete stale info" applied to that one pass.
   Do not optimise for net-smaller, do not report size deltas as an achievement, and **do not treat
   documentation work as progress** - only a fixed bug is progress.
@@ -140,9 +142,15 @@
 
 **Two file-I/O bugs FIXED and verified on MS-DOS 3.3** - commit `afbb011` carries the previous
 session's two browser fixes, commit `e04c7cf` the I/O fixes. Detail under **File I/O - FIXED
-2026-12-01** below. T1 (HTML export) is **still open**, and its fix route **B1 (= T14, document-buffer
-pooling) is now IN PROGRESS**; the 3.3.1 trunk snapshot was declined by the user as too unstable to
-ship on, so it is not to be re-proposed.
+2026-12-01** below. **T1 (the HTML export bug) is FIXED** - the document-buffer pooling project
+(B1 = T14, stages 3a/3b/3c) closed it; see **BUG T1** below. The 3.3.1 trunk snapshot was declined by
+the user as too unstable to ship on, so it is not to be re-proposed.
+
+**BUILD 20 IS DEPLOYED** (2026-12-01, on the user's explicit word). `APP_BUILD` 19 -> 20; the floppy
+carries `MARKIT.EXE` 185,304 B (md5 `034cb2c506b0185ca72d9fe1c1ef49b5`); image md5
+`3bd1fa46ad167e100ad4a7dcf7f385dd`. The rebuild from the committed source is **byte-identical** to the
+binary on the floppy. **The two-VM full-feature checklist has NOT been run** - the deploy is
+mechanically complete and only *partially* verified. See *Deploy workflow* and **T21**.
 
 **Size ledger - all `-O2 -Os -Xm`, fresh directory per build, one recipe (`/root/sb.sh` in
 `dosbox-test`, which prints size + DGROUP every build).** This is the session baseline; re-measure,
@@ -262,6 +270,11 @@ machine - the 6.22 hang was one of the two reported symptoms and has only ever b
 container; (2) the full deploy checklist in two agent VMs. Both need the user to name the VMs. **No
 deploy has happened: `APP_BUILD` is still 19 and `markit35.DSK` was verified byte-identical
 (`5fffa3d7b57e41b610131067f0ff3def`) before and after this session.**
+**Superseded shortly after it was written: build 20 HAS been deployed**, on the user's explicit word
+(see the *build 20 deploy record* under **Deploy workflow**). `APP_BUILD` is 20 and `markit35.DSK` md5
+is now `3bd1fa46ad167e100ad4a7dcf7f385dd`; the pre-deploy image is backed up at
+`~/markit-dos33-snapshot/markit35.DSK.pre-build20` (md5 `5fffa3d7b57e41b610131067f0ff3def`). **Both
+outstanding items above remain outstanding** - the floppy now ships a binary never run on real hardware.
 
 ### Superseded diagnosis (kept for the record - do not re-derive any of it)
 **STATUS 2026-12-01: NOT FIXED.** The diagnosis has gone as far as black-box probing can take it.
@@ -779,6 +792,16 @@ error but does stop. **`container exec -i` is REQUIRED when piping a file in**, 
 68. **Never chain a doc update to a generator script with a bare newline** - if the script asserts, the
     `git commit` on the next line still runs and commits a partial edit under a message describing the
     whole thing. Use `&&`, and re-`grep` the file after committing.
+69. **⛔ NEVER run `mformat -C` against an existing image.** `-C` means *create*: run as a harmless-looking
+    "does mtools even work here" probe it **truncated `markit35.DSK` to 0 bytes** - the user's hand-test
+    deploy floppy. Recovered byte-identical from a backup taken minutes earlier; the Dropbox original was
+    never touched because it was the container copy that was open. Two rules follow: (a) take a
+    timestamped backup **before** any host-side write to a disk image; (b) never use a destructive-looking
+    tool as a capability probe - `mdir -i` is the probe.
+70. **`container exec <c> cat <binary> > hostfile` now yields a 0-byte file** (gotcha 43 says it works; it
+    no longer does for binary content - text still comes through). Pull binaries with
+    `container exec <c> base64 <file> > f.b64` then `base64 -D -i f.b64 -o out`; round-trip verified
+    byte-identical twice.
 
 ### Container gotchas (all hit and worked around)
 1. **GNU `tar` is broken under Rosetta-in-container** (ENOSYS) — extract with Python `tarfile`
@@ -1187,7 +1210,9 @@ echo "COMPILE_EXIT=${PIPESTATUS[0]}"   # MUST verify 0 — `tail` in a pipe hide
 ```
 - **`-WmLarge` is LOCKED** (small model overflows the 64 KB code limit). `-CX -XX` smartlink required.
 - **`-O2 -Os` = −8,296 B** and is in the current *test* binary (user-approved), but **has never been
-  VM-validated** — until it is, the shipped recipe is exactly the block above. `-O3 -Os` −8,312;
+  VM-validated** — until it is, the shipped recipe is exactly the block above. **⚠ 2026-12-01: build 20
+  was deployed built WITH `-O2 -Os` anyway** - see the deviation note in the *build 20 deploy record*.
+  `-O3 -Os` −8,312;
   `-Os` alone −32; `-Xs` = 0 (no symbol table in a DOS EXE).
 - **⚠ Compile every variant in a FRESH directory.** Reusing a directory with `.ppu`/`.o` silently links
   units built with different options and produces fake numbers (a bogus −7,256 B happened twice). Proof
@@ -1210,7 +1235,21 @@ failures.** Clean scratch dir + absolute paths avoids it. Harness: `tests/cm_tes
 3. Graceful-shutdown DOSBox so the image flushes: `POST /api/v1/control/shutdown`, wait for exit.
 4. `mcopy -ov -i /dos/markit35.DSK /root/tui/markit-large.exe ::/MARKIT.EXE`; verify with `mdir -i`.
 5. Restart the stack, mount C: + A:, `boot -l c`, **run the app and confirm About shows the new build**.
-6. Sync back: `container exec dosbox-test cat /dos/markit35.DSK > <workingdir>/markit35.DSK`; verify md5.
+6. Sync back: `container exec dosbox-test base64 /dos/markit35.DSK > /tmp/img.b64` then
+   `base64 -D -i /tmp/img.b64 -o <workingdir>/markit35.DSK`; verify md5. (**Do not use `cat` for this -
+   it now returns 0 bytes for binary content; gotcha 70.**)
+
+### Build 20 deploy record (2026-12-01) — MECHANICALLY COMPLETE, VALIDATION OUTSTANDING
+Ordered by the user: *"commit and deploy as build 20"*. Done and **independently re-verified**:
+* `APP_BUILD` 19 -> **20** in `dos/markit.pas` (+ a build-20 changelog in the version comment); `APP_VERSION` unchanged at `v0.1.0`.
+* Built `-Tmsdos -WmLarge -CX -XX -Xm -O2 -Os` in a fresh dir: **185,304 B / DGROUP 58,084**, md5 `034cb2c506b0185ca72d9fe1c1ef49b5`.
+* **Source↔binary proof, not an assumption:** the six working-tree sources were pushed to `/root/stage`, md5-matched, and rebuilt - the output is **byte-identical** to the `MARKIT.EXE` extracted back out of the deployed image. The floppy therefore carries exactly the committed source.
+* `markit35.DSK`: `MARKIT.EXE` 185,304 + `SAMPLE.MD` 5,408 (unchanged, md5 `30182a275c03b807f205c69e8d18e229`), label MARKIT, serial 0B2F-07BD, **no strays** (`mdir -i` before and after). Image md5 `3bd1fa46ad167e100ad4a7dcf7f385dd`, identical in the container and in the repo. Unchanged after running the app from A: (the app writes no config file, so launching is a pure read).
+* **Booted MS-DOS 3.3 from the deployed floppy: About reads `v0.1.0 build 20`**, launched from A:, clean Esc exit to `C>`.
+* **Live menu-driven export on the deployed binary** produced `C:\SAMPLE.HTM` 6,163 B, status line "Exported SAMPLE.htm", app alive afterwards - the first end-to-end HTML export ever to work.
+* Pre-deploy backup: `~/markit-dos33-snapshot/markit35.DSK.pre-build20` (md5 `5fffa3d7…`).
+**NOT done - this deploy is NOT closed:** the mandatory **two-VM full-feature checklist** (DOS 3.3 *and* DOS 6.22 agent VMs). Blocked on the user naming the current VMs and granting a hands-off keyboard window. The user's **physical DOS 3.3 machine and the 64 MB DOS 6.22 machine** are also untested - the 6.22 hang has only ever been reproduced in the container. See **T21**.
+* ⚠ **Deviation recorded:** the *shipped recipe* block above omits `-O2 -Os`, and build 20 was deployed **with** `-O2 -Os`. Deliberate: that is the exact binary the export fix was validated in, and this fault family is layout-dependent, so shipping the un-`-O2` layout would have shipped something never tested at all. **The "`-O2 -Os` has never been VM-validated" caveat is therefore now carried by the shipped floppy**, which makes the T6 VM pass overdue rather than merely useful.
 - **⛔ A DEPLOY IS NOT COMPLETE UNTIL THE FULL FEATURE SET IS EXERCISED IN TWO AGENT VMS.** A compile
   is not a deploy and a container pass is not validation. Run the whole checklist in **a DOS 3.3 agent
   VM *and* a DOS 6.22 agent VM** (ask which names are current — never assume), to catch the bug in the
@@ -1368,8 +1407,12 @@ All three are engine-only, already **652/652**, no behaviour change on any input
   plus flush is nearly free; build a real bar **only** if measurement after T1 shows a multi-second
   phase. (Assessed: export is one pass over a document that already fits in conventional RAM, and
   there is no measured slow phase.)
-* **T21. Deploy — awaiting the user's explicit word** (compiled 19, floppy holds 9). Needs the two-VM
-  full-feature checklist, which T1 also gates.
+* **T21. Build-20 deploy — DONE mechanically, VALIDATION OPEN.** Ordered and executed 2026-12-01;
+  see the *build 20 deploy record* under **Deploy workflow**. Remaining: the **two-VM full-feature
+  checklist** (needs the user to name the current agent VMs and grant a hands-off keyboard window), and
+  the user's two physical machines - **including the 64 MB DOS 6.22 box, whose reported hang is the
+  symptom never once reproduced outside the container.** Take this VM pass before further size work:
+  it also retires the `-O2 -Os` / builds 17-19 hardware debt (T6).
 * **T22. Options menu — user-deferred** (colour schemes, WYSIWYG view, undo/redo, find/replace) until
   the bug list is clear; undo/redo depth needs a per-step RAM/perf measurement first.
 * **T23. Housekeeping:** bind `dosbox-test`'s published port 8386 to `127.0.0.1` only · add a

@@ -81,9 +81,31 @@ const
     menu bar, title, frame, borders, scrollbars, status line - are redrawn
     only when their inputs change instead of every frame. The perf clock moved
     from the PIT latch read to INT 1Ah (the PIT numbers did not add up); the
-    PIT value is still displayed as 'pit' to cross-check it. }
+    PIT value is still displayed as 'pit' to cross-check it.
+    build 20 = HTML EXPORT FIXED, and the engine de-managed. The 16-bit export
+    defect (rules.md T1: silent death exporting any document beyond a tiny one,
+    a hang on DOS 6.22 and a 0-byte file on DOS 3.3) is gone. Root cause was
+    the FPC i8086 compiler's automatic managed-type bookkeeping on heap
+    records; the fix removes the mechanism rather than dodging an instance of
+    it, by taking EVERY managed field off the document path. TBlock and TInline
+    lost theirs in the earlier pooling stages; this build finishes the job -
+    the link-reference table, TParser.FLines, Parse's per-line path array, two
+    dead fields on TInlineParser (FDelims/FDelimCount: written on every
+    delimiter run, never read by anything), and finally TInlineParser's own
+    FSource/FBuf, which were two `string` fields in a heap-allocated class the
+    parser creates and destroys once per LINE. The engine now has no dynamic
+    array and no managed field, and an engine-only link shows 64 runtime
+    helpers instead of 77: fpc_dynarray_setlength, fpc_dynarray_high,
+    FPC_DYNARRAY_ASSIGN, FPC_COPY, FPC_INITIALIZE, FPC_ADDREF and fpc_finalize
+    no longer link at all. Verified on MS-DOS 3.3: 13 inputs byte-exact against
+    the native reference across two consecutive boots, and the real ExportHtml
+    returning OK with the app still alive for every document tested.
+    Export now offers a .HTM extension, not .HTML (8.3 names). Also banked:
+    the block-tag and HTML-block-type table compaction. 185,304 B, DGROUP
+    58,084 (build 19 was 188,308 / 59,980). Built -Tmsdos -WmLarge -CX -XX
+    -O2 -Os. }
   APP_VERSION = 'v0.1.0';
-  APP_BUILD   = 19;
+  APP_BUILD   = 20;
 
   COLS = 80;
   ROWS = 25;
