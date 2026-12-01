@@ -19,6 +19,17 @@ type
   TInlineType = (itText, itNewline, itHardBreak, itCodeSpan, itEmph, itStrong,
                  itLink, itImage, itHtmlInline, itBackslashEscape);
 
+  { A slice of pooled document text: an address and a length, and NOTHING else.
+    Deliberately not a `string` - a record that contains a managed field makes
+    the i8086 compiler emit its automatic refcounting around every assignment,
+    and that bookkeeping is the fault family that kills HTML export (T1). The
+    pool owns the bytes; see "document byte pool" in the implementation section. }
+  TSlice = record
+    p: PChar;      { Nil when empty }
+    len: Integer;
+  end;
+  PSlice = ^TSlice;
+
   PInline = ^TInline;
   TInline = record
     it: TInlineType;
@@ -41,14 +52,19 @@ type
     firstChild: PBlock;
     lastChild: PBlock;
     nextSibling: PBlock;
-    content: array of string;
+    { the block's source lines: a raw, hand-grown array of slices plus its
+      count and capacity. NOT `array of string` - that one field is both the
+      per-line heap overhead and a managed field in a heap record. }
+    content: PSlice;
+    contentCount: Integer;
+    contentCap: Integer;
     level: Byte;
     setext: Boolean;
     fenceChar: Char;
     fenceLen: Byte;
     fenceIndent: Byte;
     isFenced: Boolean;
-    info: string;
+    info: TSlice;        { fenced-code info string, pooled }
     htmlType: Byte;
     listType: Byte;
     listDelim: Byte;
@@ -160,6 +176,127 @@ begin
   Result := DecodeUrlOrTitle(t);
 end;
 
+{ ===================== document byte pool =====================
+  Every byte of document text the engine KEEPS lives here: bump-allocated out of
+  chunks, freed in one go when the tree goes away (TParser.FreeTree). Records
+  hold TSlice values, so nothing in between is reference counted, finalised or
+  tracked - which is the point: on the i8086 target the compiler's automatic
+  managed-field bookkeeping is the T1 fault family, and a pooled slice also drops
+  the ~16-20 byte header each `string` per line costs (T14, the RAM ceiling).
+  CONTRACT: a tree belongs to the parser that built it. Slices are only valid
+  until that parser's tree is freed; nothing may keep a slice past that point.
+  Alignment is not needed - slices are text and the 8086 reads unaligned. }
+const
+  PoolChunkSize = 4096;
+type
+  PPoolChunk = ^TPoolChunk;
+  TPoolChunk = record
+    next: PPoolChunk;
+    size: LongInt;   { usable bytes in this chunk }
+    used: LongInt;   { bytes handed out so far }
+  end;                 { the data begins immediately after the header }
+var
+  PoolHead: PPoolChunk = Nil;
+  PoolBytes: LongInt = 0;   { total pooled; for the RAM telemetry }
+
+function PoolAlloc(n: LongInt): Pointer;
+var
+  c: PPoolChunk;
+  space: LongInt;
+begin
+  Result := Nil;
+  if n <= 0 then Exit;
+  c := PoolHead;
+  if (c = Nil) or (c^.used + n > c^.size) then
+  begin
+    { a fresh chunk, at least as big as the request, so one very long line needs
+      no special case. The tail of the old chunk is abandoned - fine at 4 KB. }
+    space := n;
+    if space < PoolChunkSize then space := PoolChunkSize;
+    GetMem(c, SizeOf(TPoolChunk) + space);
+    c^.size := space;
+    c^.used := 0;
+    c^.next := PoolHead;
+    PoolHead := c;
+  end;
+  Result := PChar(PoolHead) + SizeOf(TPoolChunk) + PoolHead^.used;
+  Inc(PoolHead^.used, n);
+  Inc(PoolBytes, n);
+end;
+
+procedure PoolReset;
+var
+  c, n: PPoolChunk;
+begin
+  c := PoolHead;
+  while c <> Nil do
+  begin
+    n := c^.next;
+    FreeMem(c);
+    c := n;
+  end;
+  PoolHead := Nil;
+  PoolBytes := 0;
+end;
+
+function PoolAddStr(const s: string): TSlice;
+begin
+  Result.len := Length(s);
+  if Result.len <= 0 then
+  begin
+    Result.p := Nil;
+    Result.len := 0;
+    Exit;
+  end;
+  Result.p := PoolAlloc(Result.len);
+  Move(s[1], Result.p^, Result.len);
+end;
+
+{ The array of slices is addressed by BYTE OFFSET rather than as a Pascal array:
+  a declared `array[0..N] of TSlice` would put a hard ceiling on the number of
+  lines in a block and would raise a range error under the native -Cr build that
+  runs the conformance suite. Pointer arithmetic is checked by nothing. }
+function SliceAt(base: PSlice; i: Integer): TSlice;
+begin
+  Result := PSlice(PChar(base) + LongInt(i) * SizeOf(TSlice))^;
+end;
+
+procedure SlicePut(base: PSlice; i: Integer; const s: TSlice);
+begin
+  PSlice(PChar(base) + LongInt(i) * SizeOf(TSlice))^ := s;
+end;
+
+function SliceToStr(const s: TSlice): string;
+begin
+  if (s.p = Nil) or (s.len <= 0) then Result := ''
+  else
+  begin
+    SetLength(Result, s.len);
+    Move(s.p^, Result[1], s.len);
+  end;
+end;
+
+procedure SliceArrAppend(var arr: PSlice; var count, cap: Integer; const s: TSlice);
+var
+  ncap: Integer;
+  p: PSlice;
+begin
+  if count >= cap then
+  begin
+    if cap <= 0 then ncap := 4 else ncap := cap * 2;
+    GetMem(p, LongInt(ncap) * SizeOf(TSlice));
+    if cap > 0 then
+    begin
+      Move(arr^, p^, LongInt(count) * SizeOf(TSlice));
+      FreeMem(arr);
+    end;
+    arr := p;
+    cap := ncap;
+  end;
+  SlicePut(arr, count, s);
+  Inc(count);
+end;
+
 { ===================== block helpers ===================== }
 
 function NewBlock(AType: TBlockType; ALine: LongInt): PBlock;
@@ -171,13 +308,16 @@ begin
   Result^.firstChild := Nil;
   Result^.lastChild := Nil;
   Result^.nextSibling := Nil;
-  SetLength(Result^.content, 0);
+  Result^.content := Nil;
+  Result^.contentCount := 0;
+  Result^.contentCap := 0;
   Result^.level := 0;
   Result^.setext := False;
   Result^.fenceChar := #0;
   Result^.fenceLen := 0;
   Result^.isFenced := False;
-  Result^.info := '';
+  Result^.info.p := Nil;
+  Result^.info.len := 0;
   Result^.htmlType := 0;
   Result^.listType := 0;
   Result^.listDelim := 0;
@@ -203,6 +343,9 @@ begin
     c := n;
   end;
   FreeInline(B^.inlines);
+  { the raw line array goes with the block; the TEXT it points at belongs to the
+    pool and is released by PoolReset, not here }
+  if B^.content <> Nil then FreeMem(B^.content);
   Dispose(B);
 end;
 
@@ -224,8 +367,7 @@ end;
 
 procedure AddLine(B: PBlock; const ALine: string);
 begin
-  SetLength(B^.content, Length(B^.content) + 1);
-  B^.content[High(B^.content)] := ALine;
+  SliceArrAppend(B^.content, B^.contentCount, B^.contentCap, PoolAddStr(ALine));
 end;
 
 { ===================== inline helpers ===================== }
@@ -1268,6 +1410,9 @@ begin
     Root := Nil;
   end;
   FCurrent := Nil;
+  { the tree is gone, so every slice in it is dead: hand the pooled text back.
+    Parse() calls this first, so a re-parse starts from an empty pool. }
+  PoolReset;
 end;
 
 procedure TParser.DoSplit(const AText: string);
@@ -1371,7 +1516,7 @@ begin
     b^.fenceChar := fc;
     b^.fenceLen := fl;
     b^.fenceIndent := fnd;
-    b^.info := info;
+    b^.info := PoolAddStr(info);
     AppendChild(parent, b);
     FCurrent := b;
     Result := b;
@@ -1680,7 +1825,7 @@ begin
     { ---- setext heading (the underline must be inside the same containers
       as the paragraph, so all containers must have matched) ---- }
     if (k = last) and (FCurrent <> Nil) and (FCurrent^.bt = btParagraph) and
-       (Length(FCurrent^.content) > 0) then
+       (FCurrent^.contentCount > 0) then
     begin
       setextLevel := SetextUnderline(s);
       if setextLevel > 0 then
@@ -1908,20 +2053,20 @@ begin
     btParagraph:
       begin
         txt := '';
-        for i := 0 to High(B^.content) do
+        for i := 0 to B^.contentCount - 1 do
         begin
           if i > 0 then txt := txt + #10;
-          txt := txt + B^.content[i];
+          txt := txt + SliceToStr(SliceAt(B^.content, i));
         end;
         B^.inlines := ParseInlineString(txt, FRefs, FRefLabels);
       end;
     btHeading:
       begin
         txt := '';
-        for i := 0 to High(B^.content) do
+        for i := 0 to B^.contentCount - 1 do
         begin
           if i > 0 then txt := txt + #10;
-          txt := txt + B^.content[i];
+          txt := txt + SliceToStr(SliceAt(B^.content, i));
         end;
         B^.inlines := ParseInlineString(TrimRight(txt), FRefs, FRefLabels);
       end;
@@ -2440,9 +2585,9 @@ begin
         DoCr(W);
         W('<pre><code');
         { class attribute from the info string's first word (decoded + escaped) } 
-        if B^.info <> '' then
+        if B^.info.len > 0 then
         begin
-          word := B^.info;
+          word := SliceToStr(B^.info);
           for i := 1 to Length(word) do
             if (word[i] = ' ') or (word[i] = #9) then
             begin
@@ -2459,12 +2604,12 @@ begin
         W('>');
         { fenced code blocks preserve trailing blank lines; indented code
           blocks do not (a trailing blank line ends the block) } 
-        last := High(B^.content);
+        last := B^.contentCount - 1;
         if not B^.isFenced then
-          while (last >= 0) and (B^.content[last] = '') do Dec(last);
+          while (last >= 0) and (SliceAt(B^.content, last).len = 0) do Dec(last);
         for i := 0 to last do
         begin
-          WriteEscaped(W, B^.content[i]);
+          WriteEscaped(W, SliceToStr(SliceAt(B^.content, i)));
           W(#10);
         end;
         W('</code></pre>'#10);
@@ -2472,9 +2617,9 @@ begin
     btHtmlBlock:
       begin
         DoCr(W);
-        for i := 0 to High(B^.content) do
+        for i := 0 to B^.contentCount - 1 do
         begin
-          W(B^.content[i]);
+          W(SliceToStr(SliceAt(B^.content, i)));
           W(#10);
         end;
       end;

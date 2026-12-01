@@ -153,10 +153,25 @@ never sum:
 | committed HEAD (build-19 source) | **188,308** | - | 59,980 | 5,556 |
 | + the two browser fixes | 188,454 | +146 | 59,982 | 5,554 |
 | + the two file-I/O fixes (committed, `e04c7cf`) | **189,654** | +1,200 | 60,098 | 5,438 |
+| + pooling stage 1: `TBlock.content` / `.info` de-managed | 190,752 | +1,098 | 60,204 | 5,332 |
 
-Ablation split of the +1,200 B: **608 B is the checking code, 592 B is `FileFailMsg`** naming the
-reason (dropping it buys 592 B back, at the cost of bare "Save failed"). Same two builds without
-`-O2 -Os`: 196,948 -> 198,268 B, so `-O2 -Os` is worth **-8,494 B** on the current tree.
+Ablation split of the +1,200 B: **608 B is the checking code, 592 B is `FileFailMsg`** naming the reason (dropping it buys 592 B back, at the cost of bare "Save failed"). Same two builds without `-O2 -Os`: 196,948 -> 198,268 B, so `-O2 -Os` is worth **-8,494 B** on the current tree.
+
+**Pooling project (T14 = the export fix) - progress.** Stage 1 landed: a **document byte pool** in
+`core/cmark.pas` (bump allocator over 4 KB chunks, freed wholesale by `TParser.FreeTree`) plus
+`TSlice = record p: PChar; len: Integer end`, and `TBlock.content: array of string` is now
+`content: PSlice; contentCount, contentCap: Integer` with `info: TSlice`. **`TBlock` now has no
+managed field at all**, so `New`/`Dispose` of it generates no refcounting. 652/652 native on the first
+run with `-Cr -Co -Ci`. Cost **+1,098 B**, of which the pool/slice code itself is 992 B - and note
+`FPC_DYNARRAY_SETLENGTH` merely swapped for `FPC_DYNARR_SETLENGTH` (a wash) because the parser's own
+dynamic arrays still use `SetLength`. **No size win is expected until the LAST managed field is gone**,
+when the long-string machinery can finally unlink. **This is NOT a fix yet** - the fatal construct still
+exists in `TInline` (3 strings) and in the two parser classes' `array of string` fields. Remaining
+stages: **2) `TInline.data/url/title`**, 3) `TParser.FLines/FRefs/FRefLabels` + `TInlineParser`'s two
+arrays (this is what finally deletes the dynarr helper and the per-line string headers). All ~70 use
+sites are inside `core/cmark.pas`; the app and `cmarkutil` touch none of them. Slice arrays are indexed
+by byte offset (`SliceAt`/`SlicePut`) on purpose - a declared `array[0..N]` would cap lines-per-block
+and would raise under the native `-Cr` conformance build.
 
 **Build-19 size discrepancy RESOLVED (measured - no longer awaiting a decision).** The two figures
 never conflicted: **188,308 B / DGROUP 59,980 is committed HEAD**, **188,454 B / 59,982 is HEAD plus
