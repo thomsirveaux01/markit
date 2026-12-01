@@ -608,26 +608,17 @@ end;
 
 { True if S (already lowercased) is one of the CommonMark block-level tag names. } 
 function IsBlockTagName(const S: string): Boolean;
+{
+  One packed |-delimited blob instead of 62 separate AnsiString constants: the
+  array form costs 62 far pointers plus a 4-byte header per string on this
+  target, and every comparison was a call into the string-equality helper.
+  S arrives already lowercased and only ever [a-z0-9], so the delimiters make
+  the match whole-word. Measured -890 B, DGROUP -778 B.
+}
 const
-  Tags: array[0..61] of string = (
-    'address','article','aside','base','basefont','blockquote','body',
-    'caption','center','col','colgroup','dd','details','dialog','dir',
-    'div','dl','dt','fieldset','figcaption','figure','footer','form',
-    'frame','frameset','h1','h2','h3','h4','h5','h6','head','header',
-    'hr','html','iframe','legend','li','link','main','menu','menuitem',
-    'nav','noframes','ol','optgroup','option','p','param','search',
-    'section','summary','table','tbody','td','tfoot','th','thead',
-    'title','tr','track','ul');
-var
-  i: Integer;
+  Blob: string = '|address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h1|h2|h3|h4|h5|h6|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul|';
 begin
-  Result := False;
-  for i := 0 to High(Tags) do
-    if Tags[i] = S then
-    begin
-      Result := True;
-      Exit;
-    end;
+  Result := Pos('|' + S + '|', Blob) > 0;
 end;
 
 { Validate a complete open or close HTML tag in t (t[1] = '<').
@@ -776,36 +767,25 @@ begin
     Exit;
   end;
 
-  { Type 6: < or </ + block-level tag name + (space/tab/EOL/>//>) }
-  if (Length(t) >= 3) then
+  { Type 6: < or </ + block-level tag name + (space/tab/EOL/>//>)
+    The opening and closing cases were two near-identical scans; one scan with
+    the name start chosen up front is the same test and one copy of the body.
+    Measured -288 B. } 
+  if (Length(t) >= 3) and
+     (IsAlpha(t[2]) or ((t[2] = '/') and IsAlpha(t[3]))) then
   begin
-    if (t[2] = '/') and IsAlpha(t[3]) then
+    { one scan serves both cases: the name starts after '<' or after '</' }
+    i := 2;
+    if t[2] = '/' then i := 3;
+    j := i;
+    while (j <= Length(t)) and (t[j] in ['a'..'z','0'..'9']) do Inc(j);
+    tagLen := j - i;
+    if (tagLen > 0) and IsBlockTagName(Copy(t, i, tagLen)) and
+       ((j > Length(t)) or (t[j] = ' ') or (t[j] = #9) or (t[j] = '>') or
+        ((t[j] = '/') and (j + 1 <= Length(t)) and (t[j+1] = '>'))) then
     begin
-      { closing tag: name starts at position 3 (after </) }
-      i := 3;
-      while (i <= Length(t)) and (t[i] in ['a'..'z','0'..'9']) do Inc(i);
-      tagLen := i - 3;
-      if (tagLen > 0) and IsBlockTagName(Copy(t, 3, tagLen)) and
-         ((i > Length(t)) or (t[i] = ' ') or (t[i] = #9) or (t[i] = '>') or
-          ((t[i] = '/') and (i + 1 <= Length(t)) and (t[i+1] = '>'))) then
-      begin
-        Result := 6;
-        Exit;
-      end;
-    end
-    else if IsAlpha(t[2]) then
-    begin
-      { opening tag: name starts at position 2 (after <) }
-      i := 2;
-      while (i <= Length(t)) and (t[i] in ['a'..'z','0'..'9']) do Inc(i);
-      tagLen := i - 2;
-      if (tagLen > 0) and IsBlockTagName(Copy(t, 2, tagLen)) and
-         ((i > Length(t)) or (t[i] = ' ') or (t[i] = #9) or (t[i] = '>') or
-          ((t[i] = '/') and (i + 1 <= Length(t)) and (t[i+1] = '>'))) then
-      begin
-        Result := 6;
-        Exit;
-      end;
+      Result := 6;
+      Exit;
     end;
   end;
 

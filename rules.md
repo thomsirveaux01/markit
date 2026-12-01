@@ -156,6 +156,7 @@ never sum:
 | + pooling stage 1: `TBlock.content` / `.info` de-managed | 190,752 | +1,098 | 60,204 | 5,332 |
 | + pooling stage 2: `TInline.data/url/title` de-managed | **190,724** | **−28** | 60,160 | 5,376 |
 | + `.HTM` extension (committed `66466f4`) | **190,724** | **0** | 60,160 | 5,376 |
+| + `blobtags` + `htmlbt` (T3+T4, one build) | **189,562** | **−1,162** | **59,382** | **6,154** |
 
 **Stage 2 detail:** `TInline` is now fully unmanaged too, so `New`/`Dispose` of the engine's most
 numerous record emits no bookkeeping. Delimiter-run text is built straight into the pool
@@ -1177,8 +1178,20 @@ All three are engine-only, already **652/652**, no behaviour change on any input
 * **T3. `blobtags` — −890 B, DGROUP −778 B.** `IsBlockTagName` 62-entry `array of string` →
   `|`-blob + `Pos`. Overturns size-audit item 6.
 * **T4. `htmlbt` — −288 B.** `HtmlBlockType` type-6 open/close branches → one scan.
-* **T5. `bothfull` — −8,696 B, DGROUP 52,740.** Case-fold → arithmetic ranges (exhaustively proven
-  over all 131,072 code points) + full-coverage P/S range table. **Astral coverage is free — do not trim it.**
+* **T5. `bothfull` — ⛔ INVALID ON THE TARGET, DO NOT BANK (measured 2026-12-01).** The
+  −8,696 B was real but is bought with corrupted data. `szbothfull/log` contains **16
+  `range check error while evaluating constants`** from `casefold_ranges.inc` — literals
+  such as `35267`, `−35332`, `−42280`, `−42319` do not fit the 16-bit element type and
+  **silently wrap**. The "exhaustively proven over all 131,072 code points" proof was run
+  **natively**, where the constants fit in 32 bits; on i8086 the table is wrong, so case
+  folding of the affected code points is wrong. The P/S half on its own (`szpsfull`, full
+  astral coverage) is **188,312 B = +4 B** — free and correct, but worth nothing on size.
+  `szpsr` (−1,300 B) trims astral coverage, which stays declined. **T5 must be rebuilt on a
+  `LongWord` table before any size credit is taken for it.**
+* **T3 + T4: LANDED 2026-12-01**, ported onto the pooled engine and re-measured as ONE
+  build: **189,562 B / DGROUP 59,382 = −1,162 B / −778 B**, 652/652 native with
+  `-Cr -Co -Ci`. The earlier −890 / −288 figures were measured against the pre-pooling
+  engine and do not add up; the bundle figure is the number.
 * **T6. Bundle T3+T4+T5 as one build, then ONE VM validation pass** covering all three **and** the
   standing debt (`-O2 -Os` never run on real hardware; builds 17–19 never run on a VM). This is the
   highest-leverage VM pass available — it retires ~10 KB of change *and* ~19 KB of unvalidated
