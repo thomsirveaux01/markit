@@ -158,6 +158,7 @@ never sum:
 | + `.HTM` extension (committed `66466f4`) | **190,724** | **0** | 60,160 | 5,376 |
 | + `blobtags` + `htmlbt` (T3+T4, one build) | **189,562** | **−1,162** | **59,382** | **6,154** |
 | + link-reference table de-managed (pooling stage 3a) | **188,092** | **−1,470** | **59,160** | **6,376** |
+| + pooling stage 3b: `FLines` / `path` / `FDelims` dynamic arrays gone | **186,972** | **−1,120** | **58,136** | **7,400** |
 
 **Re-measured by the next agent (2026-12-01), same recipe:** the `reftab` row reproduces exactly
 (`bash /root/sb.sh reftab -O2 -Os` → `size=188092 dgroup=59160`), with staged sources md5-matched to

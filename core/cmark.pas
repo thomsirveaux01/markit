@@ -98,7 +98,18 @@ type
 
   TParser = class
   private
-    FLines: array of string;
+    { The document's split lines: a raw growable array of pooled slices.
+      It used to be `array of string` - a dynamic array is a MANAGED type even
+      when its elements are not, and this one sat inside a heap-allocated class
+      instance, which is precisely the fatal shape measured in rules.md T1, on
+      top of costing a separate heap string (16-20 B of header) per line.
+      This was the last managed field in the engine. }
+    FLines: PSlice;
+    FLineCount, FLineCap: Integer;
+    { Parse's scratch parent-chain array, raw for the same reason and grown on
+      demand; see PtrArrGrow / PtrArrAt. }
+    FPath: PBlock;
+    FPathCap: Integer;
     FCurrent: PBlock;
     { raw growable arrays, not dynamic arrays: see RefArrAppend. The table
       holds no managed field at all, so the compiler emits no bookkeeping
@@ -299,6 +310,22 @@ begin
   Move(s[1], Result.p^, Result.len);
 end;
 
+{ s[start..start+len-1] copied straight into the pool; `start` is 1-based like
+  s[i]. DoSplit uses this so splitting a document allocates NOTHING outside the
+  pool - the old code stored a separate `Copy()` string per line. }
+function PoolAddSubstr(const s: string; start, len: Integer): TSlice;
+begin
+  if (len <= 0) or (start < 1) then
+  begin
+    Result.p := Nil;
+    Result.len := 0;
+    Exit;
+  end;
+  Result.len := len;
+  Result.p := PoolAlloc(len);
+  Move(s[start], Result.p^, len);
+end;
+
 { The array of slices is addressed by BYTE OFFSET rather than as a Pascal array:
   a declared `array[0..N] of TSlice` would put a hard ceiling on the number of
   lines in a block and would raise a range error under the native -Cr build that
@@ -311,6 +338,38 @@ end;
 procedure SlicePut(base: PSlice; i: Integer; const s: TSlice);
 begin
   PSlice(PChar(base) + LongInt(i) * SizeOf(TSlice))^ := s;
+end;
+
+{ A raw growable array of pointers, addressed by BYTE OFFSET for exactly the
+  reason given above for slices: a declared `array[0..N] of PBlock` would either
+  cap the container nesting depth or raise a range error under the native -Cr
+  conformance build. }
+function PtrArrAt(base: PBlock; i: Integer): PBlock;
+begin
+  Result := PBlock(PPointer(PChar(base) + LongInt(i) * SizeOf(PBlock))^);
+end;
+
+procedure PtrArrPut(base: PBlock; i: Integer; v: PBlock);
+begin
+  PPointer(PChar(base) + LongInt(i) * SizeOf(PBlock))^ := Pointer(v);
+end;
+
+{ Make a raw pointer array hold at least n entries, growing geometrically so a
+  per-entry call stays O(1) amortised. Slots past the caller's count are never
+  read, so the new tail needs no initialisation. }
+procedure PtrArrGrow(var base: PBlock; var cap: Integer; n: Integer);
+var
+  ncap: Integer;
+  p: PBlock;
+begin
+  if n <= cap then Exit;
+  ncap := n;
+  if ncap < cap * 2 then ncap := cap * 2;
+  GetMem(p, LongInt(ncap) * SizeOf(PBlock));
+  if cap > 0 then Move(base^, p^, LongInt(cap) * SizeOf(PBlock));
+  if base <> Nil then FreeMem(base);
+  base := p;
+  cap := ncap;
 end;
 
 function SliceToStr(const s: TSlice): string;
@@ -1029,7 +1088,7 @@ var
   function LineAt(l: Integer): string;
   begin
     if l = 0 then Result := firstLine
-    else Result := FLines[firstLineIdx - 1 + l];
+    else Result := SliceToStr(SliceAt(FLines, firstLineIdx - 1 + l));
   end;
 
   procedure SkipST;
@@ -1182,7 +1241,7 @@ begin
   { a label may begin with a bare '[' at end of line and continue on the
     next line, so only require the first character to be '[' } 
   if (Length(firstLine) < 1) or (firstLine[1] <> '[') then Exit(0);
-  maxL := Length(FLines) - firstLineIdx;
+  maxL := FLineCount - firstLineIdx;
   curLine := 0;
   curPos := 2; { just after '[' }
   { scan the raw label across lines: until ']' (a '[' also ends it), max 1000.
@@ -1478,6 +1537,11 @@ begin
   FRefLabels := Nil;
   FRefCount := 0;
   FRefCap := 0;
+  FLines := Nil;
+  FLineCount := 0;
+  FLineCap := 0;
+  FPath := Nil;
+  FPathCap := 0;
 end;
 
 destructor TParser.Destroy;
@@ -1504,14 +1568,23 @@ begin
     them. } 
   PoolReset;
   RefArrFree(FRefs, FRefLabels, FRefCount, FRefCap);
+  { the line array and the scratch path array are raw: release them by hand.
+    Both are re-grown by the next Parse. }
+  if FLines <> Nil then FreeMem(FLines);
+  FLines := Nil;
+  FLineCount := 0;
+  FLineCap := 0;
+  if FPath <> Nil then FreeMem(FPath);
+  FPath := Nil;
+  FPathCap := 0;
 end;
 
 procedure TParser.DoSplit(const AText: string);
 var
-  i, start, cnt: Integer;
+  i, start: Integer;
   c: Char;
 begin
-  cnt := 0;
+  FLineCount := 0;
   start := 1;
   i := 1;
   while i <= Length(AText) do
@@ -1519,9 +1592,8 @@ begin
     c := AText[i];
     if (c = #10) or (c = #13) then
     begin
-      SetLength(FLines, cnt + 1);
-      FLines[cnt] := Copy(AText, start, i - start);
-      Inc(cnt);
+      SliceArrAppend(FLines, FLineCount, FLineCap,
+        PoolAddSubstr(AText, start, i - start));
       if (c = #13) and (i + 1 <= Length(AText)) and (AText[i+1] = #10) then
         Inc(i);
       start := i + 1;
@@ -1529,10 +1601,8 @@ begin
     Inc(i);
   end;
   if start <= Length(AText) then
-  begin
-    SetLength(FLines, cnt + 1);
-    FLines[cnt] := Copy(AText, start, Length(AText) - start + 1);
-  end;
+    SliceArrAppend(FLines, FLineCount, FLineCap,
+      PoolAddSubstr(AText, start, Length(AText) - start + 1));
 end;
 
 { Open the appropriate block(s) as children of parent, given content S
@@ -1749,7 +1819,6 @@ var
   i: LongInt;
   line: string;
   doc: PBlock;
-  path: array of PBlock;
   s: string;
   k, last, pn, pi, sc, nc: Integer;
   b, p: PBlock;
@@ -1760,15 +1829,18 @@ begin
   { FreeTree resets the pool AND the reference table } 
   FreeTree;
   DoSplit(AText);
+  { the scratch path array is grown on demand from here on; start it off big
+    enough for the common shallow document so the per-line call is a compare. }
+  PtrArrGrow(FPath, FPathCap, 16);
 
   doc := NewBlock(btDocument, 1);
   Root := doc;
   FCurrent := doc;
   refdefSkip := 0;
 
-  for i := 1 to Length(FLines) do
+  for i := 1 to FLineCount do
   begin
-    line := FLines[i - 1];
+    line := SliceToStr(SliceAt(FLines, i - 1));
     { skip continuation lines of a multi-line link reference definition }
     if refdefSkip > 0 then
     begin
@@ -1780,12 +1852,12 @@ begin
     pn := 0;
     p := FCurrent;
     while p <> Nil do begin Inc(pn); p := p^.parent; end;
-    SetLength(path, pn);
+    PtrArrGrow(FPath, FPathCap, pn);
     pn := 0;
     p := FCurrent;
-    while p <> Nil do begin path[pn] := p; Inc(pn); p := p^.parent; end;
+    while p <> Nil do begin PtrArrPut(FPath, pn, p); Inc(pn); p := p^.parent; end;
     { path[0] = FCurrent, path[last] = doc }
-    last := High(path);
+    last := pn - 1;
     s := line;
     sc := 1; { absolute (1-based) column where s starts }
     k := last; { index of first non-matching container (default: all match) }
@@ -1793,7 +1865,7 @@ begin
       open after a blank line closed the paragraph inside it); include it. }
     for pi := last - 1 downto 0 do
     begin
-      b := path[pi];
+      b := PtrArrAt(FPath, pi);
       if b^.bt = btBlockQuote then
       begin
         if MatchesBlockQuote(s) then
@@ -2031,23 +2103,23 @@ begin
         { lazy continuation: the paragraph continues }
         AddLine(FCurrent, s);
       end
-      else if (path[k]^.bt = btListItem) and (path[k + 1]^.bt = btList) and
+      else if (PtrArrAt(FPath, k)^.bt = btListItem) and (PtrArrAt(FPath, k + 1)^.bt = btList) and
               not IsThematicBreak(s) and
-              StartsCompatibleMarker(path[k + 1], s) then
+              StartsCompatibleMarker(PtrArrAt(FPath, k + 1), s) then
       begin
         { sibling item: close the current item, open a new one in the same list }
-        OpenNewItemInList(path[k + 1], s, sc, i);
+        OpenNewItemInList(PtrArrAt(FPath, k + 1), s, sc, i);
       end
       else
       begin
         { close path[k] and everything below it; the new block opens in
           path[k]'s parent. A non-matching ITEM also closes its list (a list
           can only contain items), so pop to the list's parent. }
-        b := path[k];
+        b := PtrArrAt(FPath, k);
         if b^.bt = btListItem then
-          FCurrent := path[k + 2]
+          FCurrent := PtrArrAt(FPath, k + 2)
         else
-          FCurrent := path[k + 1];
+          FCurrent := PtrArrAt(FPath, k + 1);
         OpenNewBlocks(FCurrent, s, sc, i);
       end;
     end;
@@ -2769,8 +2841,11 @@ private
   FSource: string;
   FRoot: PInline;
   FBuf: string;
-  FDelims: array of PInline;
-  FDelimCount: Integer;
+  { NOTE: this class used to keep `FDelims: array of PInline` + `FDelimCount`,
+    appended to on every delimiter run and NEVER READ by anything. It was a
+    managed dynamic array (dynamic arrays are managed even when their element
+    type is not) living in a heap-allocated class instance - i.e. exactly the
+    T1 fault shape - and it cost a SetLength per delimiter run. Deleted. }
   { borrowed from the owning parse, never copied: the table outlives every
     inline parser the parse creates } 
   FRefs: PLinkRef;
@@ -2831,8 +2906,6 @@ begin
   FRefCount := ARefCount;
   FNoLinks := False;
   FBuf := '';
-  FDelimCount := 0;
-  SetLength(FDelims, 0);
   FRoot := NewInline(itText, '');
 end;
 
@@ -3332,9 +3405,6 @@ begin
   if canClose then d^.url := SliceWithChar(d^.url, '1')
   else d^.url := SliceWithChar(d^.url, '0');
   AppendInline(FRoot, d);
-  SetLength(FDelims, FDelimCount + 1);
-  FDelims[FDelimCount] := d;
-  Inc(FDelimCount);
   Result := j;
 end;
 
