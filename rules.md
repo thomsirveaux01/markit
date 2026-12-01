@@ -158,6 +158,37 @@ verified **byte-identical to build 20's** on MS-DOS 3.3. Pre-deploy backup
 user's physical hardware either** - see *Deploy workflow* and **T21**. The prior line is kept for the
 record:
 
+**BATCH A (measure-only) IS DONE** (2026-12-01, one container session; no code change, no image write,
+no deploy, guest stack shut down afterwards). All four measurements landed. The headline: **the entity
+table really is paid for twice, and the second copy is 18,608 bytes of heap** - see **T24**.
+
+| measurement | result |
+|---|---|
+| entity blob literal in DGROUP (`_$CMARK$_Ld1$strlab`) | **18,604 B** |
+| `ENT_DATA` itself in DGROUP | **4 B** - a far pointer, *not* the table |
+| heap consumed at startup by the copy (measured on target) | **18,608 B** |
+| MemAvail at app start, bare DOS 3.3 / 640 KB (instrumented build) | **409,116 B** |
+| identical build with the entity initializer emptied | **427,724 B** -> delta **18,608 B** |
+| MemAvail after loading + parsing `SAMPLE.MD` (5,408 B, 130 lines) | **401,432 B** -> the document costs **7,684 B** (1.42x its file size) |
+| MemAvail after a full HTML export | **391,408 B** with `MaxAvail` **351,028 B** -> ~40 KB fragmented during export |
+| peak stack used (load + full export of `SAMPLE.MD`) | **1,404 B** of the 16,384 B stack |
+| stack allocated (`___stack`) - and it is **NOT inside DGROUP** | **16,384 B** |
+| BSS total, and the three big buffers | **15,218 B**, of which `Shadow` 4,000 + `RealBuf` 4,000 + `ReadBuf` 4,096 = **12,096 B** |
+| export produced by the harness | `C:\OUT1.HTM` **5,993 B** = the known-good size |
+
+**A structural correction that re-prices two items: the 16 KB stack is NOT part of DGROUP.** Summing the
+build-21 map's segment extents gives DATA 4,768 + RODATA 22,488 + BSS 15,218 = **42,474 B**, which is
+the linker's reported **DGROUP 42,508** (34 B of alignment); `STACK` is a **separate** 16,384-byte
+segment at `29FC:0000` and `HEAP` is declared 0 and grown at startup. So the ledger's "headroom" column
+is *near-data only*. Consequence: **T13 (`-Cs8192`) buys conventional RAM but zero DGROUP**, and **T24
+buys heap - i.e. document capacity - but zero DGROUP**. Neither moves the number the ledger tracks;
+both move the number that actually limits document size, which has always been the stated #1 constraint.
+
+**The user has run build 21 on their own 86Box VM (4.77 MHz 8088, 640 KB RAM, MS-DOS 6.22): it loads and
+exports HTML correctly.** First time that configuration - the one whose reported hang was never
+reproduced outside the container - has been exercised with a passing result. The two-VM checklist and
+the physical machines remain open (**T21**).
+
 **BUILD 20 WAS DEPLOYED** (2026-12-01, on the user's explicit word). `APP_BUILD` 19 -> 20; the floppy
 carries `MARKIT.EXE` 185,304 B (md5 `034cb2c506b0185ca72d9fe1c1ef49b5`); image md5
 `3bd1fa46ad167e100ad4a7dcf7f385dd`. The rebuild from the committed source is **byte-identical** to the
@@ -907,6 +938,46 @@ error but does stop. **`container exec -i` is REQUIRED when piping a file in**, 
     `AUTOEXEC.BAT` and boot.** Keystrokes *into the running app* (menu navigation, browser) worked
     first-try throughout, so the flakiness is at the COMMAND.COM line-edit level specifically.
 
+85. **In the LARGE model a typed pointer is NEAR: `pw := Ptr(seg,ofs); pw^ := x` writes DS (DGROUP), not
+    the segment named.** A stack-canary probe did exactly this - it "filled the stack" and instead
+    overwrote the low 16 KB of the data segment, and the export then failed with an engine exception that
+    looked like a product bug. Use `Mem[seg:ofs]` / `MemW[seg:ofs]` for absolute addresses (note the
+    **colon** - `MemW[seg,ofs]` is a syntax error), or a `{$F+}` far pointer type. Signature of this
+    class of bug: the program survives, and a later feature that reads a table dies.
+86. **A stack canary must cover offset 0, and interrupts make the reading conservative.**
+    `while ofs >= 2 do ... Dec(ofs,2)` never writes offset 0, so a scan starting at 0 reported "16,294 of
+    16,384 bytes used" - pure artifact. Start the scan at 2. Interrupt frames land just below SP, i.e.
+    shallower than the app's deepest frame, so they can only over-estimate. And the probe's own logging
+    call is ~380 B deep: subtract that floor, do not report it as app stack usage.
+87. **`mdel` prompts before deleting and reads the answers from the piped script**, swallowing every
+    later line - a staging script silently did nothing after the `mdel`. Always `mdel ... </dev/null`.
+    Same failure family as gotcha 68.
+88. **`mcopy` refuses to overwrite an existing file and prints nothing** (AUTOEXEC.BAT was left at 1 byte
+    twice, and the run looked staged). Use `mcopy -o`. And **every** mtools command needs `-i <image>`;
+    without it the failure is `Drive '::' not supported`.
+89. **There is no `MEM.COM` on the guest C:, and `CHKDSK` on the 32 MB FAT16 image takes over 60 s** - it
+    ate a whole boot cycle sitting in `AUTOEXEC.BAT`. Get RAM size from the BIOS word `0040:0013` via the
+    memory-read API (no code needed; it reads 640 KB) and free memory from `MemAvail` inside the program.
+    Never put `CHKDSK` in a batch file that other steps depend on.
+90. **Native heap introspection is a dead end for "did the RTL copy this string"** - `heaptrc`'s
+    `GetFPCHeapStatus` has different field names than expected, its leak report prints nothing for a
+    string finalised at unit exit, and `GetHeapStatus` will not compile. **Measure on the target
+    instead**: build one source twice, the second time with the table's initializer emptied
+    (`ENT_DATA: string = '';`), and diff `MemAvail` at the first line of `main`. That isolates the copy
+    exactly, including allocator overhead, for one boot. This A/B is the reusable pattern for any
+    "is this table being copied at startup?" question.
+91. **`-al` (asm listing) does not work in this container** - it fails with `Util wlib not found`, and
+    installing binutils is not permitted. Read the **map** instead: a typed-const `string` appears as a
+    4-byte pointer symbol plus a separate `_$UNIT$_LdN$strlab` RODATA blob of the literal's size, which
+    is the fingerprint of the startup copy. Also `-oNAME.EXE` takes no space (gotcha 83).
+92. **Do not write a patcher that string-patches another patcher.** Three edits silently did nothing
+    because the inner file stores `\'` escapes the outer search string did not contain, and an assert
+    that fired *before* the write left the old source in place - so the rebuild "succeeded" and changed
+    nothing. Verify the generated file (grep for the new text), never the patcher's exit code. Two
+    off-by-one bugs in the same instrument (a fill loop that skipped offset 0, and `Copy(s,4,..)` on a
+    `/EX=name` switch whose value starts at 5) each cost a full boot cycle for the same reason: the
+    probe reported a plausible number instead of the intended one.
+
 ### Container gotchas (all hit and worked around)
 1. **GNU `tar` is broken under Rosetta-in-container** (ENOSYS) — extract with Python `tarfile`
    (`filter="fully_trusted"`) or on the host. `apt`/coreutils/Python are fine.
@@ -1415,16 +1486,21 @@ attribute a delta, which is the failure mode this project has hit repeatedly.
 
 | batch | contents | why together | cost | gate |
 |---|---|---|---|---|
-| **A — measure only, ship nothing** | T24 verify the `ENT_DATA` duplicate in the link map · T3 investigate the three 4 KB BSS buffers · T13 stack high-water mark · T2 resident footprint via `MEM` | all four are **measurement, zero code change**, and their results *decide* whether Batches C and D are worth doing and in what order. Do A first or C/D risk optimising the wrong thing. | 1 container session, **no image writes, no deploy** | numbers recorded in the ledger |
+| ~~**A — measure only, ship nothing**~~ **DONE 2026-12-01** | T24 · **T27** (the three BSS buffers - this plan's original "T3" label was wrong: T3 is `blobtags`, which landed) · T13 · T2 | all four are **measurement, zero code change**, and their results *decide* whether Batches C and D are worth doing and in what order. | **done: 1 container session, no image writes, no deploy** | **met - numbers under *Current state*** |
 | **B — correctness + the debt build 21 already owes** | T25 `IsPunctOrSymbolCP` 16-bit param (**+9,120 B**, your money call) · T26 root-cause the U+A600 native-vs-i8086 fold divergence · T21 the two-VM + physical-hardware checklist | these are the bugs the **native 652/652 gate structurally cannot see** (native `Integer` is 32-bit). They share one hardware/VM validation pass, and T21 is owed by build 21 regardless - folding it in makes the pass free. **Needs you to name the VMs and grant a hands-off keyboard window.** | 1 VM + hardware pass | flanking tests, fold parity native↔i8086, full-feature checklist |
-| **C — data/RAM format** | T24 fix (if A confirms it, **~18.6 KB RAM** - the biggest single prize left) · T8 bit-pack the 12-bit entity header (~−1,062 B) · T3 shrink the BSS buffers (up to −12 KB RAM) | all of it changes **DGROUP layout**, so all of it is validated by the same DGROUP/resident-size measurement and the same entity + case-fold differential proofs. One rebuild, one guest pass. | 1 guest pass + 1 deploy if you want it | DGROUP delta, 2,125-entity decode parity, fold parity |
+| **C — data/RAM format** | T24 fix (**A confirmed it: 18,608 B of heap** - the biggest single prize left) · T8 bit-pack the 12-bit entity header (~−1,062 B) · T27 shrink the BSS buffers (measured 12,096 B in `Shadow`/`RealBuf`/`ReadBuf`) | all of it changes **DGROUP or the startup heap**, so all of it is validated by the same DGROUP + MemAvail-at-start measurement and the same entity and case-fold differential proofs. One rebuild, one guest pass. | 1 guest pass + 1 deploy if you want it | DGROUP delta, **MemAvail-at-start delta**, 2,125-entity decode parity, fold parity |
 | **D — pure code dedup, zero behaviour change** | T9 sequential appends (**all 14 members or nothing**, −1,167 B) · T10 `TryRefDefAt` unification (−2,064 B, must pass spec 210) · T11 HTML grammar unification (≈−5,700 B, mind the `ScanHtmlEnd` i+1/i/i+2 branches) · T15 remaining half (drop `on E: TObject`; de-class already landed) | no behaviour change by construction, so **652/652 native is a sufficient gate** and no VM pass is needed. Bundle them: they are mechanical, independent, and each individually too small to justify its own build. | 1 build, native gate only, **no guest pass needed** | 652/652 with `-Cr -Co -Ci` |
 | **E — parked** | T4 telemetry behind a switch (**you deferred it**) · T22 options menu · T17 hand-rolled cmdline · T20 export progress · T23 housekeeping | conditional, declined or user-deferred. Touch only on an explicit order. | — | — |
 
-**Run order A → B → C → D.** A is free information that re-sizes C and D. B is correctness and build 21
-owes the hardware pass anyway. Then C and D each cost exactly one pass and must not be merged.
-**D is the only batch that needs no guest time**, so it is the right filler whenever the container or
-the GPU is busy with something else.
+**Was A → B → C → D. A is DONE, so the recommended order is now C → D → B.**
+* **C first** - A proved the duplication is real and measured it at 18,608 B of heap, and A measured the
+  stack high-water at 1,404 B of 16,384, which also de-risks T13's `-Cs8192`. C's headline item needs no
+  further measuring, and T27's buffer work can now be argued against a measured 12,096 B instead of an
+  estimate.
+* **D second** - no guest time at all, so it is the right filler whenever the container or GPU is busy.
+* **B last** - correctness, not size; it needs the user to name VMs and grant a hands-off keyboard
+  window. The user's own 86Box run of build 21 (loads and exports correctly on DOS 6.22) has lowered,
+  without removing, its urgency. C and D must still never be merged.
 
 ### Phase 0 — unblock (gates everything downstream)
 * ~~**T1. Fix the 16-bit defect that kills HTML export of anything but a tiny document.**~~
@@ -1435,9 +1511,16 @@ the GPU is busy with something else.
   ⛔ Do **not** re-try: guard allocators / a custom memory manager, `NewBlock`/`FreeBlock` or
   `TInline` record reshaping, pre-sized arrays, `-Oo*`/codegen flags, stack resizing,
   memory-supply theories, or any "it survived, therefore it is fixed" claim.
-* **T2. Immediately after T1:** export happy path end-to-end on a VM, and **measure the entity-repack
-  RAM win** banked arithmetically in build 17 (~101 KB, still unmeasured) plus the in-guest resident
-  footprint. **Record the VM's `CONFIG.SYS` with every RAM number.**
+* **T2. Resident footprint MEASURED 2026-12-01** (container, bare MS-DOS 3.3, 640 KB per `0040:0013`,
+  **no CONFIG.SYS on the guest** - so these are clean bare-DOS figures). `MemAvail` at the first line of
+  `main` = **409,116 B** for the instrumented build (166,986 B = shipping +3,008 B, so the shipping
+  figure is about 412 KB). Loading and parsing `SAMPLE.MD` (5,408 B) costs **7,684 B of heap = 1.42x the
+  file size**. After a full export `MemAvail` is 391,408 B but `MaxAvail` only 351,028 B - **~40 KB
+  fragmented by the export**, the first hard evidence that the export's allocation pattern fragments the
+  heap (relevant to T20 and to any "document too large" work). Static footprint from the map: loadable
+  image 156,746 B + BSS 15,218 B + stack 16,384 B = **~187 KB** before the heap grows. **Still open: the
+  two-VM checklist and the user's machines (T21)** - though the user has since run build 21 successfully
+  on a 4.77 MHz 8088 / 640 KB / DOS 6.22 86Box VM, and `MEM` does not exist on the guest C: (gotcha 89).
 
 ### T1 and the master to-do — overlap and re-sequencing
 **The fix (B1) is not a new item - it IS T14.** Mapping, so nobody does this work twice:
@@ -1551,15 +1634,32 @@ narrower signed type on i8086, but that is a **hypothesis, not a measurement** �
 guest export of `sample.md` is byte-identical to build 20. Tracked as **T26**.
 
 ### Phase 4 — RAM (the real constraint)
-* **T24. (NEW, 2026-12-01) `ENT_DATA` is a managed `string` — switching it to `PChar` should drop the
-  ~18.6 KB DGROUP copy plus its startup initialisation.** The entity blob is now 18,595 B of RODATA in
-  DGROUP, but it is declared as a `string`, so the compiler emits a runtime initialisation and the
-  constant may be **copied into a heap/global string at startup on top of the constant itself**. If that
-  copy exists, this is the **single biggest remaining conventional-RAM item (~18.6 KB)** — bigger than
-  every code item left combined. **UNVERIFIED HYPOTHESIS:** confirm it in the link map / DGROUP layout
-  FIRST (look for the blob appearing twice, and for an init that calls `fpc_char_to_ansistr` or a
-  `DATA_INIT` for it) before spending any time on it. If it is real, the fix is a `PChar`/`^const`
-  accessor plus the length-driven walk that already exists.
+* **T24. `ENT_DATA` is a typed-const `string`, so the entity table is paid for TWICE - CONFIRMED AND
+  MEASURED 2026-12-01 (Batch A); the fix is worth ~18.6 KB of heap.** The hypothesis was right that
+  there are two copies and wrong about where they are. The build-21 map shows `TC_$CMARK_$$_ENT_DATA`
+  is **4 bytes** (a far pointer, not the table) plus a separate **`_$CMARK$_Ld1$strlab` = 18,604 B**
+  RODATA literal in the same unit - the exact signature of `ENT_DATA: string = '<literal>'` in a `const`
+  section under `{$H+}`: the literal stays in DGROUP as RODATA **and** `fpc_char_to_ansistr` copies it
+  to the heap at unit initialisation. **Measured on the target**, two builds of one source differing
+  only in that initializer: `MemAvail` at the first line of `main` = **409,116 B** with the blob vs
+  **427,724 B** with `ENT_DATA: string = ''` -> **the copy costs 18,608 B of heap**. The table's price
+  today is 18,604 B of DGROUP **+** 18,608 B of heap = **37,212 B**.
+  **What the fix buys and does not buy:** pointing at the literal (a `PChar`/`^const` accessor over the
+  length-driven walk that already exists) deletes the **heap** copy -> **+18,608 B of heap, i.e.
+  document capacity**, with DGROUP unchanged because the RODATA stays. A second step exists if near-data
+  headroom ever becomes the binding constraint again (emit the blob into the code segment so the 18.6 KB
+  leaves DGROUP), but headroom is 23,028 B so that is not worth doing now. Gate: DGROUP + MemAvail-at-
+  start + the 2,125-entity decode parity proof. Do it in Batch C, not bundled with Batch D.
+* **T27. (NEW, 2026-12-01, measured by Batch A) The three big BSS buffers are 12,096 B of the 15,218 B
+  BSS** - `dos/markit.pas` lines 205-206 and 312: `Shadow: array[0..CELLS-1] of TCell` (4,000 B, the
+  frame we want on screen), `RealBuf: array[0..CELLS-1] of TCell` (4,000 B, the mirror of what is
+  actually in video memory that the differential `FlushVideo` diffs against) and `ReadBuf:
+  array[0..4095] of Byte` (4,096 B). Cheapest by far: **`ReadBuf` is transient** - live only inside
+  `ReadFileAll`/`WriteFileAll` - so taking it from the heap for the duration of a file operation returns
+  **4,096 B of DGROUP permanently** for one allocation on a cold path. **`RealBuf` is the one to leave
+  alone**: removing it means reading MMIO per cell at `$B800`/`$B000`, and the code comment records that
+  the 8088 MMIO path is exactly what made typing crawl - do not "optimise" it without measuring on an
+  8088. Price all of this in DGROUP, and note a mono adapter needs both buffers.
 * **T25. (NEW, 2026-12-01) Fix BUG N1 — `IsPunctOrSymbolCP` 16-bit `Integer` parameter. Costs +9,120 B.**
   Real target-only correctness bug (emphasis flanking wrong above U+7FFF; 307 compiler warnings prove
   the dead comparisons). **Measured: there is no cheap version** — both `LongInt` and `LongWord` cost
@@ -1570,8 +1670,17 @@ guest export of `sample.md` is byte-identical to build 20. Tracked as **T26**.
   logs byte-identical). First step is already written: build `<scratchpad>/utf8probe.pas` for i8086 and
   run it — it separates decode from encode in one boot. Likely a 16-bit intermediate in the UTF-8
   assembly; **hypothesis only**. Size cost unknown until diagnosed.
-* **T13. Stack high-water probe, then `-Cs8192` / `{$M}`: ~+8 KB conventional RAM** (size-audit item 3).
-  After T12. The engine recurses and keeps fixed stacks (`array[0..200]`) — find the high-water mark, don't guess.
+* **T13. Stack high-water MEASURED 2026-12-01: 1,404 B of the 16,384 B stack -> `-Cs8192` is safe with
+  ~5.8x margin, and it buys conventional RAM, NOT DGROUP.** Canary-filled the unused stack below `main`
+  and scanned it after loading *and* fully exporting `SAMPLE.MD`: **380 B** at start (that is the probe's
+  own logging call - the measurement floor), **838 B** after load+parse, **1,404 B** after a full HTML
+  export. The stack is a separate 16,384-byte `STACK` segment and is **not inside DGROUP**, so `-Cs8192`
+  returns ~8 KB of conventional RAM and moves the ledger's DGROUP column by exactly 0 (correction under
+  *Current state*). Caveats before pulling the trigger: one 130-line document was measured, and depth is
+  driven by nesting - block nesting plus `ScanLabelEnd`, which keeps three `array[0..200]` frames (~804 B)
+  in one activation; interrupt frames land below SP so they can only inflate the reading.
+  **Recommendation: `-Cs8192`, not `-Cs4096`**, and re-measure on a deeply nested document before ever
+  going below 8 KB.
 * **T14. Document-buffer pooling** (size-audit item 4) — one heap string per line is ~16–20 B/line of
   pure overhead and is what caps document size on 640 KB. Biggest RAM win, biggest effort, **own
   project**. **COMPLETE 2026-12-01** - stages 1-3c landed; the engine emits no managed-type bookkeeping and no dynamic array — this is the export fix; see *Current state (2026-12-01)*.
