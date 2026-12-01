@@ -1795,6 +1795,7 @@ var
   data: string;
   i, start: Integer;
   crlf, lfcount: Integer;
+  nlines, li: Integer;
 begin
   if not ReadFileAll(path, data) then
   begin
@@ -1804,8 +1805,35 @@ begin
   end;
   EditIdx := -1;
   MaxLenCache := -1;
-  SetLength(Lines, 0);
-  SetLength(LineDirty, 0);
+  { Count the lines FIRST, then size both arrays once. The loop below always
+    produces exactly (line breaks + 1) lines - the segment after the last break
+    becomes a line even when it is empty - so nlines is exact, not a guess, and
+    it is always >= 1, which is why the old "if Length(Lines) = 0 then make one
+    empty line" repair is gone: it had become unreachable.
+    Growing with SetLength(+1) per line asked the heap for a new array and
+    copied every pointer already in it, once PER LINE: O(n^2) pointer traffic,
+    and each growth held the old and the new array at the same time. On a
+    2,050-line document that churn was part of what pushed the export path over
+    the cliff. AddLine itself also bumped DocRev and EditIdx per line; the
+    equivalent is done once below. }
+  nlines := 1;
+  i := 1;
+  while i <= Length(data) do
+  begin
+    if (data[i] = #13) or (data[i] = #10) then
+    begin
+      Inc(nlines);
+      if (data[i] = #13) and (i < Length(data)) and (data[i+1] = #10) then
+        Inc(i, 2)
+      else
+        Inc(i);
+    end
+    else
+      Inc(i);
+  end;
+  SetLength(Lines, nlines);
+  SetLength(LineDirty, nlines);
+  li := 0;
   start := 1;
   i := 1;
   crlf := 0; lfcount := 0;
@@ -1815,27 +1843,27 @@ begin
     begin
       if (data[i] = #13) and (i < Length(data)) and (data[i+1] = #10) then
       begin
-        AddLine(Copy(data, start, i - start));
+        Lines[li] := Copy(data, start, i - start);
         Inc(crlf);
         Inc(i, 2);
       end
       else
       begin
-        AddLine(Copy(data, start, i - start));
+        Lines[li] := Copy(data, start, i - start);
         Inc(lfcount);
         Inc(i);
       end;
+      LineDirty[li] := True;
+      Inc(li);
       start := i;
     end
     else
       Inc(i);
   end;
-  AddLine(Copy(data, start, Length(data) - start + 1));
-  if Length(Lines) = 0 then
-  begin
-    SetLength(Lines, 1);
-    Lines[0] := '';
-  end;
+  Lines[li] := Copy(data, start, Length(data) - start + 1);
+  LineDirty[li] := True;
+  { Same net effect AddLine had per line: one revision bump per line. }
+  Inc(DocRev, nlines);
   UseCRLF := (crlf >= lfcount);
   CurFile := path;
   CurLine := 0; CurCol := 0;
@@ -1872,6 +1900,7 @@ var
   eol: string;
   i: Integer;
   need, have, extra: LongInt;
+  pos, ll, elen: Integer;
 begin
   Result := False;
   eol := #10;
@@ -1912,11 +1941,31 @@ begin
       Exit;
     end;
   end;
-  data := '';
-  for i := 0 to High(Lines) do
+  { Build the file image at EXACTLY the length the pre-flight just computed,
+    instead of `data := data + Lines[i]`: that concatenation reallocated and
+    copied the whole document for every line (O(n^2) - 23 MB of copying for a
+    2,050-line document) and, because the copy is made BEFORE the old string is
+    released, it needed nearly twice the document size at the worst possible
+    moment. `need` is already the exact total, so this is one allocation. }
+  SetLength(data, need);
+  if need > 0 then
   begin
-    data := data + Lines[i];
-    if i < High(Lines) then data := data + eol;
+    pos := 1;
+    elen := Length(eol);
+    for i := 0 to High(Lines) do
+    begin
+      ll := Length(Lines[i]);
+      if ll > 0 then
+      begin
+        Move(Lines[i][1], data[pos], ll);
+        Inc(pos, ll);
+      end;
+      if i < High(Lines) then
+      begin
+        Move(eol[1], data[pos], elen);
+        Inc(pos, elen);
+      end;
+    end;
   end;
   Result := WriteFileAll(path, data);
   if Result then

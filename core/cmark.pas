@@ -413,6 +413,22 @@ begin
   PSlice(PChar(base) + LongInt(i) * SizeOf(TSlice))^ := s;
 end;
 
+{ Growth policy for the hand-grown arrays: needed + 25 %, never doubling.
+  Doubling is the reflex, and on this target it is the wrong one: it guarantees
+  that the single largest request the program ever makes is TWICE the memory it
+  actually needs, on a heap with only a few kilobytes left. 25 % slack keeps the
+  realloc count logarithmic (about 23 for 2,050 entries, ~60 KB of copying in
+  total - nothing) while cutting the worst-case request to a quarter over the
+  need, and unlike a fixed step size it never over-allocates a small array by a
+  large factor (a 17-line paragraph gets 28 slots, not 272). Defined before
+  every caller: PtrArrGrow, SliceArrAppend and RefArrAppend all use it. }
+function GrowCap(n, cap: Integer): Integer;
+begin
+  if n < 16 then n := 16;
+  Result := n + (n div 4) + 8;
+  if Result <= cap then Result := cap + 1;   { cannot happen; belt and braces }
+end;
+
 { A raw growable array of pointers, addressed by BYTE OFFSET for exactly the
   reason given above for slices: a declared `array[0..N] of PBlock` would either
   cap the container nesting depth or raise a range error under the native -Cr
@@ -436,8 +452,7 @@ var
   p: PBlock;
 begin
   if n <= cap then Exit;
-  ncap := n;
-  if ncap < cap * 2 then ncap := cap * 2;
+  ncap := GrowCap(n, cap);      { growth policy lives in GrowCap }
   GetMem(p, LongInt(ncap) * SizeOf(PBlock));
   if p = Nil then
   begin
@@ -463,6 +478,47 @@ begin
   end;
 end;
 
+{ Join content slices with #10 between them, in ONE pass: the total length is
+  summed first so the result string is allocated exactly once. The loop this
+  replaces built the same string as `txt := txt + SliceToStr(...)` per line,
+  which reallocates and copies the whole accumulator for every line - O(n^2).
+  On the ladder document (one paragraph of 2,050 soft-wrapped lines) that was
+  ~23 MB of copying on a machine with no memory to spare, and the repeated
+  realloc churn was itself a peak-memory hazard: the copy exists BEFORE the old
+  string is freed, so the transient need was twice the final length. A nil or
+  empty slice contributes nothing, exactly as SliceToStr returned ''. }
+function JoinSlicesNL(arr: PSlice; count: Integer): string;
+var
+  total, pos: LongInt;
+  s: TSlice;
+  i: Integer;
+begin
+  total := 0;
+  for i := 0 to count - 1 do
+  begin
+    if i > 0 then Inc(total);
+    s := SliceAt(arr, i);
+    if (s.p <> Nil) and (s.len > 0) then Inc(total, s.len);
+  end;
+  SetLength(Result, total);
+  if total = 0 then Exit;
+  pos := 1;
+  for i := 0 to count - 1 do
+  begin
+    if i > 0 then
+    begin
+      Result[pos] := #10;
+      Inc(pos);
+    end;
+    s := SliceAt(arr, i);
+    if (s.p <> Nil) and (s.len > 0) then
+    begin
+      Move(s.p^, Result[pos], s.len);
+      Inc(pos, s.len);
+    end;
+  end;
+end;
+
 procedure SliceArrAppend(var arr: PSlice; var count, cap: Integer; const s: TSlice);
 var
   ncap: Integer;
@@ -470,7 +526,7 @@ var
 begin
   if count >= cap then
   begin
-    if cap <= 0 then ncap := 4 else ncap := cap * 2;
+    ncap := GrowCap(count + 1, cap);
     GetMem(p, LongInt(ncap) * SizeOf(TSlice));
     if p = Nil then
     begin
@@ -520,7 +576,7 @@ var
 begin
   if count >= cap then
   begin
-    if cap <= 0 then ncap := 4 else ncap := cap * 2;
+    ncap := GrowCap(count + 1, cap);
     GetMem(rp, LongInt(ncap) * SizeOf(TLinkRef));
     if rp = Nil then
     begin
@@ -635,6 +691,30 @@ end;
 procedure AddLine(B: PBlock; const ALine: string);
 begin
   SliceArrAppend(B^.content, B^.contentCount, B^.contentCap, PoolAddStr(ALine));
+end;
+
+{ The same, but taking bytes that are ALREADY in the pool: the block content
+  slice points straight at them instead of copying them a second time. Used for
+  a paragraph-continuation line that container matching left untouched, which is
+  the common case - and the one that matters, because it is every line of a long
+  plain document. Without it the document text is held twice: once as the
+  DoSplit pool copy and again as the per-block content copy (22.5 KB each for the
+  2,050-line ladder document, on a heap that has no 22.5 KB to spare).
+  Lifetime is safe: the pool is append-only, no pool bytes are ever rewritten,
+  and PoolReset - which runs from FreeTree, before the next parse - frees the
+  chunks that BOTH the FLines slices and these borrowed slices point into. }
+procedure AddLineSlice(B: PBlock; const SL: TSlice);
+begin
+  SliceArrAppend(B^.content, B^.contentCount, B^.contentCap, SL);
+end;
+
+{ True when TrimLeft(S) would change S. Only the FIRST character matters:
+  TrimLeft stops at the first non-blank, so if S[1] is not blank the result is
+  S itself. Callers use this to decide whether a pool slice can be borrowed
+  instead of copied - see AddLineSlice. }
+function StartsBlank(const S: string): Boolean;
+begin
+  Result := (Length(S) > 0) and IsBlankChar(S[1]);
 end;
 
 { ===================== inline helpers ===================== }
@@ -1616,9 +1696,64 @@ end;
 
 procedure TParser.DoSplit(const AText: string);
 var
-  i, start: Integer;
+  i, start, n: Integer;
   c: Char;
 begin
+  { TWO passes, and the first one is the cheap one: count the line breaks, then
+    allocate the line array EXACTLY ONCE.
+    Growing it geometrically instead asked the allocator for 4, 8, ... 2,048 and
+    finally 4,096 six-byte records - one contiguous 24,576-byte request, issued on
+    a heap that a 2,050-line document has already ground down to a few kilobytes.
+    That single request is the allocation whose failure used to wedge the machine
+    (BUG T28), and the doubling also copied the whole array at every step. A count
+    pass costs one scan of text that is already in memory; it buys both of those
+    away and makes the line array O(n) instead of O(n squared). }
+
+  { pass 1 - count. Deliberately the SAME scan as pass 2 below (same start/end
+    bookkeeping, same CRLF rule) so the two cannot disagree about the line count. }
+  n := 0;
+  start := 1;
+  i := 1;
+  while i <= Length(AText) do
+  begin
+    c := AText[i];
+    if (c = #10) or (c = #13) then
+    begin
+      Inc(n);
+      if (c = #13) and (i + 1 <= Length(AText)) and (AText[i+1] = #10) then
+        Inc(i);
+      start := i + 1;
+    end;
+    Inc(i);
+  end;
+  if start <= Length(AText) then Inc(n);
+
+  if n <= 0 then
+  begin
+    FLineCount := 0;
+    Exit;                      { empty document: no array, no pool request }
+  end;
+
+  { pass 1b - one allocation, exactly the size needed. FreeTree cleared the old
+    array before we were called, so this is normally a fresh GetMem; the test
+    keeps a direct re-split honest. }
+  if FLineCap < n then
+  begin
+    if FLines <> Nil then FreeMem(FLines);
+    FLines := Nil;
+    FLineCap := 0;
+    GetMem(FLines, LongInt(n) * SizeOf(TSlice));
+    if FLines = Nil then
+    begin
+      CmarkOOM := True;
+      FLineCount := 0;
+      Exit;                    { no array at all: Parse bails on the flag }
+    end;
+    FLineCap := n;
+  end;
+
+  { pass 2 - fill. Written straight into the array: there is no append to do any
+    more, because the capacity is already exact. }
   FLineCount := 0;
   start := 1;
   i := 1;
@@ -1627,8 +1762,9 @@ begin
     c := AText[i];
     if (c = #10) or (c = #13) then
     begin
-      SliceArrAppend(FLines, FLineCount, FLineCap,
+      SlicePut(FLines, FLineCount,
         PoolAddSubstr(AText, start, i - start));
+      Inc(FLineCount);
       if (c = #13) and (i + 1 <= Length(AText)) and (AText[i+1] = #10) then
         Inc(i);
       start := i + 1;
@@ -1636,8 +1772,11 @@ begin
     Inc(i);
   end;
   if start <= Length(AText) then
-    SliceArrAppend(FLines, FLineCount, FLineCap,
+  begin
+    SlicePut(FLines, FLineCount,
       PoolAddSubstr(AText, start, Length(AText) - start + 1));
+    Inc(FLineCount);
+  end;
 end;
 
 { Open the appropriate block(s) as children of parent, given content S
@@ -1860,6 +1999,7 @@ var
   setextLevel: Integer;
   cur: PBlock;
   refdefSkip: Integer;
+  stripped: Boolean;
 begin
   { FreeTree resets the pool AND the reference table } 
   FreeTree;
@@ -1905,6 +2045,9 @@ begin
     { path[0] = FCurrent, path[last] = doc }
     last := pn - 1;
     s := line;
+    { Does the text still sit exactly where DoSplit put it in the pool? Set to
+      True the moment any container strip rewrites s; see AddLineSlice. }
+    stripped := False;
     sc := 1; { absolute (1-based) column where s starts }
     k := last; { index of first non-matching container (default: all match) }
     { path[0] = FCurrent may itself be a container (e.g. a list item left
@@ -1915,7 +2058,10 @@ begin
       if b^.bt = btBlockQuote then
       begin
         if MatchesBlockQuote(s) then
-          s := StripBlockQuote(s, sc, nc)
+        begin
+          s := StripBlockQuote(s, sc, nc);
+          stripped := True;
+        end
         else
         begin
           k := pi;
@@ -1928,6 +2074,7 @@ begin
         begin
           s := StripCols(s, sc, b^.padding);
           sc := sc + b^.padding;
+          stripped := True;
         end
         else
         begin
@@ -2111,6 +2258,9 @@ begin
           all leading whitespace stripped }
         if InterruptsParagraph(s, True) then
           OpenNewBlocks(FCurrent^.parent, s, sc, i)
+        else if (not stripped) and (not StartsBlank(s)) then
+          { untouched line: borrow the DoSplit pool slice instead of copying it }
+          AddLineSlice(FCurrent, SliceAt(FLines, i - 1))
         else
           AddLine(FCurrent, TrimLeft(s));
       end
@@ -2257,8 +2407,6 @@ end;
 procedure TParser.ParseInlinesInTree(B: PBlock);
 var
   c: PBlock;
-  txt: string;
-  i: LongInt;
 begin
   c := B^.firstChild;
   while c <> Nil do
@@ -2268,26 +2416,12 @@ begin
   end;
   case B^.bt of
     btParagraph:
-      begin
-        txt := '';
-        for i := 0 to B^.contentCount - 1 do
-        begin
-          if i > 0 then txt := txt + #10;
-          txt := txt + SliceToStr(SliceAt(B^.content, i));
-        end;
-        B^.inlines := ParseInlineString(txt, FRefs, FRefLabels, FRefCount);
-      end;
+      B^.inlines := ParseInlineString(
+        JoinSlicesNL(B^.content, B^.contentCount), FRefs, FRefLabels, FRefCount);
     btHeading:
-      begin
-        txt := '';
-        for i := 0 to B^.contentCount - 1 do
-        begin
-          if i > 0 then txt := txt + #10;
-          txt := txt + SliceToStr(SliceAt(B^.content, i));
-        end;
-        B^.inlines := ParseInlineString(TrimRight(txt), FRefs, FRefLabels,
-                                        FRefCount);
-      end;
+      B^.inlines := ParseInlineString(
+        TrimRight(JoinSlicesNL(B^.content, B^.contentCount)),
+        FRefs, FRefLabels, FRefCount);
   end;
 end;
 
