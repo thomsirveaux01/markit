@@ -204,7 +204,16 @@
 
 ## Current state (2026-12-02)
 
-**HEAD is at 156,448 B / DGROUP 36,194.** **Batch 5 landed on top of Batch 4: −1,918 B**, the first real
+**HEAD is at 156,340 B / DGROUP 38,198 / headroom 27,338.** **Batch 7a landed (2026-12-02): the Unicode
+P/S punctuation table is now a generated sorted range table, which FIXES BUG N1** - the 16-bit-signed
+parameter that made 4,453 code points answer "not punctuation" on the target. **−108 B app, +2,004 B
+DGROUP** (the table is 334 x 6 B of RODATA and RODATA is in DGROUP), i8086 "always false" warnings
+**307 -> 1**, then **-> 0** with the `WaitTick` fix. Proven natively over all 1,114,112 code points
+(0 mismatches) AND on MS-DOS 3.3 with a purpose-built probe (12/12, above-wall cases included).
+Gates re-run green on the shipped shape: 652/652 with `-Cr -Co -Ci`, corpus byte-identical to the
+golden (`5880fa57…`).
+
+_Superseded: _**HEAD was 156,448 B / DGROUP 36,194.** **Batch 5 landed on top of Batch 4: −1,918 B**, the first real
 size reduction since the correctness purchases, and verified **byte-identical on the target**: the
 2,050-line export still produces md5 `6d4ed0ed…` (22,655 B) and the 2,048-line golden is still
 `3d5cede5…`. Batch 6 was attempted in the same pass and **not landed** - see the findings under
@@ -356,10 +365,18 @@ never sum:
 | **+ Batch 3 export allocation-safety: 7 engine nil-guards, `CmarkOutOfMemory`, two export nets, parse-before-create, 32-bit `total`, `EXP_MEM`/`EXP_TOOBIG` (2026-12-02)** | **157,742** | **+906** | **36,208** | **29,330** |
 | **+ Batch 4 allocation peak: `DoSplit` exact-sized, `GrowCap` (+25 % not doubling), both content joins de-quadratised, content slices borrow the pool, `LoadFile` pre-size, `SaveFile` exact join - CLOSES T28 (2026-12-02)** | **158,366** | **+624** | **36,208** | **29,330** |
 | **+ Batch 5 hot-path allocations: `TryRefDefAt` reads pooled bytes instead of building a line string at 50 sites, four per-character builders made single-allocation (2026-12-02)** | **156,448** | **−1,918** | **36,194** | **29,344** |
+| **+ Batch 7a: Unicode P/S as a generated sorted range table - FIXES the 16-bit-parameter bug (2026-12-02)** | **156,340** | **−108** | **38,198** | **27,338** |
+| **+ `WaitTick` dead anti-hang bound fixed (same 16-bit-signed family, 2026-12-02)** | **156,340** | **0** | **38,198** | **27,338** |
 
 (`21a9a24` touched `tests/` and `rules.md` only - no source change, so no row.)
 
-**Session 2026-12-01/02 total: 163,978 -> 156,448 B = −7,530 B app; DGROUP 42,508 -> 36,194 = −6,314 B.**
+**Session 2026-12-01/02 total: 163,978 -> 156,340 B = −7,638 B app; DGROUP 42,508 -> 38,198 = −4,310 B.**
+**Batch 7a is the first row in this ledger that trades the two columns against each other:** −108 B of
+binary for **+2,004 B of DGROUP**, because the P/S information used to live in CODE (as comparisons)
+and now lives in DATA (a 334-entry table), and **DGROUP contains RODATA**. The trade is correct - the
+code was 2,112 B and BROKEN, the data is 2,004 B and right - but it is a trade, and it is the reason
+the headroom column went DOWN while the byte column went down too. Control rebuilt in a second fresh
+dir at exactly **156,448 / 36,194**, reproducing the Batch 5 row, so both deltas are measured.
 (Batches 1-4 are four correctness/peak purchases totalling +2,054 B on top of the −7,666 B of size work
 that preceded them in the same period.)
 **Batch 3's +906 B is the most expensive correctness purchase so far** (the estimate was +200…400) and it
@@ -1174,6 +1191,36 @@ error but does stop. **`container exec -i` is REQUIRED when piping a file in**, 
     only the missing `echo` after `&&` revealed it. Always pass `-o` and then **verify the byte count**
     with `mdir` - the guest boots either way, so a stale ladder `AUTOEXEC.BAT` is invisible until it
     corrupts the next measurement. `[MEAS 2026-12-02]`
+116. **A 16-bit SIGNED `Integer` compared against a constant above 32,767 is the recurring bug family on
+    this target, and the i8086 build log names every instance of it for free.** Three found so far, all
+    invisible natively (native `Integer` is 32-bit): `IsPunctOrSymbolCP(cp: Integer)` - 177 of 334 ranges
+    compiled away, 4,453 code points answering wrong (FIXED, Batch 7a); `WaitTick`'s `i > 60000` - the
+    anti-hang bound was ALWAYS FALSE, so a stuck timer-0 counter spun forever, contradicting its own
+    comment (FIXED, 0 bytes); and the T5 case-fold table literals silently wrapping. **The detector is
+    the warning `Comparison might be always false due to range of constant and expression`: grep for it
+    on every i8086 build and keep the count at ZERO.** It went 307 → 1 → 0 across Batch 7a and the
+    `WaitTick` fix, and that count is better evidence than any probe. Corollary: **never suppress a
+    warning in this project** - the log is an instrument, not noise. Which is why the nested-comment
+    warning in `cmarkutil.pas` was worth fixing for 0 bytes. `[MEAS 2026-12-02]`
+117. **When the compiler says a correct program is BIGGER, check whether the data wants to be a table
+    before paying.** The +9,120 B price tag on T25 was accepted as "the cost of correctness" for a day
+    and was actually the cost of one *shape*: widening a parameter re-materialises ~668 comparisons the
+    optimiser had deleted. Re-encoding the same 334 ranges as a sorted table + binary search cost
+    **−108 B app** instead, and is ~35x fewer comparisons per call. The general form: a long generated
+    comparison chain is data pretending to be code; on a 16-bit target that trade usually runs the other
+    way. **But note the trade it does make** - the table is 2,004 B of RODATA and **RODATA is in DGROUP**,
+    so it bought binary size with conventional RAM (+2,004 B DGROUP). Price both columns. `[MEAS 2026-12-02]`
+118. **⛔ REDUCING THE ENTITY SET BELOW 2,125 IS NOT AVAILABLE, AND 652/652 CANNOT BE USED AS EVIDENCE
+    ABOUT IT.** CommonMark §2.5 defines the valid entity set by reference: "`&` + any of the valid HTML5
+    entity names + `;` … `html.spec.whatwg.org/entities.json` is used as an authoritative source". Ship a
+    subset and a valid entity renders as literal text where the spec requires the character - a
+    conformance failure, not a tradeoff, and "CommonMark only" is a locked decision. **The trap: our whole
+    suite exercises only 17 entity names, of which 4 are output-side auto-escapes and 2 are negative
+    cases, so 11 real input entities are tested out of 2,125. We could delete 2,114 of them and stay
+    652/652 green.** The 11 we do test are deliberately exotic (`&HilbertSpace;`,
+    `&ClockwiseContourIntegral;`, `&DifferentialD;`, `&ngE;`), so a "keep the common ones" subset would
+    have to be curated backwards from the spec examples to keep the gate green. **User decision
+    2026-12-02: keep all 2,125 permanently; do not re-propose a subset.** `[MEAS 2026-12-02]`
 
 
 1. **GNU `tar` is broken under Rosetta-in-container** (ENOSYS) — extract with Python `tarfile`
@@ -1768,7 +1815,7 @@ the centre of gravity moved.**
 | **6** | **Structural size: the two RTL families** — **RE-SCOPED 2026-12-02, NOT landed. Both items are bigger than the plan claimed; findings below are the reason.** | **Finding 1 - the Block I/O item cannot be done by swapping entry points.** The plan assumed replacing `BlockRead`/`BlockWrite` with a cheaper RTL call would drop the Int64 chain. **`FileRead`/`FileWrite` do not exist in the FPC 3.2.2 i8086 RTL** - built as an experiment, the compiler rejects all three sites with `Identifier not found "FileRead"`. The chain is confirmed present in the map (`BLOCKREAD$file$formal$LONGINT` + `BLOCKREAD$file$formal$INT64` + `fpc_mul_int64` + `fpc_mul_qword`), so the only remaining route is **raw INT 21h AH=3Fh/40h**, which needs the DOS file handle out of FPC's file variable - and **the RTL sources are not in the container** (only `.ppu`/`.a`), so the `TFileRec` field layout cannot be verified here. Guessing a handle offset means writing through a bad pointer, which is the one thing this project never does. **Either verify the layout empirically with a guest probe (dump the file-record bytes after `Reset` and identify the handle by its value) or replace the whole file layer with raw interrupts including its own error mapping.** |
 | | | **Finding 2 - the dynarray item is much bigger than "17 referrers", and `Lines` cannot become a fixed array.** Re-measured on the current source: **`Lines` has 74 referrers, `LineDirty` 22, `BFiles`/`BDirs` 27, and there are 27 `SetLength` sites** - not 17. The family is 4 helpers (`fpc_dynarray_clear`, `_high`, `_incr_ref`, `_setlength`) and is **all-or-nothing**: converting some arrays saves exactly 0 B while any one remains. And a fixed array is not available for `Lines`: the document cap is 32,767 B, so the line count can itself reach ~32,767, and a fixed array of string pointers that size is **~131 KB - impossible in DGROUP**. So `Lines` must become **hand-grown heap storage holding managed strings**, which is precisely the T1 fault family (managed types in hand-grown arrays). It needs its own pass, done with the same pooling discipline that fixed T1, and it must keep the 2,555-line/30,189 B document as its acceptance test. |
 | | | **Recommendation: split Batch 6 into 6a (Block I/O, ~775 B, needs the handle-layout probe first) and 6b (the storage shape, ~1,633 B + the 30 KB document fix, its own pass).** Bundling them with Batch 5 - which is what this pass tried - does not reduce the work, it only hides which delta belongs to which change. **RE-ASSESSED 2026-12-02 - 6b IS DONE AND REJECTED.** The storage shape was designed, built, tested 61/61, and measured on target: size-neutral, acceptance case still failing, and a **63x keystroke regression** (see the block under *Current state*). **6b is CLOSED - do not re-attempt a contiguous buffer.** The only shape that could give both O(line) edits and cheap whole-document reads is chunked (gap buffer / piece table), which is a materially bigger pass and is NOT scheduled. The line-count ceiling now lives in the engine's per-line arrays, so capacity work moves to **Batch 7 territory (`core/cmark.pas`)**, priced per the pathological-document caveat above. 6a (Block I/O) is untouched and still open. |
-| **7** | **The tables** | Entity blob **16,480 B = 81 % of RODATA**, the largest single object in the binary · case-fold tables 2,416 B · `IsPunctOrSymbolCP` 2,335 B as compiled. Each needs its own differential proof (2,125-entity decode parity, fold parity native↔i8086). **T25 (+9,120 B to make `IsPunctOrSymbolCP` correct for 16-bit params) lives here and is still the user's money call.** **RE-ASSESSED after Batch 2 - HOLDS, unchanged:** no table has been touched since it was measured; entities are at **v3** (`FORMAT: v3`, `3789a4f`), so 16,480 B is the post-v3 blob, and nothing in Batches 3-6 alters these objects. | differential proofs + size | reduction only if a table shrinks; **may be a net increase if T25 is approved** |
+| **7** | **The tables** — **7a DONE 2026-12-02 (−108 B app / +2,004 B DGROUP): `IsPunctOrSymbolCP` is now a generated sorted range table, which FIXES T25/BUG N1.** | **DONE (7a):** `IsPunctOrSymbolCP` 2,335 B of comparison chain → 334-entry sorted range table + binary search (`tools/gen_punctsym.awk`, `tests/punct_test.pas`, `tests/punctsym_ref.inc`, `tests/psprobe.pas`). Warnings 307 → 0. See *BUG N1* for the proof and the "make it a table, don't widen the parameter" lesson. **STILL OPEN in Batch 7:** entity blob **16,480 B = 81 % of RODATA**, the largest single object in the binary · case-fold tables 2,416 B. **What is actually left in the entity blob, measured 2026-12-02 (do not re-derive these):** 18,595 B = name suffixes **10,254** + replacement bytes **6,216** + one header byte per entity **2,125**; full names + replacements would be 20,220 B, so v3's prefix sharing is already below the raw text. Two encoding levers, **both need a prototype before any number is promised**: (i) **614 of 2,125 replacements (29 %) duplicate an earlier one** - 2,456 B goes out those duplicates *including headers*, but a back-reference costs ~2 B (1,511 distinct values) so the honest net is **~1 KB, not 2.4 KB**; (ii) name suffixes use a 62-char alphabet at 8 bits each, so 6-bit packing is **2,563 B gross** but breaks the "any byte ≥ 0x80 can only be a header" invariant that makes the reader trivial, so **realistically ~2 KB**. ⚠ **The 177 dead P/S ranges are gone; nothing in 7a touches the entity blob.** | differential proofs + size | **7a: −108 B measured.** Entity encoding: estimate −2…−3 KB **unmeasured**, prototype-gated |
 | **8** | **VGA / mono groundwork (written now, verified in Batch 9)** | `AT_DIM = $04` is **not one of the four attribute patterns IBM documents for MDA** - unverified on real MDA/Hercules · the mono/colour abstraction a VGA path would need · anything Batch 1-7 reveals about the attribute path. **Written so Batch 9 can verify it; behaviour on current adapters must not change before then.** **RE-ASSESSED after Batch 2 - HOLDS:** `AT_DIM := $04` still stands at [dos/markit.pas:590](<dos/markit.pas:590>)/609 (mono paths) against `$08` at 580/602. | compile + native only until Batch 9 | ≈ 0 by design |
 | **9** | **⛔ THE SINGLE VM + HARDWARE PASS - LAST, and the only VM batch** | **T21** two-VM full-feature checklist (needs the user to name the VMs + grant a hands-off keyboard window) and the user's two physical machines, **including the 64 MB DOS 6.22 box whose reported hang has never been reproduced outside the container** · **T29** the INT 11h / INT 10h AX=1A00 adapter measurements per adapter type · Batch 1's keyboard fixes on real hardware · Batch 8's `AT_DIM` on real MDA · **Save As** end-to-end (never tested) · the browser path (fixed in `afbb011`, never exercised in-guest) · `MARKIT B:SAMPLE.MD` `CurFile` empty · **Ctrl-C does not exit** (implement it or fix the wrong "escape hatch" comment) · **Alt+<letter> on AT-class BIOS: CONFIRMED WORKING by the user on real hardware 2026-12-02 - RETIRED.** · **Still open: verify Shift+Tab reverse-walks the browser focus** - Batch 1 made it reachable but nobody has pressed it; the container cannot inject modifiers (gotcha 107). · **Also open from Batch 2: exercise in-guest the browser list (no volume label), a save to a full disk (should refuse cleanly and leave the old file intact), and the quit-with-failed-save path (should stay in the editor)** - all three are browser/save flows that need modifier keys, so none could be driven in the container. · retires the `-O2 -Os` / builds 17-21 hardware debt (**T6**). · **NEW from Batch 3 (2026-12-02): on the user's real machines, confirm that a >= 2,050-line export no longer WEDGES the machine and leaves NO output file** - the container showed the wedge become a dead process and the 0-byte file disappear, but the container is a proxy and the wedge family is exactly what the real 8088 and the 64 MB DOS 6.22 box disagree about. · **NEW: read the two new export messages on real video** - 'Export failed: not enough memory' (37 cols) and 'Export failed: document too large' (33 cols) must fit the 80-column status line alongside the rest of it. · **NEW: judge the UX cost Batch 3 introduced** - a bad output path / write-protected disk is now reported only AFTER the parse, which at 4.77 MHz is a long wait before 'cannot create file'; if it feels wrong, the fix is a cheap path validation before the parse (not a revert). | one VM + hardware pass | final size + DGROUP + `MemAvail`/`MaxAvail` row |
 
@@ -1918,7 +1965,7 @@ All three are engine-only, already **652/652**, no behaviour change on any input
   object on a recursive path) — so **T13's high-water probe must be re-run before `-Cs8192`**, exactly as
   this item warned. See gotcha 76 for the `^` trap.
 
-### Correctness findings from the 2026-12-01 size pass (**T25 still open — user's call**; T26 FIXED)
+### Correctness findings from the 2026-12-01 size pass (**T25 FIXED 2026-12-02 by Batch 7a**; T26 FIXED)
 Both were found by reading the **i8086 build log** and by cross-arch testing, not by the conformance
 test. **Neither is reachable by the native gate** — the native `Integer` is 32-bit, so native is clean
 and 652/652 stays green while the target is wrong. Both are **pre-existing**: neither is caused by any
@@ -1927,7 +1974,9 @@ commit in this session (proved below).
 **BUG N1 — `IsPunctOrSymbolCP` takes a 16-bit `Integer`, so most of the Unicode P/S table is dead code
 on the target.** `core/punctsym.inc` declares `function IsPunctOrSymbolCP(cp: Integer)` while its twin
 `IsSpaceCP` correctly takes `LongInt`. On i8086 `Integer` is **16-bit signed (max 32,767)**, but the
-table's constants run to **94,178**, and callers pass `beforeCP`/`afterCP` declared `LongInt`
+table's constants run to **129,994** (rules.md said 94,178 for a while - that was understated; the
+real maximum, measured off the source by `tools/gen_punctsym.awk`, is 129,994 = U+1FBCA, in the
+symbol-tail ranges), and callers pass `beforeCP`/`afterCP` declared `LongInt`
 (`core/cmark.pas` ~3445). The i8086 build log says so explicitly: **307 lines of "Comparison might be
 always false/true due to range of constant and expression"** (`punctsym.inc` 73-74 onward). Consequence:
 **emphasis/bold/italic flanking decisions are wrong for every code point above U+7FFF** — the comparisons
@@ -1935,9 +1984,24 @@ that should fire are compiled away. The native conformance suite cannot see this
 **Measured cost of the one-word fix** (`cp: Integer` → `cp: LongInt`, in both the interface line and the
 `.inc` implementation): **163,978 → 173,098 B = +9,120 B**, DGROUP unchanged (42,508), warnings 307 → 1.
 The cost is the newly-alive comparisons, which were previously optimised away as constants. A `LongWord`
-(16-bit unsigned) parameter costs the identical **+9,120 B** and also clears the warnings — so there is
-**no cheap version**; buying this correctness costs ~9 KB. **Not applied** (scope discipline: this is a
-new item, user's call). Tracked as **T25**.
+(16-bit unsigned) parameter costs the identical **+9,120 B** and also clears the warnings.
+
+**T25 IS FIXED (2026-12-02, Batch 7a) - and the "there is no cheap version" conclusion above was WRONG.**
+There was a cheap version; it was a different SHAPE, not a different type. The 334-comparison chain was
+replaced by a generated **sorted range table + one binary search** (`tools/gen_punctsym.awk`), which is
+correct for every code point and costs **−108 B of app and +2,004 B of DGROUP** instead of +9,120 B of
+app. The reason the naive fix is so expensive is that widening the parameter makes ~668 comparisons the
+compiler had DELETED come back as live machine code - the binary was partly small BECAUSE it was broken.
+The table moves the same information into 334 x 6 B of RODATA and ~35x fewer comparisons per call.
+**Lesson: when the compiler offers to make a program bigger in order to make it correct, check whether
+the data wants to be a table before paying for the code.**
+Proof: `tests/punct_test.pas` compares the new function against the ORIGINAL chain (kept as
+`tests/punctsym_ref.inc`, widened to `LongInt`, and deliberately outside `core/` so the app can never
+link it and it costs 0 bytes) for **all 1,114,112 code points - 0 mismatches**; and `tests/psprobe.pas`
+proves it **on MS-DOS 3.3** (12/12, including the above-wall cases), because a native pass is not
+competent evidence about this bug. **4,453** code points that must answer TRUE were answering FALSE on
+the target before this - that number is what the bug was worth, and `punct_test` fails if it ever
+drops to 0.
 
 **BUG N2 — case folding genuinely differs between native and i8086 from U+A600 upward; it is NOT the
 range-table rewrite.** The full-range hash dump (per-8192-code-point FNV over `CaseFold(CodePointToUtf8(cp))`,
@@ -1987,11 +2051,13 @@ guest export of `sample.md` is byte-identical to build 20. Tracked as **T26**.
   it is now guest-verified on MS-DOS 3.3: two-chunk load of `SAMPLE.MD`, byte-identical Save round-trip,
   byte-identical HTML export. `Shadow` and `RealBuf` are **not** touched - see the `RealBuf` warning
   below, which stands.
-* **T25. (NEW, 2026-12-01) Fix BUG N1 — `IsPunctOrSymbolCP` 16-bit `Integer` parameter. Costs +9,120 B.**
-  Real target-only correctness bug (emphasis flanking wrong above U+7FFF; 307 compiler warnings prove
-  the dead comparisons). **Measured: there is no cheap version** — both `LongInt` and `LongWord` cost
-  +9,120 B. Purely a "do you want this correctness for 9 KB" decision for the user. See
-  *Correctness findings from the 2026-12-01 size pass*.
+* ~~**T25. (NEW, 2026-12-01) Fix BUG N1 - `IsPunctOrSymbolCP` 16-bit `Integer` parameter. Costs +9,120 B.**~~
+  **FIXED 2026-12-02 (Batch 7a, `bfb9635`) for −108 B app / +2,004 B DGROUP, not +9,120 B.** The recorded
+  "**there is no cheap version**" was true only of *widening the parameter*; the cheap version was a
+  different **shape** - a generated sorted range table plus one binary search. Real target-only
+  correctness bug (emphasis flanking wrong above U+7FFF; 307 compiler warnings proved the dead
+  comparisons; **4,453** code points answered FALSE that must answer TRUE). Now proven over all
+  1,114,112 code points natively AND on MS-DOS 3.3. See *BUG N1* above for the method and the lesson.
 * ~~**T26. Root-cause BUG N2 - native-vs-i8086 case-fold divergence from U+A600.**~~ **FIXED
   2026-12-01 (`203264b`), and the prime suspect was right: an uncast shift in the UTF-8 decoder.**
   `DecodeUtf8Char` assembled multi-byte sequences by shifting a narrow **signed** intermediate, so
