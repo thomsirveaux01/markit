@@ -312,7 +312,8 @@ var
   StatusMsg: string;
   KeyCh:   Char;
   KeyScan: Byte;
-  KeyFlags: Byte;   { INT 16h flag byte (bit1=right shift, bit3=left shift) }
+  KeyFlags: Byte;   { BIOS shift/Ctrl/Alt flag byte (0040:0017) at keystroke time:
+                        bit0 right shift, bit1 left shift, bit2 Ctrl, bit3 Alt }
   ExportErrKind: Byte;    { which EXP_* below describes the last failure }
   ExportErrCode: Integer; { raw IOResult code, when the failure was an I/O error }
   FileErrKind: Byte;    { why the last Open/Save failed - one of the FIO_* below }
@@ -907,7 +908,14 @@ begin
   Intr($16, reg);
   KeyCh    := Chr(reg.AL);
   KeyScan  := reg.AH;
-  KeyFlags := reg.CH;
+  { The shift/Ctrl/Alt state must be read from the BIOS flag byte, NEVER from a
+    register: INT 16h AH=00h returns only AH=scan / AL=ASCII and preserves CX,
+    so the previous `KeyFlags := reg.CH` was ALWAYS 0 - which silently killed
+    every AT-class Alt+letter path and made Shift+Tab unreachable. 0040:0017 is
+    the same byte AltHeldNow polls above, and is maintained by every BIOS class
+    (verified on the 86Box XT BIOS). Sampled immediately after the blocking
+    read, while the modifier is still physically down. }
+  KeyFlags := PByte(Ptr($0040, $0017))^;
   Inc(KeyCount);
   LastKeyCh := Ord(KeyCh);
   LastKeyScan := KeyScan;
@@ -923,9 +931,10 @@ end;
 
 function AltHeld: Boolean;
 begin
-  { BIOS keyboard flag byte (INT 16h AH=00 returns it in CH): bit 3 = Alt.
+  { BIOS keyboard flag byte (0040:0017, sampled with the keystroke): bit 3 = Alt.
     Bit 6 is CapsLock - must NOT be included. Right Alt lives in the second
-    flag byte which INT 16h does not return; left Alt is what EDIT checks. }
+    flag byte (0040:0018) which this deliberately does not consult; left Alt is
+    what EDIT checks, and AltHeldNow is what watches both for menu arming. }
   Result := (KeyFlags and $08) <> 0;
 end;
 
@@ -3116,9 +3125,11 @@ procedure HandleEsc; forward;
 procedure ExecuteMenuItem; forward;
 
 { Alt+letter can arrive in two BIOS encodings:
-  AT+ class : printable char + Alt bit in KeyFlags (verified per-VM)
-  PC/XT class and DOSBox: null char + the letter's scan code, flags 0
-  (probed in the test DOSBox: Alt+F -> AL=0 AH=$21 CH=0).
+  AT+ class : printable char + Alt bit in KeyFlags (0040:0017 bit 3)
+  PC/XT class and DOSBox: null char + the letter's scan code, no Alt bit
+  (probed in the test DOSBox: Alt+F -> AL=0 AH=$21, and CH read 0 there - but
+   that CH=0 was meaningless, not evidence: INT 16h preserves CX and KeyFlags
+   was wrongly sourced from CX until 2026-12-02, so it was 0 on every machine.)
   Bare Alt arrives as (0,$0F) on AT-class BIOSes; on PC/XT it is invisible
   (F10 remains the fallback there). }
 function LetterFromScan(s: Byte): Char;
@@ -3406,8 +3417,8 @@ begin
       #$1B: CloseBrowser(False); { Esc: DOS returns AL=$1B, not #1 }
       #8:  if (BFocus = 0) and (Length(BName) > 0) then
              SetLength(BName, Length(BName)-1);  { Backspace }
-      #9:  if (KeyFlags and $0A) <> 0 then BrowserPrevFocus
-           else BrowserNextFocus; { Tab / Shift+Tab: shift = bits 1+3 }
+      #9:  if (KeyFlags and $03) <> 0 then BrowserPrevFocus
+           else BrowserNextFocus; { Tab / Shift+Tab: shift = bits 1+0 ($03) }
       #13: BrowserEnter;          { Enter }
     else
       if BFocus = 0 then

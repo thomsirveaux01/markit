@@ -204,7 +204,10 @@
 
 ## Current state (2026-12-02)
 
-**HEAD is `3789a4f` at 156,312 B / DGROUP 36,042**, all three gates green (re-verified 2026-12-02).
+**HEAD is at 156,328 B / DGROUP 36,042** - Batch 1 (the keyboard fix) landed 2026-12-02, +16 B over
+`3789a4f`. All three gates re-verified green **on the Batch 1 build**: native **652/652** with
+`-Cr -Co -Ci`, and the differential corpus **byte-identical to the golden** (17,606 B, md5
+`5880fa57ce42a715a01a9aa462a1537c`).
 **T1 (the HTML export bug) is FIXED** - the document-buffer pooling project (stages 1-3c) closed it;
 see **BUG T1** below. **A NEW BUG IS OPEN: `T28`, export dies at >= 2,050 lines, and deployed build
 21 ships it.** See **BUG T28** - it is a different bug from T1 (real heap exhaustion at a much larger
@@ -300,11 +303,15 @@ never sum:
 | + link reference definitions: one parser, spec-correct parens (`8611753`) | **158,388** | **−2,032** | 42,518 | 23,018 |
 | + the 4 KB file buffer off DGROUP, onto the heap (`d1e1bdd`, **not deployed**) | **158,596** | **+208** | **38,422** | **27,114** |
 | + UTF-8 decode: cast before the shift (`203264b`) | **158,644** | **+48** | 38,422 | 27,114 |
-| **= HEAD (`3789a4f`) - entities v3, one packed header byte** | **156,312** | **−2,332** | **36,042** | **29,494** |
+| (`3789a4f`) - entities v3, one packed header byte | **156,312** | **−2,332** | 36,042 | 29,494 |
+| **+ Batch 1 keyboard fix: `KeyFlags` from BDA `0040:0017`, Shift mask `$0A`→`$03` (2026-12-02)** | **156,328** | **+16** | **36,042** | **29,494** |
 
 (`21a9a24` touched `tests/` and `rules.md` only - no source change, so no row.)
 
-**Session 2026-12-01/02 total: 163,978 -> 156,312 B = −7,666 B app; DGROUP 42,508 -> 36,042 = −6,466 B.**
+**Session 2026-12-01/02 total: 163,978 -> 156,328 B = −7,650 B app; DGROUP 42,508 -> 36,042 = −6,466 B.**
+The `+16` on the Batch 1 row is the price of a far memory read replacing a register read; DGROUP is
+untouched. It buys back three dead Alt paths and Shift+Tab, so it is a correctness purchase, not a
+regression.
 The `+208` on the `ReadBuf` row is the price of the `+4,096` DGROUP **freed** above it
 (GetMem/FreeMem/finally code) - a RAM purchase, not a size regression, which is why it is its own row
 and its own commit. The `+10` DGROUP on the appends row is linker alignment noise, recorded because
@@ -938,6 +945,19 @@ error but does stop. **`container exec -i` is REQUIRED when piping a file in**, 
     qualifiers. Both were caught only because the code being checked against them disagreed - which is
     the general rule: **when a skill and working measured code disagree, trust the measurement and go
     re-read the primary source**, because the disagreement is the signal either way.
+107. **The container cannot inject MODIFIER keys - only plain text.** `POST /api/v1/input/key` returns
+    **404** on this DOSBox-X build (tested with `f10`, `F10`, `tab`, `shift+tab`, `lshift+tab`); the only
+    working input channel is `/input/type` (what `/root/dostype.py` uses), which delivers literal
+    characters and nothing else. **Consequence: no keyboard behaviour that needs Alt, Ctrl, Shift or a
+    named key can be verified in the container at all** - that includes Shift+Tab, every `Alt+<letter>`,
+    F10, and Ctrl-C. Do not conclude "the fix does not work" from a container test that appears to do
+    nothing; the keystroke never arrived. Plain-text typing DOES work and is a good smoke test that the
+    app consumes input and is not wedged. Anything needing a modifier belongs on the Batch 9 hardware
+    pass. `[MEAS 2026-12-02]`
+108. **`pkill -f dosbox` inside `container exec dosbox-test ...` kills your own shell** (exit 143): the
+    pattern matches the `container exec` command line itself, which contains the container name. Kill by
+    PID from `ps -eo pid,stat,comm`, and remember that the old `Z`-state dosbox/x11vnc entries are
+    harmless zombies from earlier sessions - only `S`/`R` rows are live. `[MEAS 2026-12-02]`
 
 
 1. **GNU `tar` is broken under Rosetta-in-container** (ENOSYS) — extract with Python `tarfile`
@@ -1445,7 +1465,7 @@ order), not executed as written.
 
 | # | batch | items | gate | size expectation |
 |---|---|---|---|---|
-| **1** | **Keyboard input correctness** | `KeyFlags := reg.CH` is **always 0** ([dos/markit.pas:910](<dos/markit.pas:910>)) - INT 16h AH=00h returns AH=scan/AL=ASCII only and **preserves CX**, so the flag byte never arrives. Consequences: the AT-class Alt+letter path is **dead** and **Shift+Tab can never reverse-walk**. Fix = take the flag byte from **BDA `0040:0017`** (or INT 16h AH=11h) instead of CX. Plus the wrong Shift mask `KeyFlags and $0A` → **`$03`** ([dos/markit.pas:3409](<dos/markit.pas:3409>)), and the wrong bit names in the `KeyFlags` comment at [dos/markit.pas:315](<dos/markit.pas:315>) (BIOS: bit0 right-shift, bit1 left-shift, bit2 ctrl, bit3 alt). `AltHeld`'s `$08` is already correct. | container guest keystroke pass | ~+30 B (a memory read, no new unit) |
+| ~~**1**~~ **DONE 2026-12-02 (+16 B: 156,328 / DGROUP 36,042 unchanged)** | **Keyboard input correctness** | `KeyFlags := reg.CH` is **always 0** ([dos/markit.pas:910](<dos/markit.pas:910>)) - INT 16h AH=00h returns AH=scan/AL=ASCII only and **preserves CX**, so the flag byte never arrives. Consequences: the AT-class Alt+letter path is **dead** and **Shift+Tab can never reverse-walk**. Fix = take the flag byte from **BDA `0040:0017`** (or INT 16h AH=11h) instead of CX. Plus the wrong Shift mask `KeyFlags and $0A` → **`$03`** ([dos/markit.pas:3409](<dos/markit.pas:3409>)), and the wrong bit names in the `KeyFlags` comment at [dos/markit.pas:315](<dos/markit.pas:315>) (BIOS: bit0 right-shift, bit1 left-shift, bit2 ctrl, bit3 alt). `AltHeld`'s `$08` is already correct. **LANDED:** `KeyFlags := PByte(Ptr($0040,$0017))^` sampled with the keystroke; mask fixed to `$03`; three stale comments corrected (including the DOSBox `CH=0` "evidence", which was an artifact of this bug, not a measurement). **Verified on real MS-DOS 3.3:** BDA `0040:0017` == INT 16h AH=02h AL, and CX survives INT 16h (`23130` in, `23130` out), which proves the old read could only ever have been 0. **Still unverified: the resulting behaviour** (Shift+Tab walking backwards, Alt+letter on AT-class) - the container cannot inject modifier keys, see gotcha 107, so it is a Batch 9 item. | container guest keystroke pass | ~+30 B (a memory read, no new unit) |
 | **2** | **Engine correctness one-liners** | `IsSpace` includes `#146` and omits VT `#11`/FF `#12` ([core/cmarkutil.pas:52](<core/cmarkutil.pas:52>)) - `#146` came in with the build-16 import with no rationale. Volume label listed as a file: `FindFirstCls(sr, **$3F**, …)` ([dos/markit.pas:2262](<dos/markit.pas:2262>)) → **`$37`** (or `$16`, the 3.3 PR's "all entries except the label"). `Assign(f,'')` still binds **CON** in `ReadFileAll`/`WriteFileAll` (gotcha 18) - three-line guard. · **The quit path calls `SaveFile` and throws the result away** ([dos/markit.pas:3263](<dos/markit.pas:3263>)), so **a failed save on exit is silent - silent data loss**, the worst bug in this plan; needs a confirm/discard prompt or at minimum a visible failure. · **`Save` has no free-space pre-flight** while export has one, so saving to a full disk goes straight to DOS's `Abort, Retry, Fail?` (gotcha 14) instead of a clean refusal. | native 652/652 + corpus md5 + container guest pass | ≈ 0, may be slightly negative |
 | **3** | **Export cannot crash: allocation-failure handling** *(the 2,050-line bug, stage 1)* | **All seven engine `GetMem` sites unchecked** - [core/cmark.pas:249](<core/cmark.pas:249>), 393, 418, 461, **462** (same statement, second alloc), 2908, 2945. In LARGE a nil from `GetMem` means the next write lands at **`0000:0000` = the IVT**. Nil-check all seven + one OOM flag + clean "not enough memory" + **erase the file it created**. Plus `ExportHtml`'s `total: Integer` (16-bit) overflow and the missing `MaxDocBytes` guard ([dos/markit.pas:1989](<dos/markit.pas:1989>)). | container ladder 2,048/2,049/2,050/30 KB + a genuinely-OOM run | +200…400 B (buys correctness, not size) |
 | **4** | **Allocation peak + the quadratic joins** *(the 2,050-line bug, stage 2)* | `DoSplit` pre-count + one exactly-sized `SetLength(FLines)` (kills the 24,576 B request; O(n²)→O(n); moves the T1 threshold k=16→k=32) · content slices point into the `DoSplit` pool copy instead of the second copy at [core/cmark.pas:561](<core/cmark.pas:561>) · de-quadratic [core/cmark.pas:2175](<core/cmark.pas:2175>) · `SaveFile`'s quadratic `data := data + Lines[i]` ([dos/markit.pas:1853](<dos/markit.pas:1853>)) · `AddLine` grows two arrays **one element at a time** ([dos/markit.pas:1218](<dos/markit.pas:1218>)) · pre-size `LoadFile`. | container ladder + heap/`MaxAvail` row + corpus | **expect a real reduction here** (this batch exists to cut peak, and the ~40 KB export fragmentation is measured) |
@@ -1453,7 +1473,7 @@ order), not executed as written.
 | **6** | **Structural size: the two RTL families** | **dynarray family 1,633 B**, held by exactly five app arrays (`Lines`, `BFiles`, `BDirs`, `LineDirty`, `DrawPopdown`'s `items`) - 17 referrers, **all-or-nothing**, replace with fixed/linked storage · **Block I/O path 775 B** (`BlockRead/Write` LongInt wrappers 80+80 → Int64 cores 197+204 → `fpc_mul_int64` 64 → `fpc_mul_qword` 150) → raw INT 21h I/O. | native + corpus + guest file I/O + size | **largest expected reduction in the plan (~2.4 KB)** |
 | **7** | **The tables** | Entity blob **16,480 B = 81 % of RODATA**, the largest single object in the binary · case-fold tables 2,416 B · `IsPunctOrSymbolCP` 2,335 B as compiled. Each needs its own differential proof (2,125-entity decode parity, fold parity native↔i8086). **T25 (+9,120 B to make `IsPunctOrSymbolCP` correct for 16-bit params) lives here and is still the user's money call.** | differential proofs + size | reduction only if a table shrinks; **may be a net increase if T25 is approved** |
 | **8** | **VGA / mono groundwork (written now, verified in Batch 9)** | `AT_DIM = $04` is **not one of the four attribute patterns IBM documents for MDA** - unverified on real MDA/Hercules · the mono/colour abstraction a VGA path would need · anything Batch 1-7 reveals about the attribute path. **Written so Batch 9 can verify it; behaviour on current adapters must not change before then.** | compile + native only until Batch 9 | ≈ 0 by design |
-| **9** | **⛔ THE SINGLE VM + HARDWARE PASS - LAST, and the only VM batch** | **T21** two-VM full-feature checklist (needs the user to name the VMs + grant a hands-off keyboard window) and the user's two physical machines, **including the 64 MB DOS 6.22 box whose reported hang has never been reproduced outside the container** · **T29** the INT 11h / INT 10h AX=1A00 adapter measurements per adapter type · Batch 1's keyboard fixes on real hardware · Batch 8's `AT_DIM` on real MDA · **Save As** end-to-end (never tested) · the browser path (fixed in `afbb011`, never exercised in-guest) · `MARKIT B:SAMPLE.MD` `CurFile` empty · **Ctrl-C does not exit** (implement it or fix the wrong "escape hatch" comment) · retires the `-O2 -Os` / builds 17-21 hardware debt (**T6**). | one VM + hardware pass | final size + DGROUP + `MemAvail`/`MaxAvail` row |
+| **9** | **⛔ THE SINGLE VM + HARDWARE PASS - LAST, and the only VM batch** | **T21** two-VM full-feature checklist (needs the user to name the VMs + grant a hands-off keyboard window) and the user's two physical machines, **including the 64 MB DOS 6.22 box whose reported hang has never been reproduced outside the container** · **T29** the INT 11h / INT 10h AX=1A00 adapter measurements per adapter type · Batch 1's keyboard fixes on real hardware · Batch 8's `AT_DIM` on real MDA · **Save As** end-to-end (never tested) · the browser path (fixed in `afbb011`, never exercised in-guest) · `MARKIT B:SAMPLE.MD` `CurFile` empty · **Ctrl-C does not exit** (implement it or fix the wrong "escape hatch" comment) · **NEW from Batch 1: verify Shift+Tab reverse-walks the browser focus, and `Alt+<letter>` on an AT-class BIOS** - Batch 1 made both *reachable* for the first time but neither can be tested in the container (gotcha 107), so the fix is unconfirmed until a real keyboard presses them · retires the `-O2 -Os` / builds 17-21 hardware debt (**T6**). | one VM + hardware pass | final size + DGROUP + `MemAvail`/`MaxAvail` row |
 
 **Deliberately NOT in any batch** (parked, touch only on an explicit order): **T22** options menu ·
 **T17** hand-rolled command line · **T20** export progress · **T4** telemetry behind a switch · **T23**
