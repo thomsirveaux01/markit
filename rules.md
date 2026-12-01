@@ -311,7 +311,9 @@ never sum:
 **Session 2026-12-01/02 total: 163,978 -> 156,328 B = −7,650 B app; DGROUP 42,508 -> 36,042 = −6,466 B.**
 The `+16` on the Batch 1 row is the price of a far memory read replacing a register read; DGROUP is
 untouched. It buys back three dead Alt paths and Shift+Tab, so it is a correctness purchase, not a
-regression.
+regression. **The `+16` was validated, not assumed:** the pre-Batch-1 source was rebuilt in a second
+fresh directory and came out at **exactly 156,312 B**, so the baseline and the delta are both real
+(guarding against the fake-delta failure mode that fresh-directory builds exist to prevent).
 The `+208` on the `ReadBuf` row is the price of the `+4,096` DGROUP **freed** above it
 (GetMem/FreeMem/finally code) - a RAM purchase, not a size regression, which is why it is its own row
 and its own commit. The `+10` DGROUP on the appends row is linker alignment noise, recorded because
@@ -1204,11 +1206,25 @@ session scratchpad. The run-loop method below still applies to `dosbox-test` unc
 **Wipe and reformat a disk image every time a new build goes on it** - applies to BOTH disk images.
 Do not accumulate old binaries on a scratch disk: build a fresh 1.44 MB FAT12 image rather than deleting
 files off a nearly-full one. Deploys still require the user's explicit word.
-- **`mktest.DSK` is STALE.** Image md5 `66f423c61365f893cd1b6b5a31f958c4`, carrying a **190,724 B**
-  pooling-stage-2 binary (md5 `d44638b934f88e9ebe4b6e8fe7c3f4ff`) + `SAMPLE.MD` 5,408 B - about
-  **34 KB older than HEAD** and still reporting **build 19** in About. Per the rule above it must be
-  **wiped and reformatted** with a current build the next time a test floppy is wanted; read nothing
-  off it in the meantime. This is **not** a deploy and does not touch `markit35.DSK`.
+- **`mktest.DSK` is CURRENT as of 2026-12-02** (was STALE; wiped + reformatted fresh per the rule above,
+  on the user's order "put an updated build on the test floppy" - **this is NOT a deploy**).
+  Image md5 **`a3d7d287d793b749ce550b1be42db364`**, identical in the container (`/dos/mktest_new.DSK`)
+  and in the repo, 1,474,560 B FAT12, label **`MKTEST`**, serial `7485-89FF`, **exactly 2 files, no
+  strays**: `MARKIT.EXE` **156,328 B** md5 `8539005d284a180a4f327b12664dbed5` (HEAD + Batch 1, built
+  `-O2 -Os` in a fresh dir, stack verified `0x2000`) + `SAMPLE.MD` 5,408 B. 1,304,576 B free.
+  ⚠ **`markit35.DSK` was not touched** - verified after the operation at md5
+  `f9151bb4e83eb951fc9dd9ff3336eaa7` in both the repo and the container, matching the build 21 deploy
+  record.
+  ⚠ **The build-number trap:** this binary still reports **build 21** in About, because `APP_BUILD` is
+  only incremented on a deploy. It is **not** build 21 - it is build 21 + Batch 1 (+16 B, keyboard fix).
+  About cannot tell the two apart, so identify the test floppy by its **`MKTEST` label** and its size
+  **156,328 B** (deployed build 21 is 163,978 B). If hand-testing needs an unambiguous About string,
+  bump `APP_BUILD` on request - do not do it silently.
+  ⚠ **Batch 1's keyboard fix is on this disk but is NOT behaviour-verified** - the container cannot
+  inject modifier keys (gotcha 107), so Shift+Tab and AT-class `Alt+letter` have never actually been
+  pressed. Hand-testing this floppy is the first chance anyone will get to see them work.
+  **`mktest.DSK` is gitignored** (`.gitignore:21`) like every `.DSK`, so there is no commit for it; the
+  record above is its provenance.
 
 
 ## 86Box agent loop — THE TESTED PROCEDURE (follow verbatim; do NOT re-derive)
@@ -1850,3 +1866,9 @@ in that review's report and get folded in here once the user has chosen which to
   the `[MSDOS-SRC]` key (Microsoft's released MS-DOS source) and a fuller `[DOSREF]` citation. **No
   source-code change - our `FindFirstCls()` was already correct on both counts**, so the binary is
   unchanged at 156,312 B / DGROUP 36,042.
+- 2026-12-02: **User** order - "put an updated build on the test floppy". **This agent rewrote
+  `mktest.DSK`** (the test floppy) in the container and synced it back to the repo, wiping and
+  reformatting a fresh FAT12 image per the disk-hygiene rule rather than updating the stale one in
+  place. **`markit35.DSK` (the hand-test/deploy floppy) was NOT written** - it was never mounted during
+  this operation and its md5 was verified unchanged afterwards in both locations. No deploy occurred and
+  `APP_BUILD` was not incremented; build 21 remains the deployed build.
