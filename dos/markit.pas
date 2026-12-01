@@ -2256,15 +2256,19 @@ end;
 
 { Export ALWAYS asks where to write. It used to silently write file.html next
   to a named document with no say for the user; now it opens the browser on the
-  document's own drive and directory with the derived .html name already in the
-  File Name field, which can be edited or replaced. The export itself runs in
-  the browser's completion handler (BrowserMode 3). } 
+  document's own drive and directory with the derived name already in the File
+  Name field, which can be edited or replaced. The export itself runs in the
+  browser's completion handler (BrowserMode 3).
+  The derived extension is .HTM, not .HTML (user order 2026-12-01): the minimum
+  spec is MS-DOS 3.3, which has 8.3 names only and silently truncates a
+  four-character extension to three - so the name the app offered and the name
+  that actually reached the directory were different things. } 
 procedure DoExport;
 begin
   if CurFile = '' then
-    BeginBrowser(3, 'UNTITLED.HTML')
+    BeginBrowser(3, 'UNTITLED.HTM')
   else
-    BeginBrowser(3, ChangeExt(CurFile, '.html'));
+    BeginBrowser(3, ChangeExt(CurFile, '.htm'));
 end;
 
 { ============================ drawing ============================ }
