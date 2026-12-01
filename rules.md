@@ -237,8 +237,11 @@ no output byte. **Batch 4 is +624 B and DGROUP is UNCHANGED at 36,208** (control
 source in a second fresh dir: exactly 157,742 / 36,208).
 **BUG T28 is FIXED** (2,050 lines exports; the 2,555-line/30,189 B document still dies - recorded, not a
 regression, and it died identically before Batch 3). See **BUG T28**.
-**The test floppy `mktest.DSK` still carries the Batch 3 build** (`a0d99597…`) - the Batch 4 binary has
-NOT been put on it. Build 21 remains the only deployed build.
+**The test floppy `mktest.DSK` still carries the Batch 3 build** (`a0d99597…`) - nothing from Batch 4
+onwards has been put on it. **Build 22 is now the DEPLOYED build** (`markit35.DSK` md5 `f2ff7ad5…`,
+`MARKIT.EXE` 155,708 B / DGROUP 37,534, `APP_BUILD` 21->22) - see the build-22 deploy record. It carries
+every fix in this session, most importantly the emphasis-flanking bug (BUG N1) and the export
+allocation-safety work (BUG T28). Build 21 was the last build to SHIP both of those bugs.
 **Hardware confirmation (user, 2026-12-02): `Alt+F` works on the real VM** - the Batch 1 keyboard fix is
 confirmed live and that Batch 9 item is retired. **Shift+Tab is still unverified.**
 
@@ -273,9 +276,11 @@ against a same-boot alternating control on MS-DOS 3.3:
   maximum lines per byte, no blank lines, so every line lands in one block's `content` array. A document
   with normal blank-line spacing distributes lines over many small blocks and never builds those arrays.
 **T1 (the HTML export bug) is FIXED** - the document-buffer pooling project (stages 1-3c) closed it;
-see **BUG T1** below. **A NEW BUG IS OPEN: `T28`, export dies at >= 2,050 lines, and deployed build
-21 ships it.** See **BUG T28** - it is a different bug from T1 (real heap exhaustion at a much larger
-document scale) and T1's "memory supply is dead" finding must not be used to dismiss it.
+see **BUG T1** below. ~~**A NEW BUG IS OPEN: `T28`, export dies at >= 2,050 lines, and deployed build
+21 ships it.**~~ **T28 IS NOW FIXED, and build 22 is the first DEPLOYED build that carries the fix
+(2026-12-02).** Build 21 shipped it. See **BUG T28** - it was a different bug from T1 (real heap
+exhaustion at a much larger document scale) and T1's "memory supply is dead" finding must not be used to
+dismiss it.
 The 3.3.1 trunk snapshot was declined by the user as too unstable to ship on, so it is not to be
 re-proposed.
 
@@ -378,6 +383,7 @@ never sum:
 | + last two comment-level warnings in `cmark.pas` cleared (2026-12-02) | 156,340 | 0 | 38,198 | 27,338 |
 | **+ Batch 8 VGA/mono groundwork: `SetTextPalette(mono)`, verified MDA attribute facts, EGA buffer-relocation notes (2026-12-02)** | **156,356** | **+16** | **38,198** | **27,338** |
 | **+ Batch 7c: P/S starts re-encoded as page-biased Words - the DGROUP cost of 7a partly bought BACK (2026-12-02)** | **155,708** | **−648** | **37,534** | **27,998** |
+| **= build 22 (DEPLOYED, `APP_BUILD` 21→22, 2026-12-02)** | **155,708** | **0** | **37,534** | **27,998** |
 
 (`21a9a24` touched `tests/` and `rules.md` only - no source change, so no row.)
 
@@ -999,6 +1005,7 @@ error but does stop. **`container exec -i` is REQUIRED when piping a file in**, 
     verdict). Any past conclusion that rests on a 0-byte guest-written file should be re-run
     with SIGTERM before it is believed. Belt-and-braces: have probes print their verdict to the
     screen as well, which needs no flush at all - that is now built into `psprobe.pas`. [MEAS 2026-12-02]
+75b. **⚠ `mlabel` with no volume-label argument goes INTERACTIVE and, on EOF, WRITES AN EMPTY LABEL - it silently damages a deploy image.** During the build-22 deploy, `mlabel -i /dos/markit35.DSK ::` (intended as a *read*) prompted `Enter the new volume label :`, got EOF, and cleared the label: the image md5 went from `f9151bb4…` to `8b61b5a3…` and `mdir -f` then reported *"Volume in drive : has no label"*. Caught only because the md5 was re-checked after every command against the image. **Rules: (a) never use `mlabel` to *read* a label - `mdir -i IMG ::` prints it on the `Volume in drive` line; (b) re-md5 the image after ANY command that touches it, before building on the assumption it is untouched; (c) if it does change, discard and re-copy from the known-good original rather than trying to repair the label in place.** `[MEAS 2026-12-02]`
 76. **`object` + `New(p, Create(args))` + `Dispose(p)` compiles for i8086**, but field/method access
     through the typed pointer needs an explicit `^` (`p^.Parse`). `class`→`object` silently turns a
     `p: TParser` into a **stack record**, so EVERY declaration needs `^` - miss one and it still compiles.
@@ -1730,6 +1737,17 @@ failures.** Clean scratch dir + absolute paths avoids it. Harness: `tests/cm_tes
 6. Sync back: `container exec dosbox-test base64 /dos/markit35.DSK > /tmp/img.b64` then
    `base64 -D -i /tmp/img.b64 -o <workingdir>/markit35.DSK`; verify md5. (**Do not use `cat` for this -
    it now returns 0 bytes for binary content; gotcha 70.**)
+
+### Build 22 deploy record (2026-12-02) — MECHANICALLY COMPLETE + LOADED ON REAL DOS 3.3, ABOUT-SCREEN AND HARDWARE OUTSTANDING
+Ordered by the user: *"Deploy to floppy image."* Done and verified:
+* `APP_BUILD` 21 -> **22** in `dos/markit.pas` with a build-22 changelog block; `APP_VERSION` unchanged at `v0.1.0`. Committed (`f5b4bcf`) **before** the image write, as the workflow requires.
+* **Source<->binary proof, not an assumption:** the six working-tree sources (`dos/markit.pas`, `core/cmark.pas`, `core/cmarkutil.pas`, `core/casefold.inc`, `core/entities.inc`, `core/punctsym.inc`) were pushed to `/root/st_b22` and **md5-matched individually against the working tree** before building. Built `-Tmsdos -WmLarge -CX -XX -Xm -O2 -Os` in a **fresh** dir (`/root/b_b22`): **155,708 B / DGROUP 37,534** (headroom 27,998), 0 errors, `always false` warnings **0**, total warnings **3** (the deliberate NEW/DISPOSE trio). Binary md5 **`093b439da1a5768dd7b805c5a914f63d`**.
+* `markit35.DSK`: `MARKIT.EXE` 163,978 -> **155,708**, `SAMPLE.MD` 5,408 unchanged, label **MARKIT**, serial **0B2F-07BD**, **no strays** (`mdir -i` before and after). **The binary written into the image was extracted back out and re-md5'd: `093b439d…`, identical to the build**, so the floppy provably carries exactly the committed source. Deployed image md5 **`f2ff7ad569ea7a95462745316d9c76b0`**, identical in the container and in the repo (synced with `base64`, per gotcha 70).
+* **Pre-deploy backup** `~/markit-dos33-snapshot/markit35.DSK.pre-build22` (md5 `f9151bb4…`, = the build-21 image).
+* **Loaded on target:** MS-DOS 3.3 booted from `C:`, deployed `markit35.DSK` mounted as `A:`, `DIR` on A: reads `MARKIT EXE 155708`, and **`MARKIT` launched from A: and came up normally** - menu bar and window frame drawn, `Untitled` notch present. **The deployed image's md5 is byte-identical AFTER the guest ran from it, so the guest wrote nothing to the hand-test floppy.**
+* ⚠ **NOT verified: the About screen does not visually confirm 'build 22'.** About is reached only via Help -> About, which needs Alt/F10 plus arrow navigation, and **the container cannot inject modifiers or arrow keys** (gotcha 107 - the `input/type` endpoint is text-only and `input/key` is not available). What was established instead is the **md5 chain**: image `MARKIT.EXE` == `/root/b_b22/MARKIT.EXE` == built from six sources whose md5s match the working tree == working tree at `f5b4bcf`, which is the commit that sets `APP_BUILD = 22`. That chain proves the whole binary rather than one rendered constant, so it is stronger evidence than the About string, but it is **different** evidence and the on-screen string is still owed a human glance. **Carried into the user's hand-test and the Batch 9 pass.**
+* **Recipe deviation carried forward:** built WITH `-O2 -Os`, same as builds 20 and 21 - **still never validated on the user's physical hardware.** See **T21**.
+* **Outstanding:** two-VM full-feature checklist, the user's two physical machines (including the 64 MB DOS 6.22 box whose reported hang was never reproduced outside the container), and now also the About-screen build-number read.
 
 ### Build 21 deploy record (2026-12-01) — MECHANICALLY COMPLETE + GUEST-VERIFIED, HARDWARE OUTSTANDING
 Ordered by the user: *"Deploy as a new build and make sure we're committed obvs."* Done and verified:
