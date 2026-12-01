@@ -128,8 +128,12 @@ type
     function OpenNewBlocks(parent: PBlock; const S: string; SC, lineNo: Integer): PBlock;
     function StartsCompatibleMarker(L: PBlock; const S: string): Boolean;
     procedure OpenNewItemInList(L: PBlock; const S: string; SC, lineNo: Integer);
-    function TryLinkRefDef(const S: string): Boolean;
-    function TryRefDefAt(firstLine: string; firstLineIdx: Integer): Integer;
+    { The one link reference definition parser. singleLine = True for callers
+      that hold a container-stripped fragment instead of a whole line (new list
+      items, blockquote openers): the definition may then only span the line it
+      was given. Returns lines consumed (>= 1) if valid, else 0. }
+    function TryRefDefAt(firstLine: string; firstLineIdx: Integer;
+                         singleLine: Boolean): Integer;
     procedure ParseInlinesInTree(B: PBlock);
     procedure DoSplit(const AText: string);
   public
@@ -1015,113 +1019,18 @@ end;
 
 { ===================== link reference definitions ===================== }
 
-{ Returns True if S is a single-line link reference definition; stores it.
-  Same rules as TryRefDefAt (no space before ':', title requires whitespace). }
-function TParser.TryLinkRefDef(const S: string): Boolean;
-var
-  i: Integer;
-  lbl, url, title: string;
-  c: Char;
-  closeD: Char;
-  beforeTitle: Integer;
-begin
-  Result := False;
-  if (Length(S) < 3) or (S[1] <> '[') then Exit(False);
-  { scan the raw label to ']' (a '[' ends it), skipping \+punct }
-  i := 2;
-  lbl := '';
-  while i <= Length(S) do
-  begin
-    c := S[i];
-    if (c = ']') or (c = '[') then
-    begin
-      if c = '[' then Exit(False);
-      Break;
-    end;
-    if c = #92 then
-    begin
-      lbl := lbl + c;
-      Inc(i);
-      if (i <= Length(S)) and IsPunct(S[i]) then
-      begin
-        lbl := lbl + S[i];
-        Inc(i);
-      end;
-    end
-    else
-    begin
-      lbl := lbl + c;
-      Inc(i);
-    end;
-    if Length(lbl) > 1000 then Exit(False);
-  end;
-  if (i > Length(S)) or (S[i] <> ']') then Exit(False);
-  Inc(i); { past ']' }
-  { ':' must be immediately after ']' }
-  if (i > Length(S)) or (S[i] <> ':') then Exit(False);
-  Inc(i); { past ':' }
-  if NormalizeLabel(lbl) = '' then Exit(False);
-  { parse url (spaces/tabs may precede it) }
-  while (i <= Length(S)) and IsBlankChar(S[i]) do Inc(i);
-  if i > Length(S) then Exit(False);
-  url := '';
-  if S[i] = '<' then
-  begin
-    Inc(i);
-    while (i <= Length(S)) and (S[i] <> '>') do
-    begin
-      if (S[i] = #92) and (i + 1 <= Length(S)) and IsPunct(S[i+1]) then Inc(i);
-      url := url + S[i];
-      Inc(i);
-    end;
-    if (i > Length(S)) or (S[i] <> '>') then Exit(False);
-    Inc(i); { past '>' }
-  end
-  else if not IsBlankChar(S[i]) then
-  begin
-    while (i <= Length(S)) and not IsBlankChar(S[i]) do
-    begin
-      if (S[i] = #92) and (i + 1 <= Length(S)) and IsPunct(S[i+1]) then Inc(i);
-      url := url + S[i];
-      Inc(i);
-    end;
-    if Length(url) = 0 then Exit(False);
-  end
-  else
-    Exit(False);
-  { optional title: requires whitespace between the url and the delimiter }
-  title := '';
-  beforeTitle := i;
-  while (i <= Length(S)) and IsBlankChar(S[i]) do Inc(i);
-  if (i > beforeTitle) and (i <= Length(S)) then
-  begin
-    c := S[i];
-    if (c = '"') or (c = '''') or (c = '(') then
-    begin
-      if c = '(' then closeD := ')'
-      else closeD := c;
-      Inc(i);
-      while (i <= Length(S)) and (S[i] <> closeD) do
-      begin
-        if (S[i] = #92) and (i + 1 <= Length(S)) and IsPunct(S[i+1]) then Inc(i);
-        title := title + S[i];
-        Inc(i);
-      end;
-      if (i > Length(S)) or (S[i] <> closeD) then Exit(False);
-      Inc(i); { past closing delimiter }
-    end;
-  end;
-  { nothing but spaces/tabs may follow }
-  while (i <= Length(S)) and IsBlankChar(S[i]) do Inc(i);
-  if i <= Length(S) then Exit(False);
-  AddRef(lbl, CleanUrl(url), CleanTitle(title));
-  Result := True;
-end;
 
-{ Multi-line link reference definition. firstLine is the (container-stripped)
-  current line; firstLineIdx is its 1-based position in FLines. Returns the
-  number of lines the definition spans (>= 1) if valid, else 0. } 
-function TParser.TryRefDefAt(firstLine: string; firstLineIdx: Integer): Integer;
+{ The only link reference definition parser. There used to be a second,
+  single-line copy here for the OpenNewBlocks path; it had drifted from this one
+  on bare-destination parentheses - it accepted unbalanced ones, which the spec
+  forbids (spec.txt 7655-7670) - so the same definition parsed differently
+  depending on whether its author happened to wrap the line. One parser, one
+  rule. firstLine is the (container-stripped) current line; firstLineIdx is its
+  1-based position in FLines and is only used to fetch continuation lines, so
+  singleLine callers may pass any value. Returns the number of lines the
+  definition spans (>= 1) if valid, else 0. }
+function TParser.TryRefDefAt(firstLine: string; firstLineIdx: Integer;
+                             singleLine: Boolean): Integer;
 var
   curLine, curPos, maxL, destEndLine, destEndPos: Integer;
   lbl, dest, title: string;
@@ -1285,7 +1194,10 @@ begin
   { a label may begin with a bare '[' at end of line and continue on the
     next line, so only require the first character to be '[' } 
   if (Length(firstLine) < 1) or (firstLine[1] <> '[') then Exit(0);
-  maxL := FLineCount - firstLineIdx;
+  { singleLine callers hold a fragment, so continuation lines are off limits.
+    Every line-crossing guard below tests `curLine < maxL`, so 0 pins the
+    parser to firstLine and LineAt is never called with curLine > 0. }
+  if singleLine then maxL := 0 else maxL := FLineCount - firstLineIdx;
   curLine := 0;
   curPos := 2; { just after '[' }
   { scan the raw label across lines: until ']' (a '[' also ends it), max 1000.
@@ -1800,7 +1712,7 @@ begin
 
   { 8. Link reference definition (at a container's top level) }
   if (IsContainer(parent) or (parent^.bt = btDocument)) and
-     TryLinkRefDef(TrimLeft(S)) then
+     (TryRefDefAt(TrimLeft(S), 1, True) > 0) then
   begin
     FCurrent := parent;
     Result := parent;
@@ -2018,7 +1930,7 @@ begin
     if (k = last) and (IsContainer(FCurrent) or (FCurrent = doc)) and
        (IndentFrom(s, sc) < 4) then
     begin
-      nc := TryRefDefAt(TrimLeft(s), i);
+      nc := TryRefDefAt(TrimLeft(s), i, False);
       if nc > 0 then
       begin
         refdefSkip := nc - 1;
