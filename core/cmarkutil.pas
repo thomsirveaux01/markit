@@ -262,7 +262,15 @@ begin
 end;
 
 { Decode one UTF-8 character at S[pos]; sets code and len (bytes consumed).
-  On an invalid sequence, consumes one byte and returns it as the code. } 
+  On an invalid sequence, consumes one byte and returns it as the code.
+  ⚠ THE CAST MUST BE INSIDE, NOT OUTSIDE, THE SHIFT. `LongInt((b and $0F) shl 12)`
+  shifts in the operand's own type - 16 bits on i8086 - and only converts the
+  damage afterwards, so `8 shl 12` sign-extends to $FFFF8000 and `7 shl 18` is
+  simply shifted out of existence (always 0). That decoded every code point at or
+  above U+8000 wrong on the target and turned astral characters into unrelated
+  ones, while staying perfectly correct on a 32-bit host, which is why 652/652
+  never caught it. `LongInt(b and $0F) shl 12` widens FIRST and is correct on
+  both. Same idiom the DOS clock reader already uses (dos/markit.pas). }
 function DecodeUtf8CharP(base: PChar; n, pos: Integer; out code: LongInt;
   out len: Integer): Boolean;
 var
@@ -279,7 +287,7 @@ begin
   begin
     if (pos + 1 > n) or ((Ord(base[pos]) and $C0) <> $80) then
     begin code := b; len := 1; Result := True; Exit; end;
-    code := LongInt((b and $1F) shl 6) or LongInt(Ord(base[pos]) and $3F);
+    code := (LongInt(b and $1F) shl 6) or LongInt(Ord(base[pos]) and $3F);
     len := 2; Result := True; Exit;
   end;
   if (b >= $E0) and (b < $F0) then
@@ -287,7 +295,7 @@ begin
     if (pos + 2 > n) or ((Ord(base[pos]) and $C0) <> $80) or
        ((Ord(base[pos + 1]) and $C0) <> $80) then
     begin code := b; len := 1; Result := True; Exit; end;
-    code := LongInt((b and $0F) shl 12) or LongInt((Ord(base[pos]) and $3F) shl 6) or
+    code := (LongInt(b and $0F) shl 12) or (LongInt(Ord(base[pos]) and $3F) shl 6) or
             LongInt(Ord(base[pos + 1]) and $3F);
     len := 3; Result := True; Exit;
   end;
@@ -296,8 +304,8 @@ begin
     if (pos + 3 > n) or ((Ord(base[pos]) and $C0) <> $80) or
        ((Ord(base[pos + 1]) and $C0) <> $80) or ((Ord(base[pos + 2]) and $C0) <> $80) then
     begin code := b; len := 1; Result := True; Exit; end;
-    code := LongInt((b and $07) shl 18) or LongInt((Ord(base[pos]) and $3F) shl 12) or
-            LongInt((Ord(base[pos + 1]) and $3F) shl 6) or LongInt(Ord(base[pos + 2]) and $3F);
+    code := (LongInt(b and $07) shl 18) or (LongInt(Ord(base[pos]) and $3F) shl 12) or
+            (LongInt(Ord(base[pos + 1]) and $3F) shl 6) or LongInt(Ord(base[pos + 2]) and $3F);
     len := 4; Result := True; Exit;
   end;
   { invalid leading byte: consume one byte } 
