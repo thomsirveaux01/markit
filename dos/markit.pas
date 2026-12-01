@@ -317,7 +317,6 @@ var
   ExportErrCode: Integer; { raw IOResult code, when the failure was an I/O error }
   FileErrKind: Byte;    { why the last Open/Save failed - one of the FIO_* below }
   FileErrCode: Integer; { raw IOResult code, when the failure was an I/O error }
-  ReadBuf: array[0..4095] of Byte;
 
 const
   FileItems: array[0..5] of string =
@@ -1578,6 +1577,12 @@ const
   FIO_IO     = 3;   { a read, write or close failed; FileErrCode has the code }
   FIO_MEM    = 4;   { the buffer could not be allocated }
 
+  { Chunk size for reading and writing a document. This is all that is left of
+    the old 4,096-byte global read buffer: the bytes now come from the heap for
+    the duration of one file operation (see ReadFileAll) instead of living in
+    DGROUP permanently. } 
+  IOBUF = 4096;
+
 { Largest document this target can hold in ONE string. On a 16-bit target a
   long string's length is stored in a signed Int16 (the header is 4 bytes:
   refcount at data-4, length at data-2 - see rules.md), so a document past
@@ -1598,6 +1603,7 @@ function ReadFileAll(const path: string; var data: string): Boolean;
 var
   f: file of Byte;
   n, err: LongInt;
+  buf: PByte;
 begin
   data := '';
   Result := False;
@@ -1619,25 +1625,42 @@ begin
       every chunk. Deliberately NOT FileSize(): on this target it returns Int64
       and costs ~377 B of runtime (FILESIZE + do_FileSize + do_FilePos +
       do_Seek) to learn what the loop finds out anyway. }
-    repeat
-      BlockRead(f, ReadBuf, SizeOf(ReadBuf), n);
-      err := IoResult;
-      if err <> 0 then
-      begin
-        FileErrKind := FIO_IO; FileErrCode := err;
-        Close(f); IoResult;
-        Exit;
-      end;
-      if n = 0 then Break;
-      if Length(data) + n > MaxDocBytes then
-      begin
-        FileErrKind := FIO_TOOBIG;
-        Close(f); IoResult;
-        Exit;
-      end;
-      SetLength(data, Length(data) + n);
-      Move(ReadBuf[0], data[Length(data)-n+1], n);
-    until n = 0;
+    { The read buffer is taken from the heap here and handed straight back in
+      the finally below. It used to be a 4,096-byte global array, which meant
+      DGROUP - the 64 KB near-data segment, the scarcest space in this program -
+      carried it permanently even though it is only ever live inside this
+      function. Open and Save are cold paths, so one transient 4 KB heap
+      allocation is a cheap trade. }
+    GetMem(buf, IOBUF);
+    if buf = Nil then
+    begin
+      FileErrKind := FIO_MEM;
+      Close(f); IoResult;
+      Exit;
+    end;
+    try
+      repeat
+        BlockRead(f, buf^, IOBUF, n);
+        err := IoResult;
+        if err <> 0 then
+        begin
+          FileErrKind := FIO_IO; FileErrCode := err;
+          Close(f); IoResult;
+          Exit;
+        end;
+        if n = 0 then Break;
+        if Length(data) + n > MaxDocBytes then
+        begin
+          FileErrKind := FIO_TOOBIG;
+          Close(f); IoResult;
+          Exit;
+        end;
+        SetLength(data, Length(data) + n);
+        Move(buf^, data[Length(data)-n+1], n);
+      until n = 0;
+    finally
+      FreeMem(buf, IOBUF);
+    end;
     Close(f);
     err := IoResult;
     if err <> 0 then
@@ -1688,7 +1711,7 @@ begin
     while i <= Length(data) do
     begin
       want := Length(data) - i + 1;
-      if want > SizeOf(ReadBuf) then want := SizeOf(ReadBuf);
+      if want > IOBUF then want := IOBUF;
       { The 4th parameter is how many records were ACTUALLY written. MS-DOS
         reports a partial write as "no error" (INT 21h/AH=40h returns carry
         clear with AX < CX), so comparing it is the only way to notice a
