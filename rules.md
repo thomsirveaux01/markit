@@ -74,11 +74,13 @@
   - **`realmode-pc`** — 8088/real-mode + original IBM PC BIOS (segment:offset, IVT, BDA, INT 11/12/13/16/1A/1B), cited to the 1981 PC TR & Intel 8086 manual.
   - **`pc-video-adapters`** — MDA/CGA/EGA/VGA (INT 10h, video memory, modes, CRTC ports, attribute bytes), cited to IBM OA2 1984 & RBIL.
   - **`fpc-dos`** — Free Pascal i8086/msdos (DOS unit, memory models, interrupt directive, Mem/Port, managed types), cited to FPC 3.2.2 docs/source.
-  - **⚠ Skills carry errors too. Three were found and FIXED AT SOURCE on 2026-12-02** (user order;
+  - **⚠ Skills carry errors too. Five were found and FIXED AT SOURCE on 2026-12-02** (user order;
     edited via `skill.install` - see the Permissions Log). **A skill citation is not a verification:**
-    two of the three sat inside the skill's own *"do not repeat these errors"* list, phrased as
+    two of the first three sat inside the skill's own *"do not repeat these errors"* list, phrased as
     verified corrections **with citations**, and one contradicted a table vendored in that same
-    skill's own `data/` folder. Before acting on any bit-layout, register or interrupt claim, get a
+    skill's own `data/` folder. **The last two sat in a pre-digested INT 21h *table row*** - the
+    highest-risk place of all, because a table row is exactly what an agent copies from without
+    reading the prose around it. Before acting on any bit-layout, register or interrupt claim, get a
     **second independent source, or measure** (gotcha 106). What was wrong, and what is true:
     * **`pc-video-adapters` - text-mode attribute byte.** It claimed "bit 4 = blink, bits 5-7 =
       background", and for MDA "bit 7 = intensity, bit 5 = reverse, bit 3 = underline". **Truth,
@@ -97,6 +99,22 @@
       (`CtrlBreakHook`: restores the video mode, then chains by restoring the saved vector and
       re-issuing `Intr($1B)`) - a reader who believed the label could "fix" a working video-restore
       hook into a reboot path.
+    * **`msdos-programming` - INT 21h AH=4Eh: the attribute mask is CX, not AL.** The table row said
+      `AL=attributes` and called the DTA contents an "FCB". **Truth: `CX` = attribute mask, `DS:DX` =
+      ASCIZ filespec; AL is an APPEND-only flag; 4Eh fills the FindFirst *data block*, not an FCB**
+      (that conflated 4Eh with FCB search AH=11h). Sources: 3.3 PR verbatim ("CX Attributes to match")
+      · RBIL 214e · **Microsoft's own released source** (`github.com/microsoft/MS-DOS`,
+      `v2.0/source/SYSCALL.txt`: `MOV CX, attr`) · o3one DOSREF. **Practical payoff: the 3.3 PR states
+      the recipe outright - "to search all directory entries except the volume label, set the attribute
+      byte to 16H", and a mask of `$08` alone returns *only* the label.** That is the fix for the open
+      browser bug where the volume label is listed as a file (we pass `$3F`).
+    * **`msdos-programming` - INT 21h AH=1Ah Set DTA takes DS:DX, not ES:BX.** The table had merged the
+      two directions of the DTA pair into one row. **Truth: Set DTA (1Ah) takes `DS:DX`; `ES:BX` is only
+      the *return* of Get DTA (2Fh)**; default DTA = 128 bytes at PSP:0080, and INT 21h AH=0Dh (reset
+      disk) resets it to the default. **Both of these register corrections confirm our own
+      `FindFirstCls()` was already right** (`dx := Ofs(sr); ds := Seg(sr); ah := $1A`, mask in `r.cx`)
+      - **no source change, no rebuild, no size impact.** Following the table instead would have left
+      the DTA at PSP:80 and scribbled over our own PSP/command tail.
   - **⚠ INT 21h/36h: keep the raw call, never the RTL `DiskFree`.** The old "the raw call returns
     garbage" claim - which stood in `msdos-programming` known-bad #5 tagged `[MEAS]`, and is now
     corrected there too - came from a **bad probe**: it multiplied `BX x CX x DX`, omitted AX, and ran
@@ -901,6 +919,14 @@ error but does stop. **`container exec -i` is REQUIRED when piping a file in**, 
     **measure**, and check whether the skill's own data files already disagree with its prose. When
     correcting, keep the bad string quoted inside an explicit "WRONG - never use this" frame, so the
     guard survives the fix.
+    **Update same day: two more wrong claims were found, and the error class is wider than known-bad
+    lists.** They sat in `msdos-programming`'s **pre-digested INT 21h table** (4Eh "AL=attributes"
+    - the mask is CX; "1Ah Set DTA (ES:BX)" - Set takes DS:DX, ES:BX is only the 2Fh return). So the
+    risk is **any summary prose, and a table row most of all**: a table row is exactly what an agent
+    copies verbatim without reading the caveats above it, and it is too short to carry its own
+    qualifiers. Both were caught only because the code being checked against them disagreed - which is
+    the general rule: **when a skill and working measured code disagree, trust the measurement and go
+    re-read the primary source**, because the disagreement is the signal either way.
 
 
 1. **GNU `tar` is broken under Rosetta-in-container** (ENOSYS) — extract with Python `tarfile`
@@ -1728,3 +1754,13 @@ in that review's report and get folded in here once the user has chosen which to
   INT 21h/36h vs RTL `DiskFree` claim; new IBM/RBIL sources were added to each skill's
   `data/sources.md`. **None of the three produced a source-code change** - the app's attribute bytes,
   its INT 1Bh hook and its raw free-space call were all already correct. See gotcha 106.
+- 2026-12-02: **User** order - same treatment for two further errors found in the same skill ("as with
+  the other skill errors, verify with multiple external sources and record whatever's true in the skill
+  and remove incorrect info"). **This agent reinstalled `msdos-programming` a second time**, staged in
+  the session scratchpad and applied with `skill.install` (**nothing under `~/.lmstudio/` was written
+  with file tools or shell**). Corrected: INT 21h AH=4Eh takes the attribute mask in **CX** (not AL, and
+  the DTA gets the FindFirst data block, not an FCB) and AH=1Ah Set DTA takes **DS:DX** (ES:BX is only
+  the 2Fh Get return); known-bad #11 and #12 added, both table rows rewritten, `data/sources.md` gained
+  the `[MSDOS-SRC]` key (Microsoft's released MS-DOS source) and a fuller `[DOSREF]` citation. **No
+  source-code change - our `FindFirstCls()` was already correct on both counts**, so the binary is
+  unchanged at 156,312 B / DGROUP 36,042.
