@@ -37,7 +37,10 @@ function DecodeUtf8CharP(base: PChar; n, pos: Integer; out code: LongInt;
 function CaseFold(const S: string): string;
 function NormalizeLabel(const S: string): string;
 function IsSpaceCP(cp: LongInt): Boolean;
-function IsPunctOrSymbolCP(cp: Integer): Boolean;
+{ cp MUST stay LongInt. It was `Integer`, which on i8086 is 16-bit signed, and
+  the compiler then proved every range above 32,767 unreachable and deleted it -
+  see the header of core/punctsym.inc. tests/punct_test.pas is the guard. }
+function IsPunctOrSymbolCP(cp: LongInt): Boolean;
 
 implementation
 
@@ -68,7 +71,12 @@ var
 begin
   { Full ASCII punctuation set (CommonMark's set is a Unicode superset; the
     high-byte range is a known v1 simplification). Ranges:
-    21-2F !"#$%&'()*+,-./  3A-3F :;<=>?  40 @  5B-60 [\\]^_`  7B-7E {|}~ } 
+    21-2F !"#$%&'()*+,-./  3A-3F :;<=>?  40 @  5B-60 [backslash]^_`  7B-7E openbrace|closebrace }
+  { The two brace characters are spelled out in words on purpose. A literal
+    open-brace inside a brace-delimited comment opens comment level 2, which
+    makes the compiler warn, and this file must stay warning-free: the i8086
+    build log is the instrument that FOUND the 16-bit-parameter bug in
+    punctsym.inc, so a clean log is a working diagnostic. }
   b := Ord(c);
   Result := (b in [$21..$2F]) or (b in [$3A..$3F]) or (b = $40) or
             (b in [$5B..$60]) or (b in [$7B..$7E]);
