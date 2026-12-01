@@ -187,10 +187,15 @@ begin
   Result := True;
 end;
 
+{ The digits are generated LEAST significant first, so they go into a fixed
+  buffer and are then copied out once, reversed, into an exactly-sized result.
+  The previous version built the answer with `Result := Result + buf[i]` per
+  digit - one reallocation and one full re-copy for every digit, plus a
+  separate allocation for the sign. One allocation now. }
 function IntToStrLocal(v: LongInt): string;
 var
   buf: array[0..20] of Char;
-  i: Integer;
+  i, n, k: Integer;
   neg: Boolean;
 begin
   if v = 0 then Exit('0');
@@ -203,12 +208,20 @@ begin
     v := v div 10;
     Inc(i);
   end;
-  Result := '';
-  if neg then Result := Result + '-';
+  n := i;
+  if neg then Inc(n);
+  SetLength(Result, n);
+  k := 1;
+  if neg then
+  begin
+    Result[1] := '-';
+    k := 2;
+  end;
   while i > 0 do
   begin
     Dec(i);
-    Result := Result + buf[i];
+    Result[k] := buf[i];
+    Inc(k);
   end;
 end;
 
@@ -237,33 +250,40 @@ begin
             not ((code >= $D800) and (code <= $DFFF));
 end;
 
-{ Encode a Unicode code point as UTF-8 bytes in a (byte) string. } 
+{ Encode a Unicode code point as UTF-8 bytes in a (byte) string.
+  The sequence length is decided FIRST, so the result is allocated once at its
+  final size and every byte is written in place. The previous version grew it by
+  one byte at a time (`s := s + AnsiChar(...)`), which meant one reallocation and
+  one re-copy per byte - up to four of each for a single character, in the
+  middle of entity and escape handling. }
 function CodePointToUtf8(code: LongInt): string;
 var
-  s: AnsiString;
+  n: Integer;
 begin
-  s := '';
-  if code < 128 then
-    s := s + AnsiChar(code)
-  else if code < 2048 then
-  begin
-    s := s + AnsiChar($C0 + (code shr 6));
-    s := s + AnsiChar($80 + (code and $3F));
-  end
-  else if code < 65536 then
-  begin
-    s := s + AnsiChar($E0 + (code shr 12));
-    s := s + AnsiChar($80 + ((code shr 6) and $3F));
-    s := s + AnsiChar($80 + (code and $3F));
-  end
+  if code < 128 then n := 1
+  else if code < 2048 then n := 2
+  else if code < 65536 then n := 3
+  else n := 4;
+  SetLength(Result, n);
+  case n of
+    1: Result[1] := AnsiChar(code);
+    2:
+      begin
+        Result[1] := AnsiChar($C0 + (code shr 6));
+        Result[2] := AnsiChar($80 + (code and $3F));
+      end;
+    3:
+      begin
+        Result[1] := AnsiChar($E0 + (code shr 12));
+        Result[2] := AnsiChar($80 + ((code shr 6) and $3F));
+        Result[3] := AnsiChar($80 + (code and $3F));
+      end;
   else
-  begin
-    s := s + AnsiChar($F0 + (code shr 18));
-    s := s + AnsiChar($80 + ((code shr 12) and $3F));
-    s := s + AnsiChar($80 + ((code shr 6) and $3F));
-    s := s + AnsiChar($80 + (code and $3F));
+      Result[1] := AnsiChar($F0 + (code shr 18));
+      Result[2] := AnsiChar($80 + ((code shr 12) and $3F));
+      Result[3] := AnsiChar($80 + ((code shr 6) and $3F));
+      Result[4] := AnsiChar($80 + (code and $3F));
   end;
-  Result := s;
 end;
 
 { Decode one UTF-8 character at S[pos]; sets code and len (bytes consumed).

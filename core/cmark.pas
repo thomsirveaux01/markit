@@ -1199,6 +1199,57 @@ var
   c: Char;
   parenDepth, k: Integer;
 
+  { Reading the line under the cursor. This used to be ONE function,
+    `LineAt(l): string`, called at 50 sites - so every character test in this
+    routine allocated a heap string, copied a whole line into it, and freed it on
+    the next test. A link-reference hunt over a long document spent most of its
+    allocations on nothing. What the callers actually need is a length and a
+    byte, and both are already in the pool, so they are read in place now.
+    `o` is an OFFSET FROM curPos, not a 1-based index: CurCh(0) is the byte under
+    the cursor, CurCh(1) the one after it - which is exactly the shape of the 26
+    former `LineAt(curLine)[curPos]` / `[curPos + 1]` sites. }
+  function LineBase(l: Integer): PChar;
+  begin
+    if l = 0 then Result := PChar(firstLine)
+    else Result := SliceAt(FLines, firstLineIdx - 1 + l).p;
+  end;
+
+  function LineLen(l: Integer): Integer;
+  begin
+    if l = 0 then Result := Length(firstLine)
+    else Result := SliceAt(FLines, firstLineIdx - 1 + l).len;
+  end;
+
+  { Callers only index with curPos <= CurLen, or with the explicit
+    `curPos + 1 <= CurLen` guard, which is precisely the condition the old
+    `LineAt(curLine)[curPos]` form required - so the byte is always inside the
+    line. An EMPTY line has a Nil base and is never indexed: every loop
+    condition tests CurLen first and fails at 0. }
+  function CurLen: Integer;
+  begin
+    Result := LineLen(curLine);
+  end;
+
+  { Bounds-checked on purpose. Every call site is already guarded, and the
+    native -Cr suite proves no site ever went out of range when the old form
+    would have raised ERangeError - but the old form failed LOUDLY and this one
+    would read through a Nil pool pointer straight into the interrupt vector
+    table, which is this project's worst fault family (T1, and the >=2,050-line
+    wedge). One compare against zero is cheap insurance against that, so it
+    stays even though it is provably never taken. }
+  function CurCh(o: Integer): Char;
+  var
+    b: PChar;
+    p: Integer;
+  begin
+    b := LineBase(curLine);
+    p := curPos + o;
+    if (b = Nil) or (p < 1) or (p > LineLen(curLine)) then Exit(#0);
+    Result := b[p - 1];
+  end;
+
+  { Only the two blank-line tests still want a whole string; they run once per
+    title continuation, not once per character, so the allocation is rare. }
   function LineAt(l: Integer): string;
   begin
     if l = 0 then Result := firstLine
@@ -1207,7 +1258,7 @@ var
 
   procedure SkipST;
   begin
-    while (curPos <= Length(LineAt(curLine))) and IsBlankChar(LineAt(curLine)[curPos]) do Inc(curPos);
+    while (curPos <= CurLen) and IsBlankChar(CurCh(0)) do Inc(curPos);
   end;
 
   function ParseDest: Boolean;
@@ -1216,40 +1267,40 @@ var
     dest := '';
     SkipST;
     { the destination may sit on the next line (up to one line ending) }
-    if (curPos > Length(LineAt(curLine))) and (curLine < maxL) then
+    if (curPos > CurLen) and (curLine < maxL) then
     begin
       Inc(curLine);
       curPos := 1;
       SkipST;
     end;
-    if (curPos > Length(LineAt(curLine))) then Exit(False);
-    c := LineAt(curLine)[curPos];
+    if (curPos > CurLen) then Exit(False);
+    c := CurCh(0);
     if c = '<' then
     begin
       Inc(curPos);
-      while (curPos <= Length(LineAt(curLine))) and (LineAt(curLine)[curPos] <> '>') do
+      while (curPos <= CurLen) and (CurCh(0) <> '>') do
       begin
-        if (LineAt(curLine)[curPos] = #92) and (curPos + 1 <= Length(LineAt(curLine))) and IsPunct(LineAt(curLine)[curPos + 1]) then Inc(curPos);
-        dest := dest + LineAt(curLine)[curPos];
+        if (CurCh(0) = #92) and (curPos + 1 <= CurLen) and IsPunct(CurCh(1)) then Inc(curPos);
+        dest := dest + CurCh(0);
         Inc(curPos);
       end;
-      if (curPos > Length(LineAt(curLine))) or (LineAt(curLine)[curPos] <> '>') then Exit(False);
+      if (curPos > CurLen) or (CurCh(0) <> '>') then Exit(False);
       Inc(curPos);
       Result := True;
     end
     else if not IsBlankChar(c) and (c <> ')') then
     begin
       parenDepth := 0;
-      while (curPos <= Length(LineAt(curLine))) do
+      while (curPos <= CurLen) do
       begin
-        c := LineAt(curLine)[curPos];
+        c := CurCh(0);
         if IsBlankChar(c) then Break;
         if c = #92 then
         begin
-          if (curPos + 1 <= Length(LineAt(curLine))) and IsPunct(LineAt(curLine)[curPos + 1]) then
+          if (curPos + 1 <= CurLen) and IsPunct(CurCh(1)) then
           begin
             Inc(curPos);
-            c := LineAt(curLine)[curPos];
+            c := CurCh(0);
           end;
           dest := dest + c;
           Inc(curPos);
@@ -1280,16 +1331,16 @@ var
     beforePos := curPos;
     beforeLine := curLine;
     SkipST;
-    if (curPos > Length(LineAt(curLine))) and (curLine < maxL) then
+    if (curPos > CurLen) and (curLine < maxL) then
     begin
       Inc(curLine);
       curPos := 1;
       SkipST;
     end;
     if (curLine = beforeLine) and (curPos = beforePos) then Exit(False);
-    if (curPos <= Length(LineAt(curLine))) then
+    if (curPos <= CurLen) then
     begin
-      c := LineAt(curLine)[curPos];
+      c := CurCh(0);
       Result := (c = '"') or (c = '''') or (c = '(');
     end;
   end;
@@ -1298,20 +1349,20 @@ var
   begin
     Result := False;
     title := '';
-    c := LineAt(curLine)[curPos];
+    c := CurCh(0);
     if (c = '"') or (c = '''') then
     begin
       k := Ord(c);
       Inc(curPos);
       while True do
       begin
-        while (curPos <= Length(LineAt(curLine))) and (Ord(LineAt(curLine)[curPos]) <> k) do
+        while (curPos <= CurLen) and (Ord(CurCh(0)) <> k) do
         begin
-          if (LineAt(curLine)[curPos] = #92) and (curPos + 1 <= Length(LineAt(curLine))) and IsPunct(LineAt(curLine)[curPos + 1]) then Inc(curPos);
-          title := title + LineAt(curLine)[curPos];
+          if (CurCh(0) = #92) and (curPos + 1 <= CurLen) and IsPunct(CurCh(1)) then Inc(curPos);
+          title := title + CurCh(0);
           Inc(curPos);
         end;
-        if (curPos <= Length(LineAt(curLine))) and (Ord(LineAt(curLine)[curPos]) = k) then
+        if (curPos <= CurLen) and (Ord(CurCh(0)) = k) then
         begin
           Inc(curPos);
           Break;
@@ -1329,13 +1380,13 @@ var
       Inc(curPos);
       while True do
       begin
-        while (curPos <= Length(LineAt(curLine))) and (LineAt(curLine)[curPos] <> ')') do
+        while (curPos <= CurLen) and (CurCh(0) <> ')') do
         begin
-          if (LineAt(curLine)[curPos] = #92) and (curPos + 1 <= Length(LineAt(curLine))) and IsPunct(LineAt(curLine)[curPos + 1]) then Inc(curPos);
-          title := title + LineAt(curLine)[curPos];
+          if (CurCh(0) = #92) and (curPos + 1 <= CurLen) and IsPunct(CurCh(1)) then Inc(curPos);
+          title := title + CurCh(0);
           Inc(curPos);
         end;
-        if (curPos <= Length(LineAt(curLine))) and (LineAt(curLine)[curPos] = ')') then
+        if (curPos <= CurLen) and (CurCh(0) = ')') then
         begin
           Inc(curPos);
           Break;
@@ -1366,7 +1417,7 @@ begin
   lbl := '';
   while True do
   begin
-    if curPos > Length(LineAt(curLine)) then
+    if curPos > CurLen then
     begin
       if curLine >= maxL then Exit(0);
       Inc(curLine);
@@ -1375,7 +1426,7 @@ begin
       if Length(lbl) > 1000 then Exit(0);
       Continue;
     end;
-    c := LineAt(curLine)[curPos];
+    c := CurCh(0);
     if (c = ']') or (c = '[') then
     begin
       if c = '[' then Exit(0);
@@ -1385,9 +1436,9 @@ begin
     begin
       lbl := lbl + c;
       Inc(curPos);
-      if (curPos <= Length(LineAt(curLine))) and IsPunct(LineAt(curLine)[curPos]) then
+      if (curPos <= CurLen) and IsPunct(CurCh(0)) then
       begin
-        lbl := lbl + LineAt(curLine)[curPos];
+        lbl := lbl + CurCh(0);
         Inc(curPos);
       end;
     end
@@ -1401,8 +1452,8 @@ begin
   { curPos is at ']' }
   Inc(curPos); { past ']' }
   { ':' must be immediately after ']' on the same line }
-  if (curPos > Length(LineAt(curLine))) then Exit(0);
-  if LineAt(curLine)[curPos] <> ':' then Exit(0);
+  if (curPos > CurLen) then Exit(0);
+  if CurCh(0) <> ':' then Exit(0);
   Inc(curPos); { past ':' }
   if NormalizeLabel(lbl) = '' then Exit(0);
   if not ParseDest then Exit(0);
@@ -1412,7 +1463,7 @@ begin
   begin
     if not ParseTitle then Exit(0);
     SkipST;
-    if curPos <= Length(LineAt(curLine)) then Exit(0);
+    if curPos <= CurLen then Exit(0);
     Result := curLine + 1;
   end
   else
@@ -1420,7 +1471,7 @@ begin
     curLine := destEndLine;
     curPos := destEndPos;
     SkipST;
-    if curPos <= Length(LineAt(curLine)) then Exit(0);
+    if curPos <= CurLen then Exit(0);
     Result := destEndLine + 1;
   end;
   AddRef(lbl, CleanUrl(dest), CleanTitle(title));
@@ -2669,13 +2720,53 @@ end;
 
 { Decode backslash escapes and character entities in a link URL or title.
   (cmark runs the inline text post-processor over these; here we only need
-  backslash-escapes + entities, since URLs/titles carry no other inlines.) } 
+  backslash-escapes + entities, since URLs/titles carry no other inlines.
+  Resolved in ONE pass into a
+  buffer that is sized up front to Length(S) + 8. Every branch here can only
+  ever produce at most one byte per input byte except an entity reference, which
+  consumes at least 2 characters and emits at most 8 bytes, so Length(S) + 8 is
+  an upper bound for every input but a pathological run of the shortest possible
+  expanding reference - and Put() grows if that bound is ever crossed, so the
+  bound is an optimisation, never a limit.
+  The previous version did `res := res + <one byte>` per character: one heap
+  reallocation and one full re-copy of everything produced so far, per character
+  of every link destination and every title. }
 function DecodeUrlOrTitle(const S: string): string;
 var
-  i, n: Integer;
+  i, n, len, cap: Integer;
   res, val: string;
+
+  procedure Put(const T: string);
+  var tl: Integer;
+  begin
+    tl := Length(T);
+    if tl = 0 then Exit;
+    if len + tl > cap then
+    begin
+      cap := (len + tl) * 2;
+      SetLength(res, cap);
+      if Length(res) < cap then
+      begin
+        { out of memory: stop rather than write past the buffer }
+        CmarkOOM := True;
+        tl := 0;
+        Exit;
+      end;
+    end;
+    Move(T[1], res[len + 1], tl);
+    Inc(len, tl);
+  end;
+
 begin
-  res := '';
+  len := 0;
+  cap := Length(S) + 8;
+  SetLength(res, cap);
+  if Length(res) < cap then
+  begin
+    CmarkOOM := True;
+    Result := '';
+    Exit;
+  end;
   i := 1;
   while i <= Length(S) do
   begin
@@ -2683,12 +2774,12 @@ begin
     begin
       if (i + 1 <= Length(S)) and IsPunct(S[i + 1]) then
       begin
-        res := res + S[i + 1];
+        Put(S[i + 1]);
         Inc(i, 2);
       end
       else
       begin
-        res := res + S[i];
+        Put(S[i]);
         Inc(i);
       end;
     end
@@ -2697,21 +2788,23 @@ begin
       n := TryDecodeEntity(S, i, val);
       if n > 0 then
       begin
-        res := res + val;
+        Put(val);
         i := i + n;
       end
       else
       begin
-        res := res + S[i];
+        Put(S[i]);
         Inc(i);
       end;
     end
     else
     begin
-      res := res + S[i];
+      Put(S[i]);
       Inc(i);
     end;
+    if CmarkOOM then Break;
   end;
+  SetLength(res, len);
   Result := res;
 end;
 
@@ -2723,32 +2816,79 @@ begin
   else Result := Char(Ord('A') + v - 10);
 end;
 
+{ How many output bytes PercentEncodeUrl below produces for
+  one input character. ONE function, because the length pass and the fill pass
+  must agree exactly or the buffer is wrong - an ordinary URL is entirely
+  unreserved characters, where the output is the same length as the input, and
+  guessing a multiplier instead of measuring would allocate six times what a
+  normal URL needs on a heap that has very little to spare. }
+function HrefEscLen(c: Char): Integer;
+begin
+  if (c in ['a'..'z','A'..'Z','0'..'9']) or
+     (c in ['-','_','.','+','!','*','(',')',',','%','#','@','?','=',';',':','/','$','~']) then
+    Result := 1
+  else if c = '&' then Result := 5          { &amp; }
+  else if c = #$27 then Result := 6         { &#x27; }
+  else Result := 3;                          { %XX }
+end;
+
 { Percent-encode a URL per CommonMark (cmark houdini_escape_href). ASCII only
-  for now; non-ASCII passes through (entity decoding is a later phase). } 
+  for now; non-ASCII passes through (entity decoding is a later phase).
+  Two passes: HrefEscLen sums the exact output length, then the bytes are
+  written once into an exactly-sized string. The previous version appended with
+  `Result := Result + ...` per byte AND per character of each escape - for a URL
+  of nothing but spaces that is three reallocations and three full re-copies of
+  everything so far, per input character. }
 function PercentEncodeUrl(const S: string): string;
 var
-  i: Integer;
+  i, len, need: Integer;
   c: Char;
   b: Byte;
+
+  procedure PutByte(ch: Char);
+  begin
+    Inc(len);
+    Result[len] := ch;
+  end;
+
+  procedure PutStr(const T: string);
+  var k: Integer;
+  begin
+    for k := 1 to Length(T) do
+    begin
+      Inc(len);
+      Result[len] := T[k];
+    end;
+  end;
+
 begin
-  Result := '';
+  need := 0;
+  for i := 1 to Length(S) do Inc(need, HrefEscLen(S[i]));
+  if need <= 0 then Exit('');
+  SetLength(Result, need);
+  if Length(Result) < need then
+  begin
+    CmarkOOM := True;
+    Result := '';
+    Exit;
+  end;
+  len := 0;
   for i := 1 to Length(S) do
   begin
     c := S[i];
     b := Ord(c);
-    if (c in ['a'..'z','A'..'Z','0'..'9']) or
-       (c in ['-','_','.','+','!','*','(',')',',','%','#','@','?','=',';',':','/','$','~']) then
-      Result := Result + c
+    if HrefEscLen(c) = 1 then
+      PutByte(c)
     else if c = '&' then
-      Result := Result + '&amp;'
+      PutStr('&amp;')
     else if c = #$27 then
-      Result := Result + '&#x27;'
+      PutStr('&#x27;')
     else
     begin
       { percent-encode any other byte (remaining ASCII, or UTF-8 lead/continuation) } 
-      Result := Result + '%';
-      Result := Result + HexNibble(b shr 4);
-      Result := Result + HexNibble(b and $0F);
+      PutByte('%');
+      PutByte(HexNibble(b shr 4));
+      PutByte(HexNibble(b and $0F));
     end
   end;
 end;
