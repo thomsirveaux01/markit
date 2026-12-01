@@ -228,6 +228,23 @@ never sum:
 | **+ case folding as a range table (`c1c142b`)** | **163,978** | **−8,494** | **42,508** | **23,028** |
 | **= build 21 (DEPLOYED, `APP_BUILD` 20→21)** | **163,978** | **0** | **42,508** | **23,028** |
 | + stack halved 16 KB → 8 KB (`{$M $2000,$0}`, 2026-12-01, **not deployed**) | **163,978** | **0** | **42,508** | **23,028** |
+| + every multi-way concat rewritten as sequential appends (`36f7c95`) | **162,180** | **−1,798** | 42,518 | 23,018 |
+| + raw inline-HTML grammar unified into one scanner (`8a3108d`) | **160,420** | **−1,760** | 42,518 | 23,018 |
+| + link reference definitions: one parser, spec-correct parens (`8611753`) | **158,388** | **−2,032** | 42,518 | 23,018 |
+| + the 4 KB file buffer off DGROUP, onto the heap (`d1e1bdd`, **not deployed**) | **158,596** | **+208** | **38,422** | **27,114** |
+
+**Session 2026-12-01/02 total: 163,978 → 158,596 B = −5,382 B app; DGROUP 42,508 → 38,422 = −4,086 B.** 
+The `+208` on the last row is the price of the `−4,096` DGROUP above it (GetMem/FreeMem/finally code) - 
+it is a RAM purchase, not a size regression, which is why it is its own row and its own commit. The 
+`+10` DGROUP on the appends row is alignment noise from the linker, recorded because it is real.
+
+**Two gates, both green at every step of this session:** native conformance **652/652 with `-Cr -Co -Ci`**, 
+and a **187-case differential corpus** (`<scratchpad>/batchD/diff.pas`, golden 
+`golden2.txt` 17,602 B md5 `0edc60d79300e23124a1640b671d5f31`) that renders every case through the 
+engine and compares the whole output byte-for-byte. 652/652 alone **cannot see behaviour drift in 
+branches the spec never exercises** - it is exactly what the two link-reference parsers had drifted in, 
+and the corpus is what priced and then gated that merge. ⚠ **The corpus is NOT in the repo** - it lives 
+in the session scratchpad and will not survive it; committing it is an open user decision.
 
 **That last row moves no column in this table, which is the point:** the ledger tracks the binary and
 DGROUP, and halving the stack changes neither - it returns **8,192 bytes of conventional RAM to the
@@ -1012,6 +1029,30 @@ error but does stop. **`container exec -i` is REQUIRED when piping a file in**, 
     makes it print `gen_entities: expected exactly one ENT_DATA line, saw 0` and take the entity
     decode-parity harness with it - which is the gate that proves 2,125 entities survive a regeneration.
     Any change to that declaration MUST come with a generator fix, or the data's safety net is gone.
+96. **Splitting a multi-statement expression across lines inside a single-statement `if`/`else` silently
+    changes control flow.** Turning `else if cond then a := b + c + d;` into four bare statements makes
+    three of them run **unconditionally** - the compiler says nothing. Caught by re-reading, not by the
+    build. Always wrap a multi-statement replacement in `begin..end`. This is how the sequential-appends
+    pass nearly shipped `NormPath`/`GoIntoDir`/`Fix83Name`/`CloseBrowser` running on every call.
+97. **`grep "Example 210" tests/spec.txt` finds nothing - `spec.txt` carries no `Example NNN` markers.**
+    Example numbers are **positional in `tests/spec_data.inc`**, so any to-do that says "must pass example
+    N" cannot be checked by grepping. Look it up by position, or gate on the 652/652 suite instead.
+98. **`label` is a reserved word in FPC** - a `const label: string` parameter fails with `Syntax error,
+    "identifier" expected but "LABEL" found`. Use `ALabel` (the codebase already does: `FindRef(ALabel)`).
+99. **The map is the only proof that a helper unlinked; source greps are not sufficient.** Rewriting
+    `a + b + c` as appends does not work if any intermediate is still multi-operand - `s := s + ' tp' +
+    TenthStr(x)` still calls `concat_multi`. Gate on `grep -c "fpc_ansistr_concat_multi" MARKIT.map` == 0.
+    Same test proved `READBUF` and `TRYLINKREFDEF` gone (3 references -> 0 in both cases).
+100. **A line-number-based `sed`/`awk` splice is only valid against the file as it was read.** After any
+    earlier splice in the same file the numbers are wrong and a later splice silently eats a neighbouring
+    function's header. Recompute ranges per splice, print the seam lines before writing, and diff the
+    function inventory (`grep -oE "^function T[A-Za-z]+\.[A-Za-z]+" | sort`) before and after.
+101. **652/652 is not proof of identical behaviour - it is proof of spec conformance, which is a subset.**
+    Two independent copies of a grammar can disagree everywhere the spec has no example and stay green.
+    The link-reference parsers drifted exactly there (bare-destination parentheses). The gate that caught
+    it was a differential corpus: render N synthetic cases through the engine and compare the whole output
+    byte-for-byte against a saved golden file. **Extend the corpus before refactoring, never after** -
+    adding the CDATA-in-label cases before the HTML-grammar merge is what made that merge checkable.
 
 ### Container gotchas (all hit and worked around)
 1. **GNU `tar` is broken under Rosetta-in-container** (ENOSYS) — extract with Python `tarfile`
@@ -1526,20 +1567,17 @@ attribute a delta, which is the failure mode this project has hit repeatedly.
 |---|---|---|---|---|
 | ~~**A — measure only, ship nothing**~~ **DONE 2026-12-01** | T24 · **T27** (the three BSS buffers - this plan's original "T3" label was wrong: T3 is `blobtags`, which landed) · T13 · T2 | all four are **measurement, zero code change**, and their results *decide* whether Batches C and D are worth doing and in what order. | **done: 1 container session, no image writes, no deploy** | **met - numbers under *Current state*** |
 | **B — correctness + the debt build 21 already owes** | T25 `IsPunctOrSymbolCP` 16-bit param (**+9,120 B**, your money call) · T26 root-cause the U+A600 native-vs-i8086 fold divergence · T21 the two-VM + physical-hardware checklist | these are the bugs the **native 652/652 gate structurally cannot see** (native `Integer` is 32-bit). They share one hardware/VM validation pass, and T21 is owed by build 21 regardless - folding it in makes the pass free. **Needs you to name the VMs and grant a hands-off keyboard window.** | 1 VM + hardware pass | flanking tests, fold parity native↔i8086, full-feature checklist |
-| **C — data/RAM format** | ~~T24~~ **REFUTED - no duplicate copy exists** (see T24) · **T13 LANDED: stack 16 KB → 8 KB = +8,192 B RAM** · T8 bit-pack the 12-bit entity header (~−1,062 B - now the *only* prize left in the entity file) · T27 shrink the BSS buffers (measured 12,096 B, but see T27's warning about `RealBuf`) | all of it changes **DGROUP or the startup heap**, so all of it is validated by the same DGROUP + MemAvail-at-start measurement and the same entity and case-fold differential proofs. One rebuild, one guest pass. | 1 guest pass + 1 deploy if you want it | DGROUP delta, **MemAvail-at-start delta**, 2,125-entity decode parity, fold parity |
-| **D — pure code dedup, zero behaviour change** | T9 sequential appends (**all 14 members or nothing**, −1,167 B) · T10 `TryRefDefAt` unification (−2,064 B, must pass spec 210) · T11 HTML grammar unification (≈−5,700 B, mind the `ScanHtmlEnd` i+1/i/i+2 branches) · T15 remaining half (drop `on E: TObject`; de-class already landed) | no behaviour change by construction, so **652/652 native is a sufficient gate** and no VM pass is needed. Bundle them: they are mechanical, independent, and each individually too small to justify its own build. | 1 build, native gate only, **no guest pass needed** | 652/652 with `-Cr -Co -Ci` |
+| ~~**C — data/RAM format**~~ **PARTLY DONE** | ~~T24~~ **REFUTED - no duplicate copy exists** (see T24) · **T13 LANDED: stack 16 KB → 8 KB = +8,192 B RAM** · **T27 `ReadBuf` LANDED (`d1e1bdd`): 4,096 B off DGROUP onto the heap, DGROUP 42,518 → 38,422, cost +208 B** · T8 bit-pack the 12-bit entity header (~−1,062 B - now the *only* prize left in the entity file) · T27's remaining buffers `Shadow` + `RealBuf` (8,000 B, see T27's warning about `RealBuf` - **do not touch without an 8088 measurement**) | all of it changes **DGROUP or the startup heap**, so all of it is validated by the same DGROUP + MemAvail-at-start measurement and the same entity and case-fold differential proofs. One rebuild, one guest pass. | 1 guest pass + 1 deploy if you want it | DGROUP delta, **MemAvail-at-start delta**, 2,125-entity decode parity, fold parity |
+| ~~**D — pure code dedup**~~ **DONE 2026-12-02** | **All three landed: −5,590 B.** Sequential appends (`36f7c95`, −1,798) · raw-HTML grammar unified (`8a3108d`, −1,760) · link reference definitions one parser (`8611753`, −2,032). T15's de-class half was already landed; closed below. ⚠ **Not purely zero-behaviour-change**: the ref-def merge deliberately fixed the unbalanced-parenthesis bug the two copies had drifted on (user order: "make it spec correct"), which is 3 corpus diffs on junk URLs and 0 spec-example changes. | no behaviour change by construction EXCEPT the deliberate paren fix, so **652/652 native + the 187-case differential corpus** was the gate and no VM pass was needed. | **done: 3 builds, native + corpus gates, plus one guest pass for the RAM row** | 652/652 with `-Cr -Co -Ci` **+ corpus md5** |
 | **E — parked** | T4 telemetry behind a switch (**you deferred it**) · T22 options menu · T17 hand-rolled cmdline · T20 export progress · T23 housekeeping | conditional, declined or user-deferred. Touch only on an explicit order. | — | — |
 
-**Was A → B → C → D. A is DONE, so the recommended order is now C → D → B.**
-* **C is partly done**: T13 landed (+8,192 B RAM, stack now 8 KB from the source), and **T24 turned out
-  to be a false lead** - the 18.6 KB "duplicate" does not exist, so the remaining entity prize is T8's
-  ~1 KB. What is left in C is therefore small: T8, and T27's `ReadBuf` (4,096 B of DGROUP, drawer space
-  we do not currently need - 23,028 B spare - and it touches the recently-fixed save/load path, so it is
-  **not recommended now**; revisit when the drawer gets tight).
-* **D second** - no guest time at all, so it is the right filler whenever the container or GPU is busy.
-* **B last** - correctness, not size; it needs the user to name VMs and grant a hands-off keyboard
-  window. The user's own 86Box run of build 21 (loads and exports correctly on DOS 6.22) has lowered,
-  without removing, its urgency. C and D must still never be merged.
+**Was A → B → C → D. A, D and most of C are DONE, so the only thing left is B.**
+* **D is DONE (2026-12-02, −5,590 B)** and **C's remaining RAM item landed with it** (`ReadBuf` → heap,
+  −4,096 B DGROUP). What is left in C is **T8** (~1 KB) and the two screen buffers, which stay alone
+  until someone measures an 8088 MMIO path.
+* **B is the only batch with real work left** - correctness, not size; it needs the user to name VMs and
+  grant a hands-off keyboard window. The user's own 86Box run of build 21 (loads and exports correctly on
+  DOS 6.22) has lowered, without removing, its urgency. C and D must still never be merged.
 
 ### Phase 0 — unblock (gates everything downstream)
 * ~~**T1. Fix the 16-bit defect that kills HTML export of anything but a tiny document.**~~
@@ -1621,11 +1659,43 @@ All three are engine-only, already **652/652**, no behaviour change on any input
   re-scoped version is real but different:** rewrite each multi-way concat as **sequential appends**
   (`s := a + b; s := s + c;`), which is what actually routes through the 2-operand helper. Costs
   **−1,167 B and is all-or-nothing across 14 referencing members** (not "~12": re-counted) — if any one
-  site still emits the multi-operand helper, it stays linked. Mechanical but broad; do it in one pass.
-* **T10. `TryRefDefAt` unification −2,064 B** — needs a single-line mode **and** plumbing the
-  consumed-line count back to `Parse`. **Must pass spec example 210**, which the naive version fails.
-* **T11. HTML grammar pairs ≈ −1,700 and ≈ −1,900** — both copies of each *are* linked, so unlike
-  `FindRef` these are real. ⚠ `ScanHtmlEnd` returns i+1 / i / i+2 depending on branch; unify deliberately.
+  site still emits the multi-operand helper, it stays linked. Mechanical but broad.
+  **LANDED 2026-12-02 (`36f7c95`): −1,798 B, all 14 sites, and
+  `fpc_ansistr_concat_multi` is UNLINKED (map: 0 occurrences, was 14 referencing members).** Two traps
+  found doing it: (1) splitting a multi-statement expression across lines inside a single-statement
+  `if`/`else` **silently changes control flow** - the first pass made three statements run unconditionally
+  (`NormPath`, `GoIntoDir`, `Fix83Name`, `CloseBrowser`); always wrap replacements in `begin..end`. (2)
+  One split is not enough - `s := s + ' tp' + TenthStr(x)` is still 3-operand and still calls the multi
+  helper, so **verify against the map, never the source**. `fpc_shortstr_concat_multi` stays linked but
+  only because the RTL's own `system0s64.o` references it; our last referrer is `OemToUtf8`.
+* ~~**T10. `TryRefDefAt` unification −2,064 B**~~ **LANDED 2026-12-02 (`8611753`): −2,032 B, and it
+  fixed a real bug on the way in.** There were two copies of the link-reference-definition grammar: the
+  multi-line one (`TryRefDefAt`, used when a definition starts a block) and a single-line one
+  (`TryLinkRefDef`, used by `OpenNewBlocks` when it holds a **container-stripped fragment** - the content
+  of a newly opened list item, a blockquote opener). Written separately they had drifted on **bare-destination
+  parentheses**: the multi-line one implements the spec rule (a bare destination must not contain
+  unbalanced parentheses - `tests/spec.txt:7655-7670`), the single-line one ignored parentheses entirely.
+  So `[foo]: b)c` parsed as a definition on one line and not at all when wrapped. `TryLinkRefDef` is
+  deleted; `TryRefDefAt` takes a `singleLine` flag (which sets the line budget to 0 - every
+  line-crossing guard already tests `curLine < maxL`, so `LineAt` can never fetch a continuation line).
+  **The single-line mode is load-bearing, not a leftover**: fragment callers cannot scan forward, because
+  the text they hold is not a whole line. User order was "make it spec correct", so the merge took the
+  multi-line rule; 652/652 stayed green (no spec example depended on the lenient path) and the corpus
+  moved on exactly 3 synthetic junk-URL cases. ⚠ The old note's "must pass spec example 210" was
+  **unverifiable as written - `spec.txt` has no `Example NNN` markers**; examples are numbered by
+  position in `tests/spec_data.inc` (gotcha 97).
+* ~~**T11. HTML grammar pairs ≈ −1,700 and ≈ −1,900**~~ **LANDED 2026-12-02 (`8a3108d`): −1,760 B.**
+  The raw inline-HTML grammar (comment / CDATA / declaration / PI / tag) existed **verbatim twice** -
+  `ParseRawHtml` 1,993 B and `ScanHtmlEnd` 1,578 B - and both copies *are* linked, so unlike `FindRef`
+  this was a real duplication. Now one `ScanRawHtmlEnd` (1,459 B) plus two thin callers (223 + 150 B).
+  ⚠ **The `i+1` / `i` / `i+2` trap was real and is the reason this item was dangerous:** the two copies
+  disagreed - `ParseRawHtml` returned `i+1` with `i` = index **of** the terminating `>` in every branch,
+  while `ScanHtmlEnd` returned "one past" in every branch **except CDATA**, where it returned the index
+  **of** the `>`. The unified scanner uses index-of-`>` everywhere and `ScanHtmlEnd` adds the 1. That is
+  safe only because its sole caller `ScanLabelEnd` advances with `if h > 0 then q := h else Inc(q)` and
+  reacts only to `\ `, `[`, `]`, `!` and `<`, so re-reading the `>` as ordinary text cannot change what it
+  finds - proven by 16 CDATA-in-link-label corpus cases added **before** the refactor precisely so this
+  drift would be visible. **Extend the corpus before the next refactor that touches a shared scanner.**
 * ~~**T12. De-class `TParser`/`TInlineParser` → `object`**~~ **LANDED 2026-12-01 (`56716d9`)** as part
   of the INT 21h find item. The −588 B estimate was measured *alone*; bundled with the find change the
   pair was **−5,248 B**. 652/652 native. **Stack usage did change** (the inline parser is now a stack
@@ -1695,6 +1765,12 @@ guest export of `sample.md` is byte-identical to build 20. Tracked as **T26**.
   alone**: removing it means reading MMIO per cell at `$B800`/`$B000`, and the code comment records that
   the 8088 MMIO path is exactly what made typing crawl - do not "optimise" it without measuring on an
   8088. Price all of this in DGROUP, and note a mono adapter needs both buffers.
+* **T27 `ReadBuf` → heap: LANDED 2026-12-02 (`d1e1bdd`), −4,096 B DGROUP for +208 B app.** The user
+  overrode the "not recommended now" note below ("err on the side of freeing that drawer space, since we
+  are not nearly done with feature work, as long as you can do it without breaking functionality"), and
+  it is now guest-verified on MS-DOS 3.3: two-chunk load of `SAMPLE.MD`, byte-identical Save round-trip,
+  byte-identical HTML export. `Shadow` and `RealBuf` are **not** touched - see the `RealBuf` warning
+  below, which stands.
 * **T25. (NEW, 2026-12-01) Fix BUG N1 — `IsPunctOrSymbolCP` 16-bit `Integer` parameter. Costs +9,120 B.**
   Real target-only correctness bug (emphasis flanking wrong above U+7FFF; 307 compiler warnings prove
   the dead comparisons). **Measured: there is no cheap version** — both `LongInt` and `LongWord` cost
@@ -1722,10 +1798,12 @@ guest export of `sample.md` is byte-identical to build 20. Tracked as **T26**.
   [B1 vs the master to-do](#t1-and-the-master-to-do--overlap-and-re-sequencing); scope it as one project, not a patch.
 
 ### Phase 5 — conditional, deferred, declined
-* **T15. `dcne` −3,590 B — CONDITIONAL, do not take yet.** De-class **plus** dropping the
-  `on E: TObject` clause; each half alone is worth almost nothing (−588 / −386) because `VMT_TOBJECT`
-  keeps the other's machinery alive. The catch-all still works (verified). **Cost: `Export failed:
-  <ClassName>` can no longer name the class — our live diagnostic for T1.** Revisit only after T1 closes.
+* ~~**T15. `dcne` −3,590 B — CONDITIONAL, do not take yet.**~~ **CLOSED 2026-12-02 - both halves are
+  already landed, there is nothing left to take.** Verified rather than assumed: no `on E: TObject` anywhere
+  in `core/*.pas` or `dos/markit.pas` (the export handler is a bare `except` with a comment at
+  `dos/markit.pas:2077` explaining why), and `VMT_TOBJECT` is **0 occurrences in the current link map**.
+  The cost - losing the exception class name in `Export failed: <ClassName>` - was paid when T1 closed,
+  and the RTL prints the class name itself for unhandled exceptions. Do not re-open.
 * **T16. Unmeasured engine ideas:** per-char `s := s + c` → fixed buffers (`CodePointToUtf8` 773,
   `DecodeUrlOrTitle` 641, `PercentEncodeUrl` 602, `ParseEmphDelim`, `IntToStrLocal` 385); collapse
   repeated set-expressions and the "skip ≤3 leading spaces" idiom; table-drive the rest of
