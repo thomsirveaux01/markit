@@ -638,7 +638,24 @@ build exits cleanly after the two sites it does check, so the guilty one is unch
 3. **Re-validate** - all three gates plus the on-target ladder at 2,048 / 2,049 / 2,050 / 30 KB /
    the 2,125-entity document, size and DGROUP recorded per stage.
 
-**Harness that works** (all container-only; the repo tree is untouched by it): a `/X` app hook that
+**Harness that works TODAY (verified 2026-12-02, reuse it for Batch 4 rather than rebuilding it).**
+Container side: `/root/b3build.sh <stage-dir> <out-dir> [-O2 -Os]` builds from any stage dir and prints
+`RESULT <dir> exit=… size=… dgroup=…` (size + DGROUP from the map); `/root/b3boot.sh` waits for the `Z:`\>
+prompt, mounts `c /dos/322-raw.img -t hdd -fs none -chs 64,2,40` and types `boot -l c`; the ladder itself is
+C:'s `AUTOEXEC.BAT` (CRLF!), driven by `/root/start-stack.sh` which restarts only what is down. **The image
+must be refreshed while DOSBox is DOWN** - mcopy the probe EXE, the ladder docs and `AUTOEXEC.BAT` in with
+`mcopy -o -i "/dos/322-raw.img@@20480"`, then kill and restart DOSBox, or it boots a cached directory.
+Read results out of the image while it runs with `mtype -i "$IMG" ::Yn.LOG`. Host side: the `/X` + `/Y` hook
+source is `f4/b3probe/hook.txt` (splice it into `dos/markit.pas` before the `{ ==== main ==== }` banner and
+add the two-line dispatch after main's `begin` - the awk one-liner is in this session's history), ladder
+docs `U2047/U2048/U2049.MD` (2,048/2,049/2,050 lines) and `U30K.MD`/`ENT3.MD` in `f4/entfix/` and in
+`/root/entfix/`. **Three traps learned doing this:** a probe build shifts the cliff it measures (gotcha
+113); `Phase` markers are the ONLY reliable progress signal, because a dead process writes nothing; and the
+hook incidentally paints the editor UI via `LoadFile` (video globals uninitialised) which looks alarming on
+the screen dump and means nothing - **trust the log files, not the screen**. Clean up afterwards: restore
+`AUTOEXEC.BAT` (it is 2 bytes: CR LF) and delete every file you added to C:.
+
+**Original harness note** (all container-only; the repo tree is untouched by it): a `/X` app hook that
 calls the **real `ExportHtml`** with no keystrokes, driven from C:'s `AUTOEXEC.BAT`, with phase
 logging and `-dXPROBE` instrumentation, one boot per ladder, one fresh output filename per step.
 Ladder documents and probe sources are in the session scratchpad (`f4/entfix/`) and container
@@ -1571,6 +1588,31 @@ order), not executed as written.
 **Re-assessment after Batch 2 (2026-12-02): Batches 3-9 all still needed - none was invalidated.** Line
 numbers refreshed and three new sub-items folded into the rows below (marked **RE-ASSESSED**).
 
+**Re-assessment after Batch 3 (2026-12-02) - Batches 4-9 all still needed; nothing was invalidated, but
+the centre of gravity moved.**
+* **Batch 4 is now the cure for the 2,050-line bug, not an optimisation**, and it carries a new
+  **contingency**: the export's peak is *dominated by the editor's own document storage*, which Batch 4
+  does not touch. For the 2,050-line document that dies: **22,539 B of text** + the pointer array
+  (**2,050 × 4 B = 8,200 B**) + the per-line `string` header that **T14 measured at 16-20 B per line
+  (~33-41 KB)** = roughly **65-70 KB held for a 22.5 KB document**. Batch 4's engine-side wins (kill the
+  24,576-byte doubling request, stop making a second whole copy of the document) are worth ~47 KB of peak,
+  which is *probably* enough - but if the ladder still dies at 2,050 after Batch 4, **the next lever is the
+  `Lines` storage shape, which is today a Batch 6 item and should be pulled forward**. Record that as
+  expected, not as failure.
+* **Batch 4 must be measured on the same six-row ladder** (2,047/2,048/2,049/2,050 lines, the 30 KB/501-line
+  doc, the 30,189-byte doc, plus the over-limit `/Y` case). The pass condition is now precise: **2,050 lines
+  must export, byte-identical to what 2,049 produces for the same content**, and 2,048-line output must stay
+  md5 `3d5cede5d9a7381f00562848f872da2e`.
+* **Batch 5 gains one small item from Batch 3**: `BufAppendChar`/`BufAppend` now test `CmarkOOM` after
+  every `BufNeed` call (needed for safety - a failed grow leaves the old, too-small buffer in place).
+  That is a global read per character in the inline scanner; if Batch 5 touches that loop, hoist the test
+  out of the per-character path rather than deleting it.
+* **Batch 6 gains the contingency above** (the `Lines` storage shape) on top of its own size case.
+* **Batches 7 and 8 are untouched by any of this.**
+* **Batch 9 gains three items** (see its row): the no-wedge / no-garbage behaviour on the user's real 8088
+  and 64 MB DOS 6.22 machines, the two new export messages in the 80-column status line, and judging the
+  new "bad path is reported after the parse" delay at 4.77 MHz.
+
 | # | batch | items | gate | size expectation |
 |---|---|---|---|---|
 | ~~**1**~~ **DONE 2026-12-02 (+16 B: 156,328 / DGROUP 36,042 unchanged)** | **Keyboard input correctness** | `KeyFlags := reg.CH` is **always 0** ([dos/markit.pas:910](<dos/markit.pas:910>)) - INT 16h AH=00h returns AH=scan/AL=ASCII only and **preserves CX**, so the flag byte never arrives. Consequences: the AT-class Alt+letter path is **dead** and **Shift+Tab can never reverse-walk**. Fix = take the flag byte from **BDA `0040:0017`** (or INT 16h AH=11h) instead of CX. Plus the wrong Shift mask `KeyFlags and $0A` → **`$03`** ([dos/markit.pas:3409](<dos/markit.pas:3409>)), and the wrong bit names in the `KeyFlags` comment at [dos/markit.pas:315](<dos/markit.pas:315>) (BIOS: bit0 right-shift, bit1 left-shift, bit2 ctrl, bit3 alt). `AltHeld`'s `$08` is already correct. **LANDED:** `KeyFlags := PByte(Ptr($0040,$0017))^` sampled with the keystroke; mask fixed to `$03`; three stale comments corrected (including the DOSBox `CH=0` "evidence", which was an artifact of this bug, not a measurement). **Verified on real MS-DOS 3.3:** BDA `0040:0017` == INT 16h AH=02h AL, and CX survives INT 16h (`23130` in, `23130` out), which proves the old read could only ever have been 0. **Still unverified: the resulting behaviour** (Shift+Tab walking backwards, Alt+letter on AT-class) - the container cannot inject modifier keys, see gotcha 107, so it is a Batch 9 item. | container guest keystroke pass | ~+30 B (a memory read, no new unit) |
@@ -1581,7 +1623,7 @@ numbers refreshed and three new sub-items folded into the rows below (marked **R
 | **6** | **Structural size: the two RTL families** | **dynarray family 1,633 B**, held by exactly five app arrays (`Lines`, `BFiles`, `BDirs`, `LineDirty`, `DrawPopdown`'s `items`) - 17 referrers, **all-or-nothing**, replace with fixed/linked storage · **Block I/O path 775 B** (`BlockRead/Write` LongInt wrappers 80+80 → Int64 cores 197+204 → `fpc_mul_int64` 64 → `fpc_mul_qword` 150) → raw INT 21h I/O. **RE-ASSESSED after Batch 2 - HOLDS:** all five dynarray-backed arrays are still dynamic (`Lines`/`LineDirty`, `BFiles`/`BDirs`, `DrawPopdown`'s `items` at [dos/markit.pas:2855](<dos/markit.pas:2855>)) and all four `BlockRead`/`BlockWrite` sites remain (1661, 1747, 1972). Batch 2 added no sixth array and no fifth block-I/O site, so the 17-referrer/all-or-nothing framing still stands. | native + corpus + guest file I/O + size | **largest expected reduction in the plan (~2.4 KB)** |
 | **7** | **The tables** | Entity blob **16,480 B = 81 % of RODATA**, the largest single object in the binary · case-fold tables 2,416 B · `IsPunctOrSymbolCP` 2,335 B as compiled. Each needs its own differential proof (2,125-entity decode parity, fold parity native↔i8086). **T25 (+9,120 B to make `IsPunctOrSymbolCP` correct for 16-bit params) lives here and is still the user's money call.** **RE-ASSESSED after Batch 2 - HOLDS, unchanged:** no table has been touched since it was measured; entities are at **v3** (`FORMAT: v3`, `3789a4f`), so 16,480 B is the post-v3 blob, and nothing in Batches 3-6 alters these objects. | differential proofs + size | reduction only if a table shrinks; **may be a net increase if T25 is approved** |
 | **8** | **VGA / mono groundwork (written now, verified in Batch 9)** | `AT_DIM = $04` is **not one of the four attribute patterns IBM documents for MDA** - unverified on real MDA/Hercules · the mono/colour abstraction a VGA path would need · anything Batch 1-7 reveals about the attribute path. **Written so Batch 9 can verify it; behaviour on current adapters must not change before then.** **RE-ASSESSED after Batch 2 - HOLDS:** `AT_DIM := $04` still stands at [dos/markit.pas:590](<dos/markit.pas:590>)/609 (mono paths) against `$08` at 580/602. | compile + native only until Batch 9 | ≈ 0 by design |
-| **9** | **⛔ THE SINGLE VM + HARDWARE PASS - LAST, and the only VM batch** | **T21** two-VM full-feature checklist (needs the user to name the VMs + grant a hands-off keyboard window) and the user's two physical machines, **including the 64 MB DOS 6.22 box whose reported hang has never been reproduced outside the container** · **T29** the INT 11h / INT 10h AX=1A00 adapter measurements per adapter type · Batch 1's keyboard fixes on real hardware · Batch 8's `AT_DIM` on real MDA · **Save As** end-to-end (never tested) · the browser path (fixed in `afbb011`, never exercised in-guest) · `MARKIT B:SAMPLE.MD` `CurFile` empty · **Ctrl-C does not exit** (implement it or fix the wrong "escape hatch" comment) · **Alt+<letter> on AT-class BIOS: CONFIRMED WORKING by the user on real hardware 2026-12-02 - RETIRED.** · **Still open: verify Shift+Tab reverse-walks the browser focus** - Batch 1 made it reachable but nobody has pressed it; the container cannot inject modifiers (gotcha 107). · **Also open from Batch 2: exercise in-guest the browser list (no volume label), a save to a full disk (should refuse cleanly and leave the old file intact), and the quit-with-failed-save path (should stay in the editor)** - all three are browser/save flows that need modifier keys, so none could be driven in the container. · retires the `-O2 -Os` / builds 17-21 hardware debt (**T6**). | one VM + hardware pass | final size + DGROUP + `MemAvail`/`MaxAvail` row |
+| **9** | **⛔ THE SINGLE VM + HARDWARE PASS - LAST, and the only VM batch** | **T21** two-VM full-feature checklist (needs the user to name the VMs + grant a hands-off keyboard window) and the user's two physical machines, **including the 64 MB DOS 6.22 box whose reported hang has never been reproduced outside the container** · **T29** the INT 11h / INT 10h AX=1A00 adapter measurements per adapter type · Batch 1's keyboard fixes on real hardware · Batch 8's `AT_DIM` on real MDA · **Save As** end-to-end (never tested) · the browser path (fixed in `afbb011`, never exercised in-guest) · `MARKIT B:SAMPLE.MD` `CurFile` empty · **Ctrl-C does not exit** (implement it or fix the wrong "escape hatch" comment) · **Alt+<letter> on AT-class BIOS: CONFIRMED WORKING by the user on real hardware 2026-12-02 - RETIRED.** · **Still open: verify Shift+Tab reverse-walks the browser focus** - Batch 1 made it reachable but nobody has pressed it; the container cannot inject modifiers (gotcha 107). · **Also open from Batch 2: exercise in-guest the browser list (no volume label), a save to a full disk (should refuse cleanly and leave the old file intact), and the quit-with-failed-save path (should stay in the editor)** - all three are browser/save flows that need modifier keys, so none could be driven in the container. · retires the `-O2 -Os` / builds 17-21 hardware debt (**T6**). · **NEW from Batch 3 (2026-12-02): on the user's real machines, confirm that a >= 2,050-line export no longer WEDGES the machine and leaves NO output file** - the container showed the wedge become a dead process and the 0-byte file disappear, but the container is a proxy and the wedge family is exactly what the real 8088 and the 64 MB DOS 6.22 box disagree about. · **NEW: read the two new export messages on real video** - 'Export failed: not enough memory' (37 cols) and 'Export failed: document too large' (33 cols) must fit the 80-column status line alongside the rest of it. · **NEW: judge the UX cost Batch 3 introduced** - a bad output path / write-protected disk is now reported only AFTER the parse, which at 4.77 MHz is a long wait before 'cannot create file'; if it feels wrong, the fix is a cheap path validation before the parse (not a revert). | one VM + hardware pass | final size + DGROUP + `MemAvail`/`MaxAvail` row |
 
 **Deliberately NOT in any batch** (parked, touch only on an explicit order): **T22** options menu ·
 **T17** hand-rolled command line · **T20** export progress · **T4** telemetry behind a switch · **T23**
