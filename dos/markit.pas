@@ -541,6 +541,75 @@ begin
   Result := (reg.AH and $08) <> 0;
 end;
 
+{ The complete adapter text palette: which video buffer the painter writes, and
+  the three attribute bytes the whole UI uses.  Defined ONCE here.  InitVideo
+  used to repeat both triples across four branches, which is how two mono paths
+  could silently drift apart while looking identical in review.
+
+  WHAT THE MONO VALUES ARE ACTUALLY WORTH ON REAL MDA/HERCULES - verified
+  2026-12-02 against IBM's own attribute table and two independent hardware
+  write-ups.  The note here used to call $04 "dim"; dim is not something an MDA
+  can do at all.
+
+  IBM decodes only FOUR foreground/background patterns on mono, and the blink
+  and intensity bits merely give each of them four values:
+      bg 000 + fg 000 -> Non-Display      ($00 $08 $80 $88)
+      bg 000 + fg 001 -> Underline        ($01 $09 $81 $89)
+      bg 000 + fg 111 -> White on black   ($07 $0F $87 $8F)
+      bg 111 + fg 000 -> Reverse video    ($70 $78 $F0 $F8)
+  AT_TEXT = $07 and AT_INV = $70 are BOTH in that table, so the two colours the
+  mono UI actually lives on are on documented ground.
+
+  AT_DIM = $04 (fg = 100) is NOT in the table.  IBM's manual claims unlisted
+  codes produce "white characters on a white background" (invisible); real
+  hardware reports say they render as ordinary white on black.  Either way the
+  conclusion is the same and it is not a crash risk: **mono has no dim**.  The
+  only foreground variations an MDA offers are normal, brighter (intensity bit
+  3), underline and reverse - a below-normal foreground intensity is reachable
+  only inside reverse video.  So a mono AT_DIM is necessarily a SUBSTITUTE, not
+  a colour, and picking it is a decision for real MDA/Hercules glass, not for an
+  emulator (emulators are documented to decode MDA attributes inconsistently).
+  Both candidates are IBM-documented: $07 degrades "dim" to ordinary text, $01
+  underlines it (distinct, but visually loud).
+  NOT CHANGED in Batch 8 - the standing rule is that behaviour on current
+  adapters must not change until the Batch 9 hardware pass.  When it happens it
+  is a one-constant edit, HERE, and both mono branches share it from now on.
+
+  COLOUR PATH: $07 white on black, $70 black on white, $08 dark gray on black
+  (fg = intensity bit only = gray).  All three are ordinary 16-colour CGA/EGA/
+  VGA attributes; $70 and the nibble order are verified on the real CGA VM.
+
+  THE REAL CONSTRAINT ON ANY FUTURE EGA/VGA PATH is not the attributes, it is
+  that the frame buffers are COMPILE-TIME absolutes - VColor at $B800 and VMono
+  at $B000 (see their declarations).  MDA and CGA always answer at those
+  addresses, but an EGA buffer is CONFIGURABLE: A0000 (64K or 128K), B0000 (32K)
+  or B8000 (32K).  An EGA strap-relocated off the default would have us painting
+  into memory the card is not displaying.  So before any EGA/VGA mode work,
+  either resolve the buffer address at run time (INT 10h AX=1A00h returns a
+  display COMBINATION CODE - 01h MDA, 02h CGA, 04h EGA/color, 05h EGA/mono, 07h
+  VGA/mono-analog, 08h VGA/color-analog, FFh unknown - plus the EGA sequencer
+  and misc registers for the actual mapping), or declare "default mapping only"
+  as a supported-configuration limit.  Two more traps for that pass: AH=0Fh
+  reports AL=03h/07h on EGA+ even in extended-row modes, so a row count cannot
+  be inferred from the mode number; and AH=00h does NOT clear the screen on EGA+
+  when AL bit 7 is set ($83 = mode 3, no clear). }
+procedure SetTextPalette(mono: Boolean);
+begin
+  IsMono := mono;
+  if mono then
+  begin
+    AT_TEXT := $07;  { IBM-documented: white character, black background }
+    AT_INV  := $70;  { IBM-documented: reverse video, blink bit CLEAR }
+    AT_DIM  := $04;  { NOT documented - see above; mono has no dim }
+  end
+  else
+  begin
+    AT_TEXT := $07;  { white on black }
+    AT_INV  := $70;  { black on white }
+    AT_DIM  := $08;  { dark gray on black (foreground = intensity bit only) }
+  end;
+end;
+
 procedure InitVideo;
 var useColor: Boolean;
 begin
@@ -585,20 +654,14 @@ begin
     SetVideoMode(3);
     if GetVideoMode = 3 then
     begin
-      IsMono  := False;
-      AT_TEXT := $07;  { white on black }
-      AT_INV  := $70;  { black on white (reverse video) }
-      AT_DIM  := $08;  { dark gray on black }
+      SetTextPalette(False);
     end
     else
     begin
       { BIOS refused mode 3 (a mono adapter misdetected as color): fall
         back to monochrome instead of painting into nonexistent memory. }
       SetVideoMode(7);
-      IsMono  := True;
-      AT_TEXT := $07;
-      AT_INV  := $70;
-      AT_DIM  := $04;
+      SetTextPalette(True);
     end;
   end
   else
@@ -607,17 +670,11 @@ begin
     if GetVideoMode = 3 then
     begin
       { BIOS refused mode 7 (CGA despite what the probes said): paint color. }
-      IsMono  := False;
-      AT_TEXT := $07;
-      AT_INV  := $70;
-      AT_DIM  := $08;
+      SetTextPalette(False);
     end
     else
     begin
-      IsMono  := True;
-      AT_TEXT := $07;  { bright white text }
-      AT_INV  := $70;  { reverse chrome block, blink bit CLEAR }
-      AT_DIM  := $04;
+      SetTextPalette(True);
     end;
   end;
   ClearShadow($00);
