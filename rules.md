@@ -875,13 +875,21 @@ session scratchpad. The run-loop method below still applies to `dosbox-test` unc
 **Wipe and reformat a disk image every time a new build goes on it** - applies to BOTH disk images.
 Do not accumulate old binaries on a scratch disk: build a fresh 1.44 MB FAT12 image rather than deleting
 files off a nearly-full one. Deploys still require the user's explicit word.
-- `mktest.DSK` rebuilt under this rule (2026-11-30): fresh FAT12, label MKTEST, **exactly**
-  `MARKIT.EXE` 188,454 + `SAMPLE.MD` 5,408, md5 `8ca80ea3c6a09279d2302ed07e9d0ca2`, Dropbox and
-  container `/dos/` in sync. Scratch only - **never the deploy image.** **Done; do not redo it.**
+- **`mktest.DSK` rebuilt again 2026-12-01** (this supersedes the 2026-11-30 record, md5
+  `8ca80ea3c6a09279d2302ed07e9d0ca2`, which held the 188,454 B binary): fresh FAT12, label MKTEST,
+  serial `75AE-B251`, **exactly** `MARKIT.EXE` **190,724** (md5 `d44638b934f88e9ebe4b6e8fe7c3f4ff`,
+  pooling stage 2, `-O2 -Os -Xm`) + `SAMPLE.MD` 5,408 (md5 `30182a275c03b807f205c69e8d18e229`).
+  **Image md5 `66f423c61365f893cd1b6b5a31f958c4`** in all three places: Dropbox, container `/dos/`,
+  container `/tmp/mktest_new.DSK`.
+  **NOT a deploy** (user's words): `APP_BUILD` is still **19**, and the deploy image `markit35.DSK`
+  (md5 `5fffa3d7b57e41b610131067f0ff3def`, still build 9) was verified byte-identical before and after.
+  ⚠ Because this is not a deploy, the binary on the test floppy still reports **build 19** in About,
+  so the version string does not distinguish it from the committed build-19 source - only its size
+  (190,724) and the floppy it came on do.
 - **Build-19 size discrepancy: RESOLVED by measurement 2026-12-01** - 188,308 B / DGROUP 59,980 is
   committed HEAD, 188,454 B / 59,982 is HEAD + the two browser fixes, same recipe, fresh directories.
-  Table in *Current state (2026-12-01)*. `mktest.DSK` carries the 188,454 B binary, so its md5 belongs
-  to that source, not to HEAD.
+  Table in *Current state (2026-12-01)*. (As of 2026-12-01 `mktest.DSK` carries the 190,724 B
+  pooling-stage-2 binary; it previously carried the 188,454 B one - see *Disk image hygiene*.)
 
 ## 86Box agent loop — THE TESTED PROCEDURE (follow verbatim; do NOT re-derive)
 **No VM names are recorded here on purpose.** Never assume a VM name, CPU class, RAM, guest DOS
