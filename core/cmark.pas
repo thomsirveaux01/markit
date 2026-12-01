@@ -2275,9 +2275,13 @@ end;
   (The previous version built 4,250 heap strings here — ~101 KB — on the first
   lookup in any document.)
 
-  Blob layout: a run of  PREFIXCHAR NAMESUFFIX ENT_SEP HEXREPL  entries in
+  Blob layout: a run of  PREFIXCHAR NAMESUFFIX LENCHAR REPLBYTES  entries in
   byte-wise sorted name order. PREFIXCHAR says how many leading bytes a name
-  shares with the previous name (0..15). Every ENT_BLOCK_SIZE-th entry is
+  shares with the previous name (0..15). LENCHAR - one of 8 punctuation chars -
+  is the field separator AND the replacement's length, which is what lets the
+  replacement be raw UTF-8 bytes instead of hex text (6,216 B of this table);
+  nothing scans for the end of a replacement, so a replacement may contain any
+  byte at all, and several do. Every ENT_BLOCK_SIZE-th entry is
   forced to store its name in full and its offset is listed in ENT_BLOCK_OF;
   both are emitted by tools/gen_entities.awk, so the data and its index cannot
   drift apart. That is what makes the blob searchable with nothing built up
@@ -2287,16 +2291,14 @@ end;
 
 const
   ENT_NAME_MAX = 31;   { longest entity name; the generator asserts the same }
-  ENT_REPL_MAX = 16;   { longest replacement in bytes (the generator allows 7) }
-  ENT_NAMECHAR = -1;   { ENT_PREFIX_OF value of an ordinary name/hex byte }
-  ENT_ISSEP    = -2;   { ENT_PREFIX_OF value of ENT_SEP }
+  ENT_NAMECHAR = -1;   { ENT_PREFIX_OF value of an ordinary name byte }
   ENT_BLOCKS   = (ENT_COUNT + ENT_BLOCK_SIZE - 1) div ENT_BLOCK_SIZE;
 
 type
   TEntName = array[0..ENT_NAME_MAX] of AnsiChar;
 
-{ The blob is ~25 KB, so Word offsets into it are safe; the generator prints the
-  size and 64 KB is the hard ceiling for this format. }
+{ The blob is ~19 KB, so Word offsets into it are safe; the generator asserts
+  the 64 KB ceiling this format depends on. }
 function EntBlobLen: Word;
 begin
   EntBlobLen := Length(ENT_DATA);
@@ -2305,7 +2307,7 @@ end;
 { Decode the name of the entry starting at APos. APre/APreLen are the previous
   entry's name and are unused when the entry stores its name in full (prefix 0).
   Returns the name length, or ENT_NAME_MAX + 1 when it does not fit the buffer,
-  and sets ASep to the offset of the entry's ENT_SEP. }
+  and sets ASep to the offset of the entry's LENCHAR. }
 function EntDecodeName(APos: Word; const APre: TEntName; APreLen: Integer;
   var ANm: TEntName; var ASep: Word): Integer;
 var
@@ -2350,26 +2352,17 @@ begin
     else if ALen > al then Result := 1;
 end;
 
-{ The matched entry's hex replacement, decoded to raw UTF-8 bytes. ASep is the
-  offset of that entry's ENT_SEP. }
+{ The matched entry's replacement, as raw UTF-8 bytes. ASep is the offset of
+  that entry's LENCHAR, which carries the length: its ENT_PREFIX_OF value is
+  -(len+1). No scanning and no decoding - this is the whole point of v2, and it
+  replaces the hex loop and its 16-byte staging buffer that v1 needed. }
 procedure EntTakeRepl(ASep: Word; out ARepl: string);
 var
-  L, q: Word;
   k: Integer;
-  raw: array[0..ENT_REPL_MAX - 1] of Byte;
 begin
-  L := EntBlobLen;
-  k := 0;
-  q := ASep;
-  Inc(q);                                   { step over ENT_SEP }
-  while (q <= L) and (ENT_PREFIX_OF[ENT_DATA[q]] < 0) and (k < ENT_REPL_MAX) do
-  begin
-    raw[k] := Byte(HexVal(ENT_DATA[q]) * 16 + HexVal(ENT_DATA[q + 1]));
-    Inc(k);
-    Inc(q, 2);
-  end;
+  k := -(ENT_PREFIX_OF[ENT_DATA[ASep]] + 1);
   SetLength(ARepl, k);
-  if k > 0 then Move(raw, ARepl[1], k);
+  if k > 0 then Move(ENT_DATA[ASep + 1], ARepl[1], k);
 end;
 
 { Look up AName (an entity name, without '&' and ';'). On success sets ARepl to
@@ -2420,8 +2413,9 @@ begin
     if cmp > 0 then Exit(False);              { sorted run: cannot appear later }
     prev := nm;                               { the next entry deltas off this one }
     plen := nlen;
-    p := sep;
-    while (p <= EntBlobLen) and (ENT_PREFIX_OF[ENT_DATA[p]] < 0) do Inc(p);
+    { Length-driven walk to the next entry: the LENCHAR says how many bytes the
+      replacement occupies, so there is nothing to search for. } 
+    p := sep + 1 - (ENT_PREFIX_OF[ENT_DATA[sep]] + 1);
     if p > EntBlobLen then Exit(False);
     Inc(k);
   end;
