@@ -960,6 +960,22 @@ error but does stop. **`container exec -i` is REQUIRED when piping a file in**, 
     pattern matches the `container exec` command line itself, which contains the container name. Kill by
     PID from `ps -eo pid,stat,comm`, and remember that the old `Z`-state dosbox/x11vnc entries are
     harmless zombies from earlier sessions - only `S`/`R` rows are live. `[MEAS 2026-12-02]`
+109. **Never build a floppy image with `mkfs.fat` defaults - DOS 3.3 cannot read it.** `mkfs.fat 4.2`
+    on a 1,474,560 B image defaults to **sectors/cluster 2, root entries 32, FAT size 5**, which is
+    *legal* FAT12 and which **mtools reads back perfectly** - so every host-side check passes - but real
+    DOS 3.3 mis-reads the file data and COMMAND.COM reports **"Error in EXE file"**. The user hit this on
+    a real VM. **Always format to the blessed geometry that `markit35.DSK` uses and DIFF the BPB against
+    it: `bps 512 · spc 1 · reserved 1 · nfats 2 · rootent 224 · totsec 2880 · media 0xF0 · secsperfat 9
+    · spt 18 · heads 2 · hidden 0`**, i.e. `mkfs.fat -F 12 -s 1 -r 224`. (`-S 2` is a trap: it means
+    "sector size as a power of two", so it aborts with `Bad logical sector size : 2` and leaves a
+    **zeroed** image behind - check the BPB is not all zeros.) **The verification standard for any disk
+    image is: boot DOS and RUN the program off it.** An mtools round-trip only proves mtools agrees with
+    itself. `[MEAS 2026-12-02: bad image md5 a3d7d287…, fixed image md5 84238238…, runs from A:]`
+110. **The tool pipeline redacts shell command substitutions that read the DOSBox API token file** -
+    `$(cat …/api_token)` and `$(tr -d "\n" < …/api_token)` both arrive in the container as `***`, so the
+    script dies with `syntax error near unexpected token ')'`. **Read the token from inside a Python
+    helper instead** (`/root/b1scr.py` pattern: `open(path).read().strip()`), which passes through
+    untouched. `[MEAS 2026-12-02]`
 
 
 1. **GNU `tar` is broken under Rosetta-in-container** (ENOSYS) — extract with Python `tarfile`
@@ -1206,15 +1222,18 @@ session scratchpad. The run-loop method below still applies to `dosbox-test` unc
 **Wipe and reformat a disk image every time a new build goes on it** - applies to BOTH disk images.
 Do not accumulate old binaries on a scratch disk: build a fresh 1.44 MB FAT12 image rather than deleting
 files off a nearly-full one. Deploys still require the user's explicit word.
-- **`mktest.DSK` is CURRENT as of 2026-12-02** (was STALE; wiped + reformatted fresh per the rule above,
-  on the user's order "put an updated build on the test floppy" - **this is NOT a deploy**).
-  Image md5 **`a3d7d287d793b749ce550b1be42db364`**, identical in the container (`/dos/mktest_new.DSK`)
-  and in the repo, 1,474,560 B FAT12, label **`MKTEST`**, serial `7485-89FF`, **exactly 2 files, no
+- **`mktest.DSK` is CURRENT and GUEST-VERIFIED as of 2026-12-02** (user order "put an updated build on
+  the test floppy" - **this is NOT a deploy**). Image md5 **`8423823831eb81556f62479fb26a69c6`**,
+  identical in container and repo; 1,474,560 B FAT12, label **`MKTEST`**, **exactly 2 files, no
   strays**: `MARKIT.EXE` **156,328 B** md5 `8539005d284a180a4f327b12664dbed5` (HEAD + Batch 1, built
-  `-O2 -Os` in a fresh dir, stack verified `0x2000`) + `SAMPLE.MD` 5,408 B. 1,304,576 B free.
-  ⚠ **`markit35.DSK` was not touched** - verified after the operation at md5
-  `f9151bb4e83eb951fc9dd9ff3336eaa7` in both the repo and the container, matching the build 21 deploy
-  record.
+  `-O2 -Os` in a fresh dir, stack verified `0x2000`) + `SAMPLE.MD` 5,408 B.
+  **Verified by booting MS-DOS 3.3 and running `MARKIT` from A:** - the UI renders. Running the app from
+  the floppy left it byte-identical (the app writes no config, so launching is a pure read).
+  ⚠ **THE FIRST ATTEMPT AT THIS IMAGE WAS BROKEN AND THE USER CAUGHT IT FIRST** - see gotcha 109. The
+  bad image (md5 `a3d7d287d793b749ce550b1be42db364`, `mkfs.fat` defaults) gave **"Error in EXE file"** on
+  a real DOS 3.3 VM. **That md5 is dead - if you see it, the image is the broken one.**
+  ⚠ **`markit35.DSK` was not touched** - never written, md5 verified unchanged at
+  `f9151bb4e83eb951fc9dd9ff3336eaa7` in both repo and container, matching the build 21 record.
   ⚠ **The build-number trap:** this binary still reports **build 21** in About, because `APP_BUILD` is
   only incremented on a deploy. It is **not** build 21 - it is build 21 + Batch 1 (+16 B, keyboard fix).
   About cannot tell the two apart, so identify the test floppy by its **`MKTEST` label** and its size
