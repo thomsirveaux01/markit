@@ -37,6 +37,11 @@ const
   EDIT_LEFT   = 2;
   EDIT_RIGHT  = 79;
 
+  { List boxes draw their entries BETWEEN the borders; both lists outgrow the box, so each
+    keeps a scroll offset into it. }
+  BROW_TOP = 11;
+  BROWS    = 7;
+
   { Default CP437 cells per TAB stop: 8 = the EDIT/terminal convention, measured on
     EDIT.COM (a TAB at col 1 lands the caret on col 9). CommonMark 0.31.2 s2.2 measures
     4 and CSS tab-size defaults to 8, so there is no single right answer -- which is why
@@ -114,7 +119,8 @@ var
   BPath:     string;
   BFiles:    array of string;
   BDirs:     array of string;
-  BFileSel, BDirSel: Integer;
+  BFileSel, BDirSel: Integer;   { absolute index into BFiles/BDirs }
+  BFileTop, BDirTop: Integer;   { first visible index: the lists are longer than the box }
   BFocus:    Byte;     { 0 name, 1 files, 2 dirs, 3 ok, 4 cancel, 5 help }
   BName:     string;
   BResult:   string;
@@ -137,6 +143,8 @@ var
   LastVScroll, LastHScroll: Integer;
   LastCurC, LastCurR: Integer;    { hardware cursor position, -1 = unknown }
   PrevInMenu, PrevOverlay: Boolean;
+  PrevMenuSel: Integer;    { popdown footprint last frame: a moving popdown must erase }
+  PrevSubOpen: Boolean;
 
   { Video dirty rows (1-based); every Shadow writer marks its row and FlushVideo
     diffs only those. A DirtyTop..DirtyBot box spanned 23 of 25 rows per key. }
@@ -1133,7 +1141,9 @@ end;
 procedure DoBackspace;
 var line, prev: string;
   start: Integer;
+  did: Boolean;
 begin
+  did := True;
   if CurCol > 0 then
   begin
     line := Lines[CurLine];
@@ -1159,14 +1169,19 @@ begin
     DeleteLine(CurLine+1);
     Inc(DocRev);
     LineDirty[CurLine] := True;
-  end;
-  Modified := True;
+  end
+  else did := False;   { cursor at the start of the document: nothing to delete }
+  { T37: a no-op must not set Modified -- Backspace on a fresh document used to make
+    an untouched file ask to be saved, and File|Exit then lied about it. }
+  if did then Modified := True;
 end;
 
 procedure DoDelete;
 var line: string;
   n: Integer;
+  did: Boolean;
 begin
+  did := True;
   line := Lines[CurLine];
   if CurCol < Length(line) then
   begin
@@ -1187,8 +1202,10 @@ begin
     Lines[CurLine] := line + Lines[CurLine+1];
     DeleteLine(CurLine+1);
     LineDirty[CurLine] := True;
-  end;
-  Modified := True;
+  end
+  else did := False;   { cursor at the very end of the document }
+  { T37: as in DoBackspace, a no-op must not set Modified. }
+  if did then Modified := True;
 end;
 
 { The tape owns the patch, the cursor and the Modified flag; the editor owns every
@@ -2278,6 +2295,46 @@ begin
   if FindNextCls then SetSrName(sr);
 end;
 
+{ T39: the BIOS configuration decides, the way DOS assigns letters -- INT 11h diskette count,
+  then INT 13h fixed disks, plus the current drive. Probing drives through DOS raises INT 24h. }
+procedure AddDrives;
+var
+  d, k, diskettes, hd: Integer;
+  r: Registers;
+  name: string;
+  here: Byte;
+  listed: array[0..25] of Boolean;
+begin
+  for d := 0 to 25 do listed[d] := False;
+  FillChar(r, SizeOf(r), 0);
+  Intr($11, r);
+  diskettes := 0;
+  if (r.AL and $01) <> 0 then
+  begin
+    diskettes := ((r.AL shr 6) and $03) + 1;   { AT-era BIOSes put count-1 in bits 1-0; both
+                                                  agree on every machine measured here (447D) }
+    if diskettes > 4 then diskettes := 4;
+  end;
+  for d := 0 to diskettes - 1 do listed[d] := True;
+  hd := 0;
+  if DrivePresent($80) then
+  begin
+    hd := 1;
+    if DrivePresent($81) then hd := 2;
+  end;
+  for k := 0 to hd - 1 do
+    if (diskettes + k) <= 25 then listed[diskettes + k] := True;
+  here := GetDrive;
+  if here <= 25 then listed[here] := True;
+  for d := 0 to 25 do
+    if listed[d] then
+    begin
+      SetLength(BDirs, Length(BDirs)+1);
+      name := '~' + Chr(65+d);
+      BDirs[High(BDirs)] := name + '~';
+    end;
+end;
+
 procedure ListBrowserDir;
 var
   name: string;
@@ -2332,12 +2389,7 @@ begin
       BDirs[d] := BDirs[d-1];
     BDirs[0] := '..';
   end;
-  for d := 0 to 3 do
-  begin
-    SetLength(BDirs, Length(BDirs)+1);
-    name := '~' + Chr(65+d);
-    BDirs[High(BDirs)] := name + '~';
-  end;
+  AddDrives;
 end;
 
 { Opens the browser; seedFile (path or bare name) pre-fills drive, directory and
@@ -2385,6 +2437,8 @@ begin
   end;
   BFileSel    := 0;
   BDirSel     := 0;
+  BFileTop    := 0;
+  BDirTop     := 0;
   BFocus      := 0;   { open with focus in the File Name field (FreeDOS-EDIT style) }
   BResultOk   := False;
   ListBrowserDir;
@@ -2427,12 +2481,23 @@ begin
     Dec(BFocus);
 end;
 
+{ Both lists can be longer than the box, so the window follows the selection; without
+  this the highlight walked off the bottom and the entries below it were unreachable. }
+procedure BrowserClampTop;
+begin
+  if BFileSel < BFileTop then BFileTop := BFileSel
+  else while BFileSel >= BFileTop + BROWS do Inc(BFileTop);
+  if BDirSel < BDirTop then BDirTop := BDirSel
+  else while BDirSel >= BDirTop + BROWS do Inc(BDirTop);
+end;
+
 procedure BrowserUp;
 begin
   if BFocus = 1 then
     if BFileSel > 0 then Dec(BFileSel);
   if BFocus = 2 then
     if BDirSel > 0 then Dec(BDirSel);
+  BrowserClampTop;
 end;
 
 procedure BrowserDown;
@@ -2441,6 +2506,7 @@ begin
     if BFileSel < Length(BFiles)-1 then Inc(BFileSel);
   if BFocus = 2 then
     if BDirSel < Length(BDirs)-1 then Inc(BDirSel);
+  BrowserClampTop;
 end;
 
 procedure BrowserDirEnter;
@@ -2459,6 +2525,8 @@ begin
     GoIntoDir(name);
   ListBrowserDir;
   BDirSel := 0;
+  BFileTop := 0;   { a new directory is a new list, shown from the top }
+  BDirTop := 0;
 end;
 
 procedure BrowserFileEnter;
@@ -3006,29 +3074,29 @@ begin
   driveStr := Chr(65+BDrive) + ':';
   driveStr := driveStr + BPath;
   PutStr(10, 8, driveStr, AT_INV);
-  PutStr(25, 10, 'Files', AT_INV);
-  PutStr(55, 10, 'Dirs/Drives', AT_INV);
-  DrawBox(10, 11, 48, 17, AT_INV);
-  for i := 0 to 6 do
-    if i < Length(BFiles) then
+  PutStr(25, BROW_TOP-2, 'Files', AT_INV);
+  PutStr(55, BROW_TOP-2, 'Dirs/Drives', AT_INV);
+  DrawBox(10, BROW_TOP-1, 48, BROW_TOP+BROWS, AT_INV);
+  for i := 0 to BROWS - 1 do
+    if BFileTop + i < Length(BFiles) then
     begin
-      if (BFocus = 1) and (i = BFileSel) then
-        PutStr(11, 11+i, BFiles[i], AT_TEXT)
+      if (BFocus = 1) and (BFileTop + i = BFileSel) then
+        PutStr(11, BROW_TOP+i, BFiles[BFileTop+i], AT_TEXT)
       else
-        PutStr(11, 11+i, BFiles[i], AT_INV);
+        PutStr(11, BROW_TOP+i, BFiles[BFileTop+i], AT_INV);
     end;
-  DrawBox(52, 11, 70, 17, AT_INV);
-  for i := 0 to 6 do
-    if i < Length(BDirs) then
+  DrawBox(52, BROW_TOP-1, 70, BROW_TOP+BROWS, AT_INV);
+  for i := 0 to BROWS - 1 do
+    if BDirTop + i < Length(BDirs) then
     begin
-      if (BFocus = 2) and (i = BDirSel) then
-        PutStr(53, 11+i, BDirs[i], AT_TEXT)
+      if (BFocus = 2) and (BDirTop + i = BDirSel) then
+        PutStr(53, BROW_TOP+i, BDirs[BDirTop+i], AT_TEXT)
       else
-        PutStr(53, 11+i, BDirs[i], AT_INV);
+        PutStr(53, BROW_TOP+i, BDirs[BDirTop+i], AT_INV);
     end;
-  DrawButton(14, 19, 'OK',     BFocus = 3);
-  DrawButton(34, 19, 'Cancel', BFocus = 4);
-  DrawButton(56, 19, 'Help',   BFocus = 5);
+  DrawButton(14, BROW_TOP+BROWS+1, 'OK',     BFocus = 3);
+  DrawButton(34, BROW_TOP+BROWS+1, 'Cancel', BFocus = 4);
+  DrawButton(56, BROW_TOP+BROWS+1, 'Help',   BFocus = 5);
 end;
 
 procedure DrawHelp;
@@ -3060,17 +3128,18 @@ procedure DrawAbout;
 var r: Integer;
   vs: string;
 const
-  txt: array[0..5] of string = (
+  txt: array[0..6] of string = (
     'Time to Mark It!',
     '',                          { version line, filled below from constants }
+    '',
     '2026 Andrew Cunningham',
+    '',
     'Vibe-coded locally with open-weight',
-    'Apache 2.0 models on Apple Silicon Macs',
-    '');
+    'Apache 2.0 models on Apple Silicon Macs');
 begin
   { 57 columns: the credit lines need 39 and the old 41-column box had room for 36. }
-  FillRect(12, 8, 68, 16, 32, AT_INV);
-  DrawBox(12, 8, 68, 16, AT_INV);
+  FillRect(12, 8, 68, 18, 32, AT_INV);
+  DrawBox(12, 8, 68, 18, AT_INV);
   for r := 0 to High(txt) do
     PutStr(15, 10+r, txt[r], AT_INV);
   { Int16ToStr, not Str(): this was the program's only Str() call and Str() pulls
@@ -3078,7 +3147,7 @@ begin
   vs := APP_VERSION + ' build ';
   vs := vs + Int16ToStr(APP_BUILD);
   PutStr(15, 11, vs, AT_INV);
-  PutStr(32, 15, '< Press any key >', AT_TEXT);
+  PutStr(32, 17, '< Press any key >', AT_TEXT);
 end;
 
 procedure RenderAll;
@@ -3092,7 +3161,10 @@ begin
   { overlays and menu popdowns paint over text rows: when they open or
     close, every visible row must be rebuilt afterwards }
   Overlay := InBrowser or InHelp or InAbout;
-  if (Overlay <> PrevOverlay) or (InMenu <> PrevInMenu) then MarkAllDirty;
+  { A popdown that MOVES (MenuSel) or gains a flyout (SubOpen) vacates text rows without
+    InMenu changing, so walking the bar ghosted every menu passed: dirty on the footprint. }
+  if (Overlay <> PrevOverlay) or (InMenu <> PrevInMenu) or
+     (InMenu and ((MenuSel <> PrevMenuSel) or (SubOpen <> PrevSubOpen))) then MarkAllDirty;
   { A document that shrank (deleted last line, New, loading a shorter file) can
     leave the old last rows showing with no line dirty at all - T34 backstop. }
   if (Length(Lines) <> LastVSCount) or (VScroll <> LastVSRow) then TailDirty := True;
@@ -3102,6 +3174,8 @@ begin
                  (InMenu <> PrevInMenu) or not ChromeStaticOk;
   PrevOverlay := Overlay;
   PrevInMenu  := InMenu;
+  PrevMenuSel := MenuSel;
+  PrevSubOpen := SubOpen;
   if PerfOn and PerfPhases then begin t0 := PitTicks; p0 := t0; end;
 
   sig := LongInt(Ord(InMenu)) + LongInt(Ord(InMenuBar)) * 2 + LongInt(MenuSel) * 4;
@@ -3273,6 +3347,7 @@ end;
 
 procedure HandleEsc; forward;
 procedure ExecuteMenuItem; forward;
+function GuardUnsaved: Boolean; forward;
 
   { Alt+letter arrives as char + Alt bit (AT-class) or null + scan code (PC/XT,
     DOSBox); bare Alt is (0,$0F) on AT only, so F10 is the XT fallback. }
@@ -3361,11 +3436,14 @@ begin
   InMenu := False;
   InMenuBar := False;
   SubOpen := False;
+  { The popdown is still painted in the shadow buffer: repaint before running a command,
+    or a dialog it opens appears on top of a menu that has already been closed. }
+  RenderAll;
   if MenuSel = MENU_FILE then
   begin
     case MenuItem of
-      0: NewDoc;
-      1: BeginBrowser(1);
+      0: if GuardUnsaved then NewDoc;
+      1: if GuardUnsaved then BeginBrowser(1);
       2: DoSave;
       { Seed with CurFile so the browser opens on the DOCUMENT's drive and directory,
         exactly as export does; with no seed it opened on the DOS current disk. }
@@ -3392,28 +3470,79 @@ begin
     MENU_EDIT 2..4 are Cut/Copy/Paste, unreachable while the clipboard is missing. }
 end;
 
-function ConfirmExit: Char;
+{ Focusable buttons: Tab/Shift+Tab/arrows walk, Enter takes, Esc cancels, Y/N/C work.
+  Esc is AL=$1B and never extended, so the scan-$01 test this replaced was dead code. }
+function AskYesNoCancel(const q: string): Char;
+const BTN: array[0..2] of Char = ('Y', 'N', 'C');
+var sel: Byte;
+  res: Char;
 begin
-  FillRect(25, 10, 55, 14, 32, AT_INV);
-  DrawBox(25, 10, 55, 14, AT_INV);
-  PutStr(28, 11, 'Save changes?', AT_INV);
-  PutStr(27, 13, '< Yes >  < No >  < Cancel >', AT_INV);
-  FlushVideo;
+  sel := 0;
   repeat
+    FillRect(25, 10, 55, 14, 32, AT_INV);
+    DrawBox(25, 10, 55, 14, AT_INV);
+    PutStr(28, 11, q, AT_INV);
+    DrawButton(27, 13, 'Yes',    sel = 0);
+    DrawButton(36, 13, 'No',     sel = 1);
+    DrawButton(44, 13, 'Cancel', sel = 2);
+    FlushVideo;
     NextKey;
+    res := #0;
     if IsExtKey then
     begin
-      if KeyScan = $01 then begin Result := 'C'; Exit; end;
+      if KeyScan = $4B then
+      begin if sel > 0 then Dec(sel) else sel := 2; end
+      else if KeyScan = $4D then
+      begin if sel < 2 then Inc(sel) else sel := 0; end
+      else if KeyScan = $0F then          { Shift+Tab: extended, scan $0F (T31) }
+      begin if sel > 0 then Dec(sel) else sel := 2; end;
     end
-    else
+    else if KeyCh = #27 then res := 'C'
+    else if KeyCh = #9 then
     begin
-      case UpCase(KeyCh) of
-        'Y': begin Result := 'Y'; Exit; end;
-        'N': begin Result := 'N'; Exit; end;
-        'C': begin Result := 'C'; Exit; end;
-      end;
+      if (KeyFlags and $03) <> 0 then
+      begin if sel > 0 then Dec(sel) else sel := 2; end
+      else
+      begin if sel < 2 then Inc(sel) else sel := 0; end;
+    end
+    else if KeyCh = #13 then res := BTN[sel]
+    else if (KeyCh >= #32) and (KeyCh <= #126) then
+    begin
+      if UpCase(KeyCh) = 'Y' then res := 'Y'
+      else if UpCase(KeyCh) = 'N' then res := 'N'
+      else if UpCase(KeyCh) = 'C' then res := 'C';
     end;
-  until False;
+    Result := res;
+  until res <> #0;
+  { The dialog is painted outside the overlay model, so nothing else would rebuild the
+    rows it covered: without this its box stays on screen after it closes. }
+  MarkAllDirty;
+end;
+
+{ T36: New and Open destroy the document, so they need the Exit guard; Cancel or a failed
+  save aborts. Untitled + Yes opens Save As (the browser is main-loop driven), never discards. }
+function GuardUnsaved: Boolean;
+var answer: Char;
+begin
+  Result := True;
+  if not Modified then Exit;
+  answer := AskYesNoCancel('Save changes?');
+  if answer = 'C' then
+  begin
+    Result := False;
+    Exit;
+  end;
+  if answer = 'N' then Exit;
+  if CurFile = '' then
+  begin
+    BeginBrowser(2);
+    Result := False;
+  end
+  else if not SaveFile(CurFile) then
+  begin
+    StatusMsg := FileFailMsg('Save failed - not discarded');
+    Result := False;
+  end;
 end;
 
 procedure ExitApp;
@@ -3442,7 +3571,7 @@ begin
     ExitApp;
     Exit;
   end;
-  answer := ConfirmExit;
+  answer := AskYesNoCancel('Save changes?');
   if answer = 'Y' then
   begin
     if CurFile = '' then
