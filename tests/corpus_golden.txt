@@ -493,6 +493,10 @@ b)c</p>
 === 192 ===
 <p>A proper ~strikethrough~.</p>
 <p>~~two~~ ~~~three~~~ ~mismatch~~</p>
+=== 193 ===
+<p>| a | b |
+| --- | --- |
+| c | d |</p>
 === 153 ===
 <div>
 <!-- c -->

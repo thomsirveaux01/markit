@@ -12,7 +12,8 @@ type
   TFlavor = (flavorCommonMark, flavorGFM);
 
   TBlockType = (btParagraph, btHeading, btThematicBreak, btCodeBlock,
-                btBlockQuote, btList, btListItem, btHtmlBlock, btDocument);
+                btBlockQuote, btList, btListItem, btHtmlBlock, btDocument,
+                btTable, btTableRow, btTableCell);
 
   TInlineType = (itText, itNewline, itHardBreak, itCodeSpan, itEmph, itStrong,
                  itStrike, itLink, itImage, itHtmlInline, itBackslashEscape);
@@ -117,6 +118,12 @@ type
     function TryRefDefAt(firstLine: string; firstLineIdx: Integer;
                          singleLine: Boolean): Integer;
     procedure ParseInlinesInTree(B: PBlock);
+    procedure TblCellAdd(const S: string; APos, ALen: Integer);
+    function ParseTableRow(const S: string; out AParaOffset: Integer): Boolean;
+    function TryOpenTableHeader(P: PBlock; const S: string;
+      ALineNo: Integer): Boolean;
+    function TryAddTableRow(T: PBlock; const S: string;
+      ALineNo: Integer): Boolean;
     procedure DoSplit(const AText: string);
   public
     Root: PBlock;
@@ -150,6 +157,11 @@ var
   { flavour of the current render pass (set by RenderBlockToStream, read by the
     GFM render rules deep in the recursion) }
   GRenderFlavor: TFlavor;
+  { GFM table row parse scratch: one line at a time, pooled cell text. A global
+    (not a TParser field) so the record size, and the heap layout, is unchanged. }
+  GTblCells: PSlice;
+  GTblCellCap: Integer;
+  GTblCellCount: Integer;
 
 procedure GW(const s: string);
 begin
@@ -1926,6 +1938,9 @@ begin
   OpenNewBlocks(b, s2, SC + ccol, lineNo);
 end;
 
+{ declared later with the table row parser; the paragraph branch needs it } 
+function IsTableDelimiterLine(const S: string): Boolean; forward;
+
 function TParser.Parse(const AText: string): PBlock;
 var
   i: LongInt;
@@ -2184,6 +2199,13 @@ begin
       { all containers matched }
       if FCurrent^.bt = btParagraph then
       begin
+        { GFM tables: a delimiter row under a matching header row converts the
+          paragraph (try_opening_table_header); setext was tried above, so a
+          bare `---` underline keeps heading priority. }
+        if (Flavor = flavorGFM) and (not FCurrent^.setext) and
+           (IndentFrom(s, sc) < 4) and IsTableDelimiterLine(s) and
+           TryOpenTableHeader(FCurrent, s, i) then
+          Continue;
         { a paragraph is interrupted only by specific block types; anything else
           (indented code, HTML 7) lazy-continues it, whitespace stripped. }
         if InterruptsParagraph(s, True) then
@@ -2197,6 +2219,18 @@ begin
       else if FCurrent = doc then
       begin
         OpenNewBlocks(doc, s, sc, i);
+      end
+      else if FCurrent^.bt = btTable then
+      begin
+        { GFM: a line continues the table only when it is a row; anything else
+          closes the table (cmark-gfm matches + try_opening_table_row). }
+        if TryAddTableRow(FCurrent, s, i) then
+          Continue
+        else
+        begin
+          FCurrent := FCurrent^.parent;
+          OpenNewBlocks(FCurrent, s, sc, i);
+        end;
       end
       else
       begin
@@ -2328,6 +2362,334 @@ begin
   end;
 end;
 
+{ GFM tables (cmark-gfm table.c + ext_scanners.re): a delimiter row under a
+  matching header row turns the paragraph into a table; later lines are body
+  rows until a non-row line closes it. }
+
+{ spacechar of the table grammar: [ \t\v\f]. }
+function IsTableSpace(c: Char): Boolean;
+begin
+  Result := (c = ' ') or (c = #9) or (c = #11) or (c = #12);
+end;
+
+{ Length of "| space*" at S[Ai], or 0 (scan_table_cell_end). }
+function ScanTablePipe(const S: string; Ai: Integer): Integer;
+var
+  j: Integer;
+begin
+  if (Ai < 1) or (Ai > Length(S)) or (S[Ai] <> '|') then Exit(0);
+  j := Ai + 1;
+  while (j <= Length(S)) and IsTableSpace(S[j]) do Inc(j);
+  Result := j - Ai;
+end;
+
+{ Length of the cell run at S[Ai]: chars other than |, CR, LF; a backslash
+  before a pipe stays in the cell (scan_table_cell). }
+function ScanTableCell(const S: string; Ai: Integer): Integer;
+var
+  j, k, bs: Integer;
+begin
+  j := Ai;
+  while j <= Length(S) do
+  begin
+    if (S[j] = #13) or (S[j] = #10) then Break;
+    if S[j] = '|' then
+    begin
+      { a pipe ends the cell unless an odd run of backslashes precedes it
+        (escaped_char in the table grammar; \\| keeps the pipe a separator) }
+      k := j - 1;
+      bs := 0;
+      while (k >= Ai) and (S[k] = '\') do
+      begin
+        Inc(bs);
+        Dec(k);
+      end;
+      if (bs and 1) = 1 then
+      begin
+        Inc(j);
+        Continue;
+      end;
+      Break;
+    end;
+    Inc(j);
+  end;
+  Result := j - Ai;
+end;
+
+{ Length of a delimiter cell at S[Ai]: space* :? -+ :? space* (table_marker). }
+function ScanTableMarker(const S: string; Ai: Integer): Integer;
+var
+  j: Integer;
+begin
+  j := Ai;
+  while (j <= Length(S)) and IsTableSpace(S[j]) do Inc(j);
+  if (j <= Length(S)) and (S[j] = ':') then Inc(j);
+  if (j > Length(S)) or (S[j] <> '-') then Exit(0);
+  while (j <= Length(S)) and (S[j] = '-') do Inc(j);
+  if (j <= Length(S)) and (S[j] = ':') then Inc(j);
+  while (j <= Length(S)) and IsTableSpace(S[j]) do Inc(j);
+  Result := j - Ai;
+end;
+
+{ Length of "space* #10" at S[Ai], or 0 (scan_table_row_end; a single-line row
+  ends at the input's end instead, which the caller sees as the offset). }
+function ScanTableRowEnd(const S: string; Ai: Integer): Integer;
+var
+  j: Integer;
+begin
+  j := Ai;
+  while (j <= Length(S)) and IsTableSpace(S[j]) do Inc(j);
+  if (j <= Length(S)) and (S[j] = #10) then
+    Result := j - Ai + 1
+  else
+    Result := 0;
+end;
+
+{ True when the whole line is a delimiter row (scan_table_start from the first
+  non-space): pipe? marker (pipe marker)* pipe? space*. }
+function IsTableDelimiterLine(const S: string): Boolean;
+var
+  j, n: Integer;
+begin
+  j := 1;
+  while (j <= Length(S)) and IsTableSpace(S[j]) do Inc(j);
+  if (j <= Length(S)) and (S[j] = '|') then Inc(j);
+  n := ScanTableMarker(S, j);
+  if n = 0 then Exit(False);
+  Inc(j, n);
+  while (j <= Length(S)) and (S[j] = '|') do
+  begin
+    Inc(j);
+    n := ScanTableMarker(S, j);
+    if n = 0 then
+    begin
+      { no marker after this pipe: it is the trailing pipe, not a separator }
+      Dec(j);
+      Break;
+    end;
+    Inc(j, n);
+  end;
+  if (j <= Length(S)) and (S[j] = '|') then Inc(j);
+  while (j <= Length(S)) and IsTableSpace(S[j]) do Inc(j);
+  Result := j > Length(S);
+end;
+
+{ cmark-gfm unescape_pipes: drop the backslash of every `\|`. }
+function UnescapePipes(const S: string): string;
+var
+  i, w: Integer;
+begin
+  SetLength(Result, Length(S));
+  w := 0;
+  i := 1;
+  while i <= Length(S) do
+  begin
+    if (S[i] = '\') and (i < Length(S)) and (S[i + 1] = '|') then
+      Inc(i)
+    else
+    begin
+      Inc(w);
+      Result[w] := S[i];
+      Inc(i);
+    end;
+  end;
+  SetLength(Result, w);
+end;
+
+{ 'l'/'c'/'r' from a delimiter cell, #0 for none (try_opening_table_header). }
+function TableAlignOf(const sl: TSlice): Char;
+var
+  left, right: Boolean;
+begin
+  if sl.len = 0 then Exit(#0);
+  left := SliceChar(sl, 1) = ':';
+  right := SliceChar(sl, sl.len) = ':';
+  if left and right then
+    Result := 'c'
+  else if left then
+    Result := 'l'
+  else if right then
+    Result := 'r'
+  else
+    Result := #0;
+end;
+
+{ A table block's column count: the first two bytes of its info slice. }
+function TblColsOf(B: PBlock): Word;
+begin
+  Result := Word(Ord(SliceChar(B^.info, 1)) * 256 + Ord(SliceChar(B^.info, 2)));
+end;
+
+{ A table block's i-th column alignment (1-based): info byte 2+i. }
+function TblAlignAt(B: PBlock; i: Integer): Char;
+begin
+  Result := SliceChar(B^.info, 2 + i);
+end;
+
+{ One pooled cell into the row scratch: unescaped (\| -> |), then trimmed
+  (strbuf_trim; a cell holds no CR/LF). }
+procedure TParser.TblCellAdd(const S: string; APos, ALen: Integer);
+var
+  tmp: string;
+  t0, t1: Integer;
+begin
+  if ALen > 0 then
+  begin
+    tmp := UnescapePipes(Copy(S, APos, ALen));
+    t0 := 1;
+    t1 := Length(tmp);
+    while (t0 <= t1) and IsTableSpace(tmp[t0]) do Inc(t0);
+    while (t1 >= t0) and IsTableSpace(tmp[t1]) do Dec(t1);
+    if t0 <= t1 then
+      tmp := Copy(tmp, t0, t1 - t0 + 1)
+    else
+      tmp := '';
+  end
+  else
+    tmp := '';
+  SliceArrAppend(GTblCells, GTblCellCount, GTblCellCap, PoolAddStr(tmp));
+end;
+
+{ GFM table row (row_from_string): pipe? cell (pipe cell)* pipe? to end of
+  line; multi-line input: a line ending before the input's end is a preceding
+  paragraph, not a row - AParaOffset is the 1-based start of the row's line
+  (0 = the whole input is the row). Cells land in the row scratch, pooled. }
+function TParser.ParseTableRow(const S: string; out AParaOffset: Integer): Boolean;
+var
+  L, pos, cellLen, pipeLen, rowEndLen: Integer;
+begin
+  L := Length(S);
+  GTblCellCount := 0;
+  AParaOffset := 0;
+  Result := False;
+  if L = 0 then Exit;
+  pos := 1;
+  while (pos <= L) and IsTableSpace(S[pos]) do Inc(pos);
+  Inc(pos, ScanTablePipe(S, pos));
+  while pos <= L do
+  begin
+    cellLen := ScanTableCell(S, pos);
+    pipeLen := ScanTablePipe(S, pos + cellLen);
+    if (cellLen > 0) or (pipeLen > 0) then
+      TblCellAdd(S, pos, cellLen);
+    Inc(pos, cellLen + pipeLen);
+    if pipeLen = 0 then
+    begin
+      rowEndLen := ScanTableRowEnd(S, pos);
+      Inc(pos, rowEndLen);
+      if (rowEndLen > 0) and (pos <= L) then
+      begin
+        { the line ended before the input's end: a preceding paragraph line;
+          its cells were only a means to find this line's start } 
+        AParaOffset := pos;
+        GTblCellCount := 0;
+        Inc(pos, ScanTablePipe(S, pos));
+      end
+      else
+        Break;
+    end;
+  end;
+  Result := (pos > L) and (GTblCellCount > 0);
+end;
+
+{ GFM (try_opening_table_header): s is a delimiter row; the paragraph P's last
+  line must be a matching header row. The lines before it become their own
+  paragraph. True when the table was opened (s is consumed). }
+function TParser.TryOpenTableHeader(P: PBlock; const S: string;
+  ALineNo: Integer): Boolean;
+var
+  joined, prev, align: string;
+  i, dcols, hcols, po: Integer;
+  t, row, cell, c: PBlock;
+  sl: TSlice;
+begin
+  Result := False;
+  if not ParseTableRow(S, po) then Exit;
+  dcols := GTblCellCount;
+  { column count in the first two info bytes, alignments after (TblColsOf) }
+  align := Chr(dcols div 256);
+  align := align + Chr(dcols mod 256);
+  for i := 0 to dcols - 1 do
+    align := align + TableAlignOf(SliceAt(GTblCells, i));
+  joined := JoinSlicesNL(P^.content, P^.contentCount);
+  if not ParseTableRow(joined, po) then
+  begin
+    P^.setext := True;
+    Exit;
+  end;
+  hcols := GTblCellCount;
+  if hcols <> dcols then
+  begin
+    { cmark-gfm TABLE_VISITED: a failed attempt is never retried on this
+      paragraph (a later delimiter row would otherwise match this one). }
+    P^.setext := True;
+    Exit;
+  end;
+  if po > 1 then
+  begin
+    { the lines before the header keep their pipes; the separator #10 and the
+      outer whitespace go (unescape_pipes + strbuf_trim) }
+    prev := TrimStr(UnescapePipes(Copy(joined, 1, po - 2)));
+    t := NewBlock(btParagraph, P^.startLine);
+    t^.parent := P^.parent;
+    t^.nextSibling := P;
+    if P^.parent^.firstChild = P then
+      P^.parent^.firstChild := t
+    else
+    begin
+      c := P^.parent^.firstChild;
+      while c^.nextSibling <> P do c := c^.nextSibling;
+      c^.nextSibling := t;
+    end;
+    AddLine(t, prev);
+  end;
+  P^.bt := btTable;
+  P^.info := PoolAddStr(align);
+  P^.contentCount := 0;
+  row := NewBlock(btTableRow, ALineNo - 1);
+  AppendChild(P, row);
+  for i := 0 to hcols - 1 do
+  begin
+    cell := NewBlock(btTableCell, ALineNo - 1);
+    AppendChild(row, cell);
+    sl := SliceAt(GTblCells, i);
+    SliceArrAppend(cell^.content, cell^.contentCount, cell^.contentCap, sl);
+  end;
+  Result := True;
+end;
+
+{ GFM (try_opening_table_row): s becomes a body row of table T; cells are
+  truncated to the table's width, short rows padded with empty cells. }
+function TParser.TryAddTableRow(T: PBlock; const S: string;
+  ALineNo: Integer): Boolean;
+var
+  row, cell: PBlock;
+  i, n, po, cols: Integer;
+  sl: TSlice;
+begin
+  Result := False;
+  if IsBlankLine(S) then Exit;
+  if not ParseTableRow(S, po) then Exit;
+  row := NewBlock(btTableRow, ALineNo);
+  AppendChild(T, row);
+  cols := TblColsOf(T);
+  n := GTblCellCount;
+  if n > cols then n := cols;
+  for i := 0 to n - 1 do
+  begin
+    cell := NewBlock(btTableCell, ALineNo);
+    AppendChild(row, cell);
+    sl := SliceAt(GTblCells, i);
+    SliceArrAppend(cell^.content, cell^.contentCount, cell^.contentCap, sl);
+  end;
+  for i := n to cols - 1 do
+  begin
+    cell := NewBlock(btTableCell, ALineNo);
+    AppendChild(row, cell);
+  end;
+  Result := True;
+end;
+
 procedure TParser.ParseInlinesInTree(B: PBlock);
 var
   c: PBlock;
@@ -2347,6 +2709,10 @@ begin
       B^.inlines := ParseInlineString(
         TrimRight(JoinSlicesNL(B^.content, B^.contentCount)),
         FRefs, FRefLabels, FRefCount, Flavor);
+    btTableCell:
+      B^.inlines := ParseInlineString(
+        JoinSlicesNL(B^.content, B^.contentCount), FRefs, FRefLabels, FRefCount,
+        Flavor);
   end;
 end;
 
@@ -2965,9 +3331,9 @@ end;
 
 procedure RenderBlock(B: PBlock; W: TWriteProc);
 var
-  c: PBlock;
+  c, cell: PBlock;
   i, last: LongInt;
-  tight: Boolean;
+  tight, inBody: Boolean;
   word, s: string;
 begin
   if B = Nil then Exit;
@@ -3109,6 +3475,68 @@ begin
           c := c^.nextSibling;
         end;
         W('</li>'#10);
+      end;
+    btTable:
+      begin
+        { GFM (table.c html_render): <table>/<thead>/<tr>/<th|td align=...>;
+          a header-only table has no <tbody>. }
+        DoCr(W);
+        W('<table>');
+        inBody := False;
+        c := B^.firstChild;
+        while c <> Nil do
+        begin
+          DoCr(W);
+          if c = B^.firstChild then
+          begin
+            W('<thead>');
+            DoCr(W);
+          end
+          else if not inBody then
+          begin
+            W('<tbody>');
+            DoCr(W);
+            inBody := True;
+          end;
+          W('<tr>');
+          i := 1;
+          cell := c^.firstChild;
+          while cell <> Nil do
+          begin
+            DoCr(W);
+            if c = B^.firstChild then W('<th') else W('<td');
+            if 2 + i <= B^.info.len then
+            begin
+              case TblAlignAt(B, i) of
+                'l': W(' align="left"');
+                'c': W(' align="center"');
+                'r': W(' align="right"');
+              end;
+            end;
+            W('>');
+            RenderInlineList(cell^.inlines, W);
+            if c = B^.firstChild then W('</th>') else W('</td>');
+            Inc(i);
+            cell := cell^.nextSibling;
+          end;
+          DoCr(W);
+          W('</tr>');
+          if c = B^.firstChild then
+          begin
+            DoCr(W);
+            W('</thead>');
+          end;
+          c := c^.nextSibling;
+        end;
+        if inBody then
+        begin
+          DoCr(W);
+          W('</tbody>');
+          DoCr(W);
+        end;
+        DoCr(W);
+        W('</table>');
+        DoCr(W);
       end;
   end;
 end;
