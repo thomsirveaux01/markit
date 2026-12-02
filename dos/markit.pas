@@ -413,58 +413,8 @@ begin
   Result := (reg.AH and $08) <> 0;
 end;
 
-{ The complete adapter text palette: which video buffer the painter writes, and
-  the three attribute bytes the whole UI uses.  Defined ONCE here.  InitVideo
-  used to repeat both triples across four branches, which is how two mono paths
-  could silently drift apart while looking identical in review.
-
-  WHAT THE MONO VALUES ARE ACTUALLY WORTH ON REAL MDA/HERCULES - verified
-  2026-12-02 against IBM's own attribute table and two independent hardware
-  write-ups.  The note here used to call $04 "dim"; dim is not something an MDA
-  can do at all.
-
-  IBM decodes only FOUR foreground/background patterns on mono, and the blink
-  and intensity bits merely give each of them four values:
-      bg 000 + fg 000 -> Non-Display      ($00 $08 $80 $88)
-      bg 000 + fg 001 -> Underline        ($01 $09 $81 $89)
-      bg 000 + fg 111 -> White on black   ($07 $0F $87 $8F)
-      bg 111 + fg 000 -> Reverse video    ($70 $78 $F0 $F8)
-  AT_TEXT = $07 and AT_INV = $70 are BOTH in that table, so the two colours the
-  mono UI actually lives on are on documented ground.
-
-  AT_DIM = $04 (fg = 100) is NOT in the table.  IBM's manual claims unlisted
-  codes produce "white characters on a white background" (invisible); real
-  hardware reports say they render as ordinary white on black.  Either way the
-  conclusion is the same and it is not a crash risk: **mono has no dim**.  The
-  only foreground variations an MDA offers are normal, brighter (intensity bit
-  3), underline and reverse - a below-normal foreground intensity is reachable
-  only inside reverse video.  So a mono AT_DIM is necessarily a SUBSTITUTE, not
-  a colour, and picking it is a decision for real MDA/Hercules glass, not for an
-  emulator (emulators are documented to decode MDA attributes inconsistently).
-  Both candidates are IBM-documented: $07 degrades "dim" to ordinary text, $01
-  underlines it (distinct, but visually loud).
-  NOT CHANGED in Batch 8 - the standing rule is that behaviour on current
-  adapters must not change until the Batch 9 hardware pass.  When it happens it
-  is a one-constant edit, HERE, and both mono branches share it from now on.
-
-  COLOUR PATH: $07 white on black, $70 black on white, $08 dark gray on black
-  (fg = intensity bit only = gray).  All three are ordinary 16-colour CGA/EGA/
-  VGA attributes; $70 and the nibble order are verified on the real CGA VM.
-
-  THE REAL CONSTRAINT ON ANY FUTURE EGA/VGA PATH is not the attributes, it is
-  that the frame buffers are COMPILE-TIME absolutes - VColor at $B800 and VMono
-  at $B000 (see their declarations).  MDA and CGA always answer at those
-  addresses, but an EGA buffer is CONFIGURABLE: A0000 (64K or 128K), B0000 (32K)
-  or B8000 (32K).  An EGA strap-relocated off the default would have us painting
-  into memory the card is not displaying.  So before any EGA/VGA mode work,
-  either resolve the buffer address at run time (INT 10h AX=1A00h returns a
-  display COMBINATION CODE - 01h MDA, 02h CGA, 04h EGA/color, 05h EGA/mono, 07h
-  VGA/mono-analog, 08h VGA/color-analog, FFh unknown - plus the EGA sequencer
-  and misc registers for the actual mapping), or declare "default mapping only"
-  as a supported-configuration limit.  Two more traps for that pass: AH=0Fh
-  reports AL=03h/07h on EGA+ even in extended-row modes, so a row count cannot
-  be inferred from the mode number; and AH=00h does NOT clear the screen on EGA+
-  when AL bit 7 is set ($83 = mode 3, no clear). }
+{ The one definition of the video buffer + three attribute bytes, so mono/color paths cannot drift.
+  MDA has no dim (IBM decodes only 4 mono patterns; $04 is not one), so mono AT_DIM is a substitute. }
 procedure SetTextPalette(mono: Boolean);
 begin
   IsMono := mono;
@@ -787,23 +737,9 @@ var reg: Registers;
   end;
 
 begin
-  { Wait for a key. While waiting, watch the BIOS Alt flag for a DOWN EDGE
-    and synthesise KEY_ALTARM - the code the menu layer treats as "toggle the
-    menu bar" (EDIT behaviour: Alt arms the bar, Alt again disarms it).
-
-    Edge-triggered on the press (not the release) because the release is not
-    always observable: the 86Box agent harness delivers an Alt press whose
-    break never arrives, and a level-triggered "wait until Alt is up" test
-    would then never fire. Alt+letter still works: the bar arms on the Alt
-    press and the Alt+letter code that follows opens/executes the menu item.
-
-    Why polling instead of an INT 9 hook: hooking INT 9 to watch raw scan
-    codes hung the app on the real 86Box 8088/CGA VM on the FIRST keypress
-    (the chain to the old vector used `call WORD PTR ES:[BX]`, which is a
-    NEAR call - it jumped into our own code segment at the BIOS handler's
-    offset). The BIOS flag bytes are maintained by every BIOS class (verified
-    on the 86Box XT BIOS: 0040:17 goes $00 -> $08 while Alt is held), so
-    polling needs no hook at all and cannot wedge the keyboard. }
+  { Bare Alt is polled from BIOS flag 0040:17, never hooked: the INT 9 hook hung the real 8088 (its chain
+  to the old vector was a NEAR call into our own segment), and Alt's break can fail to arrive, so the
+  bar arms on the down edge alone. }
 
   { Sample the Alt flag on ENTRY as well as while idle: a press that happens
     while we are still repainting the previous key would otherwise be missed
@@ -985,16 +921,8 @@ begin
   end;
 end;
 
-{ ============================ Ctrl-Break guard (INT 1Bh) ====================
-  (Bare Alt used to be detected here with an INT 9 hook; it is now detected by
-  polling the BIOS keyboard flag bytes in NextKey - see the comment there.)
-
-  Default BIOS Ctrl-Break kills the app WITHOUT running our teardown: video
-  mode never restored -> the "huge prompt"/garbage-screen exit. Our hook
-  restores the screen, then chains to the BIOS handler so the default
-  terminate still happens. Ctrl-C (INT 23h) is intentionally left as the
-  escape hatch for a wedged app (it kills without restore - better than being
-  stuck). }
+{ INT 1Bh hook: the default BIOS Ctrl-Break kills the app without our teardown, leaving the video
+  mode unrestored; we restore, then chain to the BIOS handler. Ctrl-C stays the raw escape hatch. }
 procedure CtrlBreakHook; interrupt;
 var reg: Registers;
 begin
@@ -1434,37 +1362,9 @@ begin
     PathDrive := GetDrive;
 end;
 
-{ Free bytes on a drive (0=A), or -1 if it cannot be queried.
-  Hand-rolled INT 21h AH=36H. MS-DOS 3.3 Programmer's Reference, function 36H
-  (RBIL documents the same call): DL = drive number (0 = default, 1 = A); on
-  return AX = sectors per cluster ($FFFF = invalid drive), BX = available
-  clusters, CX = bytes per sector, DX = clusters per drive, so free = AX*BX*CX.
-
-  Why NOT the RTL's DiskFree: it is a wrapper around Do_DiskData, which links
-  THREE handlers because the choice between them is made at run time - the link
-  map pulls dos.a members dos0s28..dos0s32 (DISKFREE, DO_DISKDATA,
-  DISKDATA_CDROM, DISKDATA_7303, DISKDATA_36), measured at -1,144 B by ablation.
-  Two of the three are dead on the DOS 3.3-6.22 FAT12/FAT16 machines we target,
-  and AX=7303H answers "unimplemented" by returning CARRY CLEAR with every
-  field zero (measured in the guest on MS-DOS 3.3, all drives): a "successful"
-  query reporting zero free space, which would refuse every export on old DOS.
-
-  Measured here (probe DFP, MS-DOS 3.3 in the container, real FAT16 volume):
-  the raw call agrees with the RTL's DiskFree byte for byte - drive 3 returned
-  AX=4 BX=15844 CX=512 DX=16329, product 32,448,512, RTL DiskFree 32,448,512 -
-  and returns AX=$FFFF for an absent A:/B: with no INT 24h prompt.
-
-  Correction for the record: an earlier revision of this function said the raw
-  call "does not add up" (CX=512 BX=2790 DX=2847, product -228,084,736) and
-  concluded "prefer the RTL call over hand-rolling the interrupt". That probe
-  multiplied BX*CX*DX and OMITTED AX, and it ran against a directory-mounted
-  DOSBox drive, which reports invented geometry. Both halves of that lesson are
-  wrong; do not re-derive them.
-
-  A zero AX or CX is impossible geometry (the 7303H zero response looks like
-  that), so it is reported as -1 = unknown and the pre-flight is skipped rather
-  than falsely refusing every export. BX=0 is a genuinely full disk and must
-  still come back as 0 so the pre-flight can refuse it. } 
+{ Free bytes on a drive (0=A), -1 = unknown. INT 21h/AH=36h by hand (RBIL): the RTL DiskFree links
+  ~1.1 KB of dead handlers, and its 7303h "unimplemented" reply is carry-clear with zeroed fields,
+  which would read as a full disk and refuse every export on old DOS. } 
 function FreeBytesOn(d: Byte): LongInt;
 var
   r: Registers;
@@ -1917,16 +1817,8 @@ end;
 
 { ============================ html export ============================ }
 
-{ ---- streaming HTML writer -------------------------------------------------
-  RenderBlockToStream calls its write proc ONCE PER ESCAPED CHARACTER (see the
-  &/</> escaping in the inline renderer), so accumulating its output into a
-  string is QUADRATIC. Measured on sample.md: 5,231 calls and 16,102,968 bytes
-  copied by the concatenation to produce 5,883 bytes of HTML; at 4x the document
-  it is 249 MB and 20,924 heap reallocs. On an 8088 that reads as a frozen app,
-  and the churn fragments the heap until a realloc fails and raises
-  EOutOfMemory - which is why export died on DOS 6.22 and hung on 3.3.
-  Writing into a small fixed buffer and flushing it to the file is O(n) and
-  touches the heap zero times. }
+{ Fixed buffer + flush, never string accumulation: the renderer writes once per escaped character,
+  so a string is quadratic (5,231 writes for 5,883 B of HTML) and its realloc churn died OOM. }
 const
   HtmlBufSize = 512;
   { Why an export failed. There is deliberately NO "disk full" detection after
@@ -2303,22 +2195,8 @@ begin
   end;
 end;
 
-{ ---- classic INT 21h directory search ------------------------------------
-  The RTL's FindFirst asks the DOS whether long-file-name support exists
-  (INT 21h AX=7100h), and because that test happens at run time it links the
-  whole LFN wrapper set - LFNFindFirst, LFNFindNext, LFNFindClose,
-  LFNSearchRec2Dos, plus FindFirst/FindNext/FindClose themselves - about 1.1 KB
-  of code that can never execute on the DOS 3.3 to 6.22 machines we target.
-  The Dos unit's own classic entry point (DosFindFirst) is not in its
-  interface, so the three calls are made here instead.
-  Sequence: set the DTA (AH=1Ah) to our own SearchRec, then Find First
-  (AH=4Eh, CX = attribute mask, DS:DX = ASCIZ filespec) or Find Next (AH=4Fh);
-  CF is set on error with AX = the DOS error code. A SearchRec is laid out as
-  the FindFirst data block, so DOS fills it in place - only the ASCIZ name at
-  offset 30 has to be turned back into a length-prefixed string, which is what
-  the RTL's own DosSearchRec2SearchRec does.
-  Refs: Ralf Brown's Interrupt List, INT 21h/AH=1Ah (set DTA), AH=4Eh
-  (FindFirst), AH=4Fh (FindNext). } 
+{ Classic INT 21h find (AH=1Ah/4Eh/4Fh, RBIL) instead of RTL FindFirst: the RTL probes for long-file
+  name support at run time, so it links ~1.1 KB of LFN wrappers that can never run on DOS 3.3-6.22. } 
 procedure SetSrName(var sr: SearchRec);
 var
   len: Integer;
