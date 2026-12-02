@@ -86,7 +86,7 @@
   exit; `/M` `/C` force either path. **All adapters white-on-black** (user, 2026-11-29); alternate palettes
   belong to a future Options menu, unopened until the bug list is clear.
 - **Interrupt hooking: exactly ONE — the INT 1Bh break guard** (`CtrlBreakHook`,
-  [dos/markit.pas:1049](<dos/markit.pas:1049>)): `SetVideoMode(OrigMode)`, then chain by restoring the saved
+  [dos/markit.pas:778](<dos/markit.pas:778>)): `SetVideoMode(OrigMode)`, then chain by restoring the saved
   vector with `SetIntVec` and re-issuing `Intr()` (a real `INT`), never a hand-rolled far call. Nothing else
   hooked: INT 24h → DOS, so `Abort, Retry, Fail?` works (3.3 has no "disk full" error code to catch — hence
   the pre-flight); INT 23h = the wedged-app escape hatch. A past **INT 9** hook wedged input entirely; a bad
@@ -178,12 +178,20 @@ settled by hand at the keyboard on 2026-12-02 -- they are bugs now, not open que
   it; the shift-flag test cannot help because the ASCII never was `#9`. **Verify before changing the test**:
   dump `KeyCh`/`KeyScan` for Shift+Tab on a VM (house law -- never change a key test blind), then match on
   scan `$0F` with null ASCII rather than on `#9`.
-* **T32 — Ctrl-C is inert, and the comment claiming otherwise is wrong.** Measured: no exit, no message,
-  editing unaffected. Mechanism (inference, consistent with the design, not measured): the app blocks in
-  INT 16h AH=00h and writes video memory directly, so it never reaches a DOS call that checks for Ctrl-C and
-  INT 23h never fires. The comment "Ctrl-C stays the raw escape hatch"
-  ([dos/markit.pas:777](<dos/markit.pas:777)) therefore overstates reality. Needs a decision, not a fix:
-  give Ctrl-C a real path, or correct the comment to say the INT 1Bh hook is the only interrupt-time exit.
+* **T32 — Ctrl-C: never was an escape hatch, and nothing uses it — reserved for Copy.** Measured on
+  target: inert (no exit, no message, editing unaffected). Code-level reason, read directly: the editor
+  dispatch handles Esc/Enter/Backspace/Tab/printables only and drops every control character at the
+  `KeyCh >= #32` filter (`dos/markit.pas:2974`); the app has **zero Ctrl-key bindings**, so nothing ever
+  claimed Ctrl-C. The comment "Ctrl-C stays the raw escape hatch" (`dos/markit.pas:777`; the hook itself is
+  :778) is wrong twice — the app never yields to DOS while editing, and the interrupt-time exit is the hooked
+  INT 1Bh (Ctrl-Break), which does the video teardown. **Decision 2026-12-02 (user): reserve Ctrl-C for
+  Copy** when the clipboard lands (T33); **Ctrl-Break is the documented abort**. Left: correct that comment
+  (one line, no VM), and before binding anything confirm on a VM that Ctrl-C arrives as `AL=$03` through INT
+  16h AH=00h (house law: never change a key test blind). **Unverified hazard — do not code around it blind:**
+  DOS flags Ctrl-C at keypress and dispatches INT 23h on certain later DOS calls (default action terminates
+  without our teardown); whether Save/Export file I/O can trigger that is an INT 21h break-check question —
+  resolve it against a primary source or measure it before deciding to clear the flag or hook INT 23h (new
+  hooks need approval).
 
 ### T21 — full-feature pre-deploy checklist (REDEFINED 2026-12-02; blocked only on VM control)
 The old wording ("the user's two physical machines", "64 MB DOS 6.22 box whose reported hang has never been
@@ -200,6 +208,16 @@ T30/T31/T32 are items inside it — a full pass closes them.
   (`tools/vmprobes/ty.sh`); nobody has run `EDIT.COM` here.
 
 ### Deferred — needs a fresh decision before any work
+* **T33 — no clipboard: no selection model, no Cut/Copy/Paste, no Edit menu.** Verified in source
+  2026-12-02: the DOS front-end has no selection/mark/anchor concept and no clipboard of any kind; the menus
+  are File (`New · Open… · Save · Save As… · Export HTML… · Exit`) and Help (`Help · About`) only. Implied by
+  commitments already in this file ("open `.md` from other apps", "native-feel keyboard **and** mouse") but
+  it had no to-do item. **Scope to be decided, not assumed here:** selection in the shared engine
+  (Shift+arrows / Shift+Home-End, mouse drag) · clipboard store (in-memory, optionally a `CLIPBOARD.TXT`
+  for interop) · keys **Ctrl-C / Ctrl-X / Ctrl-V** (free — see T32) and/or the classic DOS aliases Shift+Del
+  / Ctrl+Ins / Shift+Ins · a new **Edit** menu. The selection model is engine work testable natively and in
+  the container; only the modifier bindings need a VM. **Candidate for the next work item now that the VM
+  pass is parked.**
 * **T22 options menu** (colour schemes, WYSIWYG view, undo/redo, find/replace) until the bug list is clear;
   undo/redo depth needs a per-step RAM/perf measurement first.
 * **T20 export progress** — one pass over a document that already fits conventional RAM, no measured slow
