@@ -1803,7 +1803,7 @@ begin
       { No <style> block: pure semantic HTML renders in the reader's own styles
         and stays compatible with the old and minimal viewers this may reach. }
       OutRaw('</title>'#10'</head>'#10'<body>'#10);
-      RenderBlockToStream(root, @HtmlAppend);
+      RenderBlockToStream(root, @HtmlAppend, flavorCommonMark);
       OutRaw(#10'</body>'#10'</html>'#10);
       OutFlush;
     except

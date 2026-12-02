@@ -7,6 +7,10 @@ unit cmark;
 interface
 
 type
+  { Markdown dialect: CommonMark only, or GFM (CommonMark + the five GFM
+    extensions; the gate and its provenance are in tests/gfm_test.pas). }
+  TFlavor = (flavorCommonMark, flavorGFM);
+
   TBlockType = (btParagraph, btHeading, btThematicBreak, btCodeBlock,
                 btBlockQuote, btList, btListItem, btHtmlBlock, btDocument);
 
@@ -115,6 +119,8 @@ type
     procedure DoSplit(const AText: string);
   public
     Root: PBlock;
+    { Dialect for Parse; set after Create, before Parse. }
+    Flavor: TFlavor;
     constructor Create;
     destructor Destroy;
     function Parse(const AText: string): PBlock;
@@ -124,7 +130,7 @@ type
     NewInstance/Dispatch/Create family, allocated with New/Dispose. } 
   PParser = ^TParser;
 
-  procedure RenderBlockToStream(B: PBlock; W: TWriteProc);
+  procedure RenderBlockToStream(B: PBlock; W: TWriteProc; Flavor: TFlavor);
 
   { A failed allocation marks this flag instead of raising: the tree is left
     incomplete but safe to free, and an unchecked nil GetMem would write the IVT. }
@@ -140,6 +146,9 @@ var
   GRenderLast: Char;
   { the outer write proc for the current render pass (set by RenderBlockToStream) }
   GTargetW: TWriteProc;
+  { flavour of the current render pass (set by RenderBlockToStream, read by the
+    GFM render rules deep in the recursion) }
+  GRenderFlavor: TFlavor;
 
 procedure GW(const s: string);
 begin
@@ -1555,6 +1564,7 @@ end;
 
 constructor TParser.Create;
 begin
+  Flavor := flavorCommonMark;
   FCurrent := Nil;
   FRefs := Nil;
   FRefLabels := Nil;
@@ -2959,10 +2969,11 @@ begin
   end;
 end;
 
-procedure RenderBlockToStream(B: PBlock; W: TWriteProc);
+procedure RenderBlockToStream(B: PBlock; W: TWriteProc; Flavor: TFlavor);
 begin
   GRenderLast := #0;
   GTargetW := W;
+  GRenderFlavor := Flavor;
   RenderBlock(B, @GW);
 end;
 

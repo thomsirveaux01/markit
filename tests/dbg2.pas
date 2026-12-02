@@ -19,7 +19,7 @@ begin
                  '[bar],'#10 +
                  '[baz]');
     Writeln('--- parsed, rendering ---');
-    RenderBlockToStream(b, @W);
+    RenderBlockToStream(b, @W, flavorCommonMark);
     Writeln('--- rendered: ---');
     Writeln(out);
   finally
