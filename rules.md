@@ -170,14 +170,18 @@
 
 ## 🧭 Current state & MASTER TO-DO (2026-12-02)
 
-**Deployed: build 22** (`APP_BUILD`, `dos/markit.pas`), user-confirmed loading and exporting HTML on the
-4.77 MHz 8088 / DOS 6.22 VM. Nothing newer is deployed — `APP_BUILD` moves only on the user's explicit word.
+**Deployed: build 23** (`APP_BUILD`, `dos/markit.pas`), deployed 2026-12-02 to `markit35.DSK`. `APP_BUILD`
+moves only on the user's explicit word.
 
-**Current test binary: 171,046 B**, DGROUP `0x9850` = **38,992 B** (26,544 B headroom under the 64 KB segment
-limit), stack `0x2000`, against the 512 KB ceiling. Gates green: conformance **652/652** with `-Cr -Co -Ci`,
-differential corpus **IDENTICAL** to golden, `undo_test` **109/109**, `ls_test` 61/61, `punct_test` OK; the
-comparison-warning gate is at zero and total warnings are the 3 deliberate `NEW`/`DISPOSE`-for-objects hints.
-The container guest `C:\MARKIT.EXE` carries this build.
+**Deployed binary: 180,374 B**, DGROUP `0x9780` = **38,784 B** (26,752 B headroom under the 64 KB segment
+limit), stack `0x2000`, against the 512 KB ceiling. Built with the **shipped** recipe — `-O2 -Os` is still not
+VM-validated, so it is excluded; a test build with them is 9,328 B smaller. Gates green on its source:
+conformance **652/652** with `-Cr -Co -Ci`, differential corpus **IDENTICAL** to golden, `undo_test`
+**109/109**, `ls_test` 61/61, `punct_test` OK; comparison-warning gate at zero, total warnings the 3
+deliberate `NEW`/`DISPOSE`-for-objects hints. Confirmed on target before deploying: About reads
+`v0.1.0 build 23`, cold-prompt open from `A:` with the document on `A:` and on `C:`, and an export
+**byte-identical to `sample-export.htm`**. The pre-deploy image is backed up at
+`~/markit-floppy-backup/markit35.DSK.pre-deploy-build22`.
 
 **Sizes do not add up linearly:** re-measure whole, never sum deltas. One item at a time, each approved
 separately.
@@ -192,9 +196,11 @@ separately.
   **Do not re-derive it from the flag byte; re-measure.** **Line-mode copy** (Ctrl+Ins copying the current
   line, as EDIT.COM / FreeDOS EDIT do) is unbuilt for the same reason; character-wise copy with no selection
   refuses with `Nothing selected`.
-* **Export HTML has two branches never run on target:** exporting to a name that does not exist must **not**
-  prompt, and exporting onto the document's own `.md` (where `OwnNameOk` is deliberately `False`) must prompt.
-  Both are single-branch reads of `PathIsExistingFile`.
+* **Export onto the document's own `.md` is untested on target** — `OwnNameOk` is deliberately `False` there,
+  so it must prompt. Single-branch read of `PathIsExistingFile`.
+* **The browser's File Name field does not accept an absolute path.** With the browser rooted on `A:`, typing
+  `C:\NAME.HTM` gives `Export failed: cannot create file` — the path is composed from the browser's own
+  drive/directory instead of being parsed. Picking the drive in the Dirs/Drives box works around it.
 * **Reconcile with the GFM engine work** — a separate agent is adding GFM support in another checkout; its
   changes and this repo's have to be merged when it finishes. Never build from the shared `/root/stage`.
 
