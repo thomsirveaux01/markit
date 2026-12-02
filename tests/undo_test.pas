@@ -202,6 +202,23 @@ begin
   Result := seed mod n;
 end;
 
+{ Independent re-implementations of the tape's break arithmetic, for deriving the cursor
+  a block insert should leave -- the sweep must not reuse the code under test. }
+function BrkCount(const s: string): Integer;
+var i: Integer;
+begin
+  Result := 0;
+  for i := 1 to Length(s) do if s[i] = #10 then Inc(Result);
+end;
+
+function TailLen(const s: string): Integer;
+var i: Integer;
+begin
+  i := Length(s);
+  while (i > 0) and (s[i] <> #10) do Dec(i);
+  Result := Length(s) - i;
+end;
+
 procedure SplitFlat(const flat: string; out doc: TLines);
 var n, i, start: Integer;
 begin
@@ -239,7 +256,7 @@ procedure Sweep(const how: string; steps, insLen: Integer; wantForget: Boolean);
 var
   doc, other: TLines;
   snap: array of string;      { snap[k] = the doc state with k records on the tape }
-  line, col, kind, i, j, k, resets, prevDepth, pline, pcol, el, ec, gl, gc: Integer;
+  line, col, kind, i, j, k, resets, prevDepth, pline, pcol, el, ec, gl, gc, nb: Integer;
   rm, ins, before: string;
   m: Boolean;
   agree: Boolean;
@@ -255,7 +272,7 @@ begin
     if Length(doc) = 0 then doc := DocOf(['']);
     line := rnd(Length(doc));
     col := rnd(Length(doc[line]) + 1);
-    kind := rnd(4);
+    kind := rnd(5);
     pline := line; pcol := col; rm := ''; ins := '';
     if kind = 0 then                     { type a run of characters }
     begin
@@ -272,17 +289,30 @@ begin
       begin Dec(pline); pcol := Length(doc[pline]); rm := #10; end
       else pline := -1;
     end
-    else                                  { Delete }
+    else if kind = 3 then                { Delete }
     begin
       if col < Length(doc[line]) then rm := Copy(doc[line], col + 1, 1)
       else if line < High(doc) then rm := #10
       else pline := -1;
+    end
+    else                                 { Paste: a block whose Inserted carries breaks }
+    begin
+      ins := '';
+      for j := 1 to insLen do ins := ins + Chr(Ord('m') + rnd(10));
+      if (i and 1) = 0 then ins := ins + #10 + ins   { a real multi-line block }
+      else ins := #10 + ins;                         { a block that starts with a break }
     end;
     if pline < 0 then Continue;
 
     { the cursor the editor will place, derived from its own primitives }
     if kind = 0 then begin el := pline; ec := pcol + insLen; end
     else if kind = 1 then begin el := pline + 1; ec := 0; end
+    else if kind = 4 then            { the paste rule: last line of the block, after its tail }
+    begin
+      nb := BrkCount(ins);
+      el := pline + nb;
+      if nb = 0 then ec := pcol + Length(ins) else ec := TailLen(ins);
+    end
     else begin el := pline; ec := pcol; end;
 
     before := DocStr(doc);          { the state this step moves away from }
@@ -447,6 +477,88 @@ begin
   Chk(TapeCanRedo, 'session: the undone delete can be redone');
 end;
 
+{ ---------- 6. Paste: a block insert, i.e. an Inserted that carries breaks ---------- }
+
+procedure TestPaste;
+var d: TLines;
+  l, c: Integer;
+  m: Boolean;
+  s: string;
+begin
+  { the editor order for a paste with no selection: splice, then record }
+  TapeInit;
+  d := DocOf(['ab', 'cd']);
+  TapeNoCoalesce;
+  TapeRecord(0, 1, '', 'X' + #10 + 'Y' + #10 + 'Z', True);
+  Chk(SplicePatch(d, 0, 1, '', 'X' + #10 + 'Y' + #10 + 'Z', l, c), 'paste: splice accepted');
+  ChkDoc(d, 'aX|Y|Zb|cd', 'paste: a 3-line block lands mid-line and pushes the tail down');
+  ChkPos(l, c, 2, 1, 'paste: cursor on the block last line, after its tail');
+  Chk(TapeUndo(d, l, c, m), 'paste: undone');
+  ChkDoc(d, 'ab|cd', 'paste: one undo removes the whole block');
+  ChkPos(l, c, 0, 1, 'paste: undo puts the cursor back at the paste point');
+  Chk(TapeRedo(d, l, c, m), 'paste: redone');
+  ChkDoc(d, 'aX|Y|Zb|cd', 'paste: redo re-inserts the whole block');
+
+  { block pasted at the end of the last line }
+  TapeInit;
+  d := DocOf(['one']);
+  TapeRecord(0, 3, '', #10 + 'two' + #10 + 'three', True);
+  SplicePatch(d, 0, 3, '', #10 + 'two' + #10 + 'three', l, c);
+  ChkDoc(d, 'one|two|three', 'paste: a block at the end of the last line appends lines');
+  ChkPos(l, c, 2, 5, 'paste: cursor at the end of the appended text');
+  TapeUndo(d, l, c, m);
+  ChkDoc(d, 'one', 'paste: undo removes the appended lines');
+
+  { block pasted at column 0 of a middle line, ending in a break }
+  TapeInit;
+  d := DocOf(['a', 'b', 'c']);
+  TapeRecord(1, 0, '', 'X' + #10, True);
+  SplicePatch(d, 1, 0, '', 'X' + #10, l, c);
+  ChkDoc(d, 'a|X|b|c', 'paste: a block ending in a break splits before the line');
+  ChkPos(l, c, 2, 0, 'paste: cursor at the start of the pushed-down line');
+  TapeUndo(d, l, c, m);
+  ChkDoc(d, 'a|b|c', 'paste: undo re-joins it');
+
+  { a paste over a live selection replaces the whole span in one patch }
+  TapeInit;
+  d := DocOf(['hello', 'bravo', 'world']);
+  s := SpanText(d, 0, 2, 1, 3);
+  TapeRecord(0, 2, s, 'P' + #10 + 'Q', True);
+  SplicePatch(d, 0, 2, s, 'P' + #10 + 'Q', l, c);
+  ChkDoc(d, 'heP|Qvo|world', 'paste: a block over a selection replaces the whole span');
+  ChkPos(l, c, 1, 1, 'paste: cursor after the block tail on its last line');
+  TapeUndo(d, l, c, m);
+  ChkDoc(d, 'hello|bravo|world', 'paste over selection: one undo restores the deleted span');
+end;
+
+{ ---------- 7. A pasted block is its own undo unit, on both sides ---------- }
+
+procedure TestNoCoalesce;
+var d: TLines;
+  l, c: Integer;
+  m: Boolean;
+begin
+  TapeInit;
+  d := DocOf(['']);
+  TapeRecord(0, 0, '', 'a', True);  SplicePatch(d, 0, 0, '', 'a', l, c);
+  TapeRecord(0, 1, '', 'b', True);  SplicePatch(d, 0, 1, '', 'b', l, c);
+  Chk(TapeUndoCount = 1, 'coalesce: a typed run is still ONE record');
+  TapeNoCoalesce;
+  TapeRecord(0, 2, '', 'PQ', True); SplicePatch(d, 0, 2, '', 'PQ', l, c);
+  Chk(TapeUndoCount = 2, 'block: a paste gets its own record, not the typed run');
+  TapeRecord(0, 4, '', 'c', True);  SplicePatch(d, 0, 4, '', 'c', l, c);
+  Chk(TapeUndoCount = 3, 'block: typing after a paste starts a NEW run');
+  TapeRecord(0, 5, '', 'd', True);  SplicePatch(d, 0, 5, '', 'd', l, c);
+  Chk(TapeUndoCount = 3, 'coalesce: the run after the paste still coalesces with itself');
+  TapeUndo(d, l, c, m);
+  ChkDoc(d, 'abPQ', 'run: undo peels the whole run that followed the paste');
+  TapeUndo(d, l, c, m);
+  ChkDoc(d, 'ab', 'block: one undo removes the whole pasted block');
+  Chk(TapeUndoCount = 1, 'block: the typed run is still on the tape');
+  TapeUndo(d, l, c, m);
+  ChkDoc(d, '', 'block: and the typed run undoes last');
+end;
+
 begin
   Pass := 0; Fail := 0; Fails := '';
   TestSplice;
@@ -457,6 +569,8 @@ begin
   Sweep('overflow', 150, 600, True);
   TestSpanAndReplace;
   TestSession;
+  TestPaste;
+  TestNoCoalesce;
   WriteLn(Fails);
   WriteLn('Total: ', Pass + Fail, '  Pass: ', Pass, '  Fail: ', Fail);
   if Fail > 0 then Halt(1);

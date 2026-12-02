@@ -21,6 +21,10 @@ const
 procedure TapeInit;
 procedure TapeReset;
 
+{ The next record is a BLOCK insert (a paste), not a typed character: it gets its own
+  record and ends the coalesced run on both sides of it. } 
+procedure TapeNoCoalesce;
+
 { A patch is recorded in the PRE-edit document: the text `Removed` at (Line,Col)
   became `Inserted`. Byte #10 in either means a LINE BREAK, never a document byte --
   UTF-8 has no #10 inside a sequence, so it cannot collide with text. }
@@ -64,6 +68,7 @@ var
   ArenaUsed: Integer;
   UndoHead, UndoCount: Integer;
   RedoHead, RedoCount: Integer;
+  NoCoalesce, PrevWasBlock: Boolean;
 
 procedure TapeInit;
 begin
@@ -78,6 +83,13 @@ begin
   UndoHead := 0; UndoCount := 0;
   RedoHead := 0; RedoCount := 0;
   ArenaUsed := 0;
+  NoCoalesce := False;
+  PrevWasBlock := False;
+end;
+
+procedure TapeNoCoalesce;
+begin
+  NoCoalesce := True;
 end;
 
 function TapeCanUndo: Boolean; begin Result := UndoCount > 0; end;
@@ -210,8 +222,10 @@ begin
   if Length(UndoRec) = 0 then Exit;   { tape not initialised: edits are not recorded }
   coalesce := False;
   { A typed run is ONE record: same line, contiguous column, pure insert, and its text
-    still at the arena tail. Without this, undo peels a word letter by letter. }
-  if (UndoCount > 0) and (Length(Removed) = 0) and (Length(Inserted) > 0) then
+    still at the arena tail. Without this, undo peels a word letter by letter. A block
+    insert (TapeNoCoalesce) breaks the run on either side of itself. }
+  if (UndoCount > 0) and not (NoCoalesce or PrevWasBlock) and
+     (Length(Removed) = 0) and (Length(Inserted) > 0) then
   begin
     slot := (UndoHead + UndoCount - 1) mod Length(UndoRec);
     if (UndoRec[slot].RmLen = 0) and (UndoRec[slot].InLen > 0) and
@@ -220,6 +234,9 @@ begin
        (UndoRec[slot].InOfs + UndoRec[slot].InLen = ArenaUsed) then
       coalesce := True;
   end;
+  { consumed here so an early Exit below cannot leak the request into the next record }
+  PrevWasBlock := NoCoalesce;
+  NoCoalesce := False;
   need := Length(Removed) + Length(Inserted);
   if need > TAPE_ARENA then Exit;   { one patch bigger than the tape: not undoable, text intact }
   if ArenaUsed + need > TAPE_ARENA then TapeReset

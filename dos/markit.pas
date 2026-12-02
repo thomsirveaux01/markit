@@ -141,6 +141,9 @@ var
   SelLine, SelCol: Integer;
   SelPainted: Boolean;
   SelPaintLo, SelPaintHi: Integer;
+  { Clipboard (T33): the text exactly as SpanText writes it, #10 = a line break, so a
+    block survives New/Open and pastes back through the same patch path that cut it. } 
+  ClipText: string;
   LastVScroll, LastHScroll: Integer;
   LastCurC, LastCurR: Integer;    { hardware cursor position, -1 = unknown }
   PrevInMenu, PrevOverlay: Boolean;
@@ -1360,6 +1363,30 @@ begin
   lo := loLine; hi := hiLine;
 end;
 
+{ True when the selection spans something: an anchor sitting under the cursor is not a
+  selection, and it is what Cut/Copy and the Edit menu gate on. }
+function SelHasSpan: Boolean;
+var loLine, loCol, hiLine, hiCol: Integer;
+begin
+  Result := False;
+  if not SelOn then Exit;
+  SelNorm(loLine, loCol, hiLine, hiCol);
+  Result := (loLine <> hiLine) or (loCol <> hiCol);
+end;
+
+{ Document bytes the selection covers, breaks not counted. Length() is O(1), so this is
+  O(rows) and cheap enough to call from the status line on every repaint. }
+function SelByteCount: Integer;
+var loLine, loCol, hiLine, hiCol, j: Integer;
+begin
+  Result := 0;
+  if not SelHasSpan then Exit;
+  SelNorm(loLine, loCol, hiLine, hiCol);
+  if loLine = hiLine then begin Result := hiCol - loCol; Exit; end;
+  Result := Length(Lines[loLine]) - loCol + hiCol;
+  for j := loLine + 1 to hiLine - 1 do Inc(Result, Length(Lines[j]));
+end;
+
 { Bytes [lo,hi) of display row j that are selected, or an empty span. Normalises per call
   instead of caching a span, so no cursor move can leave a stale one behind. }
 procedure SelSpanFor(j, lineLen: Integer; out lo, hi: Integer);
@@ -1480,6 +1507,57 @@ begin
   Modified := True;
   SyncAfterPatch;              { resizes LineDirty, bumps the caches, drops the selection }
   Result := True;
+end;
+
+{ Clipboard (T33). Cut and Paste are one patch each, so undo/redo come for free: a paste
+  is an Inserted that may carry #10 breaks, the shape SplicePatch already owns. Copying
+  or cutting with no selection refuses -- line-mode copy is deliberately not here. }
+
+procedure DoCopy;
+var loLine, loCol, hiLine, hiCol: Integer;
+begin
+  if not SelHasSpan then begin StatusMsg := 'Nothing selected'; Exit; end;
+  SelNorm(loLine, loCol, hiLine, hiCol);
+  ClipText := SpanText(Lines, loLine, loCol, hiLine, hiCol);
+  StatusMsg := 'Copied';    { the selection stays marked: it is what was copied }
+end;
+
+procedure DoCut;
+var loLine, loCol, hiLine, hiCol: Integer;
+  s: string;
+begin
+  if not SelHasSpan then begin StatusMsg := 'Nothing selected'; Exit; end;
+  SelNorm(loLine, loCol, hiLine, hiCol);
+  s := SpanText(Lines, loLine, loCol, hiLine, hiCol);
+  { the clipboard only changes if the delete actually landed }
+  if EditSelection('') then begin ClipText := s; StatusMsg := 'Cut' end
+  else StatusMsg := 'Cut failed';
+end;
+
+procedure DoPaste;
+var l, c: Integer;
+  wasMod: Boolean;
+begin
+  if ClipText = '' then begin StatusMsg := 'Clipboard empty'; Exit; end;
+  if SelHasSpan then          { over a selection the clipboard replaces it, as typing does }
+  begin
+    if EditSelection(ClipText) then StatusMsg := 'Pasted'
+    else StatusMsg := 'Paste failed';
+    Exit;
+  end;
+  wasMod := Modified;
+  if not SplicePatch(Lines, CurLine, CurCol, '', ClipText, l, c) then
+  begin
+    StatusMsg := 'Paste failed';
+    Exit;
+  end;
+  TapeNoCoalesce;                       { a pasted block is its own undo unit }
+  TapeRecord(CurLine, CurCol, '', ClipText, wasMod);
+  CurLine := l;
+  CurCol := c;
+  Modified := True;
+  SyncAfterPatch;
+  StatusMsg := 'Pasted';
 end;
 
 procedure UpdateScroll;
@@ -2595,16 +2673,18 @@ begin
   Result := (sel = MENU_OPTIONS) and (idx = 0);
 end;
 
-{ Undo and Redo follow the tape; Cut/Copy/Paste still have no clipboard behind them (T33).
-  A disabled item still highlights when selected -- dimming it then too would hide the
-  cursor -- so only an UNSELECTED disabled item draws dim. }
+{ Undo/Redo follow the tape, Cut/Copy need a selection and Paste needs a non-empty
+  clipboard. A disabled item still highlights when selected -- dimming it then too would
+  hide the cursor -- so only an UNSELECTED disabled item draws dim. }
 function MenuIsEnabled(sel, idx: Integer): Boolean;
 begin
   if sel <> MENU_EDIT then Exit(True);
   case idx of
     0: Result := TapeCanUndo;
     1: Result := TapeCanRedo;
-  else Result := False;
+    2: Result := SelHasSpan;      { Cut }
+    3: Result := SelHasSpan;      { Copy }
+  else Result := ClipText <> '';  { Paste }
   end;
 end;
 
@@ -2961,7 +3041,17 @@ begin
   else if InMenuBar then
     center := ''          { the hint line owns the whole bar (EDIT) }
   else
+  begin
     center := StatusMsg;
+    { A live selection reports its size in the HINT slot: the message slot holds the last
+      message, which stays until something replaces it, so that slot is not where this fits. }
+    if SelHasSpan then
+    begin
+      left := 'Selected ';
+      left := left + Int16ToStr(SelByteCount);
+      left := left + ' bytes';
+    end;
+  end;
   right  := FormatPos;
   PutStr(1, STATUS_ROW, left, AT_INV);
   PutStr(COLS - Length(right) + 1, STATUS_ROW, right, AT_INV);
@@ -3459,6 +3549,9 @@ begin
     case MenuItem of
       0: DoUndo;
       1: DoRedo;
+      2: DoCut;
+      3: DoCopy;
+      4: DoPaste;
     end;
   end
   else if MenuSel = MENU_HELP then
@@ -3468,8 +3561,7 @@ begin
       1: InAbout := True;
     end;
   end;
-  { MENU_OPTIONS: its only item is the Tabs flyout, handled above.
-    MENU_EDIT 2..4 are Cut/Copy/Paste, unreachable while the clipboard is missing. }
+  { MENU_OPTIONS: its only item is the Tabs flyout, handled above. }
 end;
 
 { Focusable buttons: Tab/Shift+Tab/arrows walk, Enter takes, Esc cancels, Y/N/C work.
@@ -3615,7 +3707,11 @@ begin
       $4F: MoveSel(ShiftHeld, MV_END);
       $49: MoveSel(ShiftHeld, MV_PGUP);
       $51: MoveSel(ShiftHeld, MV_PGDN);
-      $53: if not EditSelection('') then DoDelete;
+      $53: if ShiftHeld then DoCut
+           else if not EditSelection('') then DoDelete;   { Shift+Del = Cut }
+      { Bound on the bare scan, never the Ctrl flag: NextKey samples 0040:17 after Intr() and
+        that sample is unreliable under Ctrl. Ctrl+Ins measured inert on target; Shift+Ins pastes. }
+      $52: if ShiftHeld then DoPaste else DoCopy;         { Shift+Ins = Paste, Ins = Copy }
       $44: begin InMenuBar := True; MenuSel := 0; SubOpen := False; end;  { F10 }
       KEY_ALTARM: begin InMenuBar := True; MenuSel := 0; SubOpen := False; end;  { bare Alt (EDIT) }
       $3B: InHelp := True;
@@ -3638,6 +3734,11 @@ begin
         filter below used to swallow. }
       #$1A: DoUndo;
       #$19: DoRedo;
+      { Ctrl+C/X/V arrive as plain control bytes, measured $03/$18/$16 (T32: no INT 23h
+        risk, the app reads through INT 16h so $03 never passes through DOS). }
+      #$03: DoCopy;
+      #$18: DoCut;
+      #$16: DoPaste;
       { Esc must never quit the editor (exit is File|Exit -> HandleEsc); here its only
         job is to drop the selection. }
       #$1B: SelClear;
