@@ -8,6 +8,8 @@ program markit;
 
 uses Dos, cmark;
 
+{ [RBIL] = Ralf Brown's Interrupt List, https://fd.lod.bz/rbil/ }
+
 const
   { APP_BUILD moves only on a deploy (rules.md), never for a test build. }
   APP_VERSION = 'v0.1.0';
@@ -32,10 +34,8 @@ const
   EDIT_LEFT   = 2;
   EDIT_RIGHT  = 78;
 
-  { Attributes: AT_BG is constant; AT_TEXT/AT_INV/AT_DIM are runtime vars
-    set by InitVideo per adapter class (mono mode 7 vs color mode 3).
-    Blink bit 7 must stay CLEAR in every attribute ($87-era chrome blinked
-    on real MDA/VGA hardware). }
+  { AT_BG is constant; AT_TEXT/AT_INV/AT_DIM are set by InitVideo per adapter
+    class. Blink bit 7 stays CLEAR in every attribute (MDA/VGA would blink). }
   AT_BG   = $00;  { black on black, empty dark cell (both modes) }
 
   { CP437 glyphs }
@@ -43,28 +43,23 @@ const
   G_H   = $C4; G_V  = $B3;
   G_LT  = $C3; G_RT = $B4;
   G_BLK = $FF;
-  { Arrows: CP437 $1E up-triangle, $1F down-triangle, $10 left-triangle,
-    $0F right-triangle. Scrollbar track = $B2 light shade (crosshatch),
-    thumb = $DB full block - the MS-DOS EDIT scrollbar look. }
+  { EDIT scrollbar look: trapezoid arrows, crosshatch track, solid block thumb. }
   G_UP  = $1E; G_DN = $1F; G_LF = $10; G_RR = $0F;
   G_TRACK = $B2; G_THUMB = $DB;
 
-  { Synthetic key records produced by NextKey itself. They must be values INT
-    16h can never return, so no real key can collide with them. Build 9 used
-    $0F for the bare-Alt arm - that is exactly what Shift+Tab arrives as. } 
+  { Synthetic key records from NextKey itself: they must be values INT 16h can
+    never return, or a real key collides ($0F arrived as Shift+Tab). }
   KEY_ALTARM = $FF;   { bare Alt pressed: toggle the menu bar }
 
 type
-  { NOT packed: on an 8088, packed-record field access costs shift/mask
-    sequences, which made the 4000-cell FlushVideo diff loop crawl. Two Byte
-    fields in a plain record are still exactly 2 bytes. }
+  { NOT packed: packed-record field access costs shift/mask sequences on an 8088,
+    which made the 4000-cell FlushVideo diff crawl; 2 Bytes are still 2 bytes. }
   TCell = record
     Ch:   Byte;
     Attr: Byte;
   end;
 
 var
-  { ---- video ---- }
   VColor: array[0..CELLS*2-1] of Byte absolute $B800:$0000;
   VMono:  array[0..CELLS*2-1] of Byte absolute $B000:$0000;
   { A text cell is char+attr = one little-endian Word, so the flush can push one
@@ -84,7 +79,6 @@ var
   { runtime attributes, set by InitVideo per adapter class (see there) }
   AT_TEXT, AT_INV, AT_DIM: Byte;
 
-  { ---- document ---- }
   Lines:   array of string;
   CurLine, CurCol: Integer;
   VScroll, HScroll: Integer;
@@ -92,13 +86,11 @@ var
   CurFile:  string;
   UseCRLF:  Boolean;
 
-  { ---- menu state ---- }
   InMenu:    Boolean;  { dropdown open }
   InMenuBar: Boolean;  { menu bar active, no dropdown (EDIT-style Alt state) }
   MenuSel:  Integer;   { 0 = File, 1 = Help }
   MenuItem: Integer;
 
-  { ---- browser state ---- }
   InBrowser: Boolean;
   BrowserMode: Byte;   { 1 = open, 2 = save as, 3 = export html }
   BDrive:    Byte;
@@ -111,25 +103,20 @@ var
   BResult:   string;
   BResultOk: Boolean;
 
-  { ---- dialogs ---- }
   InHelp:  Boolean;
   InAbout: Boolean;
 
-  { ---- perf: dirty tracking (8088) ---- }
   LineDirty:   array of Boolean;  { parallel to Lines: row must be rebuilt }
   LastVScroll, LastHScroll: Integer;
   LastCurC, LastCurR: Integer;    { hardware cursor position, -1 = unknown }
   PrevInMenu, PrevOverlay: Boolean;
 
-  { Video dirty rows (1-based). Every Shadow writer marks its row; FlushVideo
-    diffs ONLY the marked rows. A bounding box (DirtyTop..DirtyBot) was not
-    enough: a keystroke dirties a text row AND the status line, and the box
-    between them was 23 of 25 rows - almost the whole screen. }
+  { Video dirty rows (1-based); every Shadow writer marks its row and FlushVideo
+    diffs only those. A DirtyTop..DirtyBot box spanned 23 of 25 rows per key. }
   RowDirty: array[1..ROWS] of Boolean;
   DirtyAny: Boolean;
 
-  { ---- chrome caching: static layers are redrawn only when their inputs
-    change (menu bar, title, frame, borders, scrollbars, status line) ---- }
+  { Static chrome layers are redrawn only when their inputs change. }
   ChromeStaticOk: Boolean;   { frame + bottom border already drawn }
   LastMenuSig:    LongInt;
   LastTitleFile:  string;
@@ -139,14 +126,13 @@ var
   LastStBar, LastStMenu: Boolean;
   LastStMsg: string;
 
-  { ---- bare Alt: detected by polling the BIOS keyboard flag byte (no hook) ---- }
+  { Bare Alt: polled from the BIOS keyboard flag byte, not hooked. }
   AltLastDown: Boolean;   { edge state for the 0040:17 bit-3 watch in NextKey }
   AltWasHeld: Boolean;    { latch so AltSeen counts presses, not polls }
   AltSeen:    LongInt;    { Alt presses seen by any poll (proof the read works) }
   OldInt1B: Pointer;      { saved Ctrl-Break vector (INT 1Bh) }
   BreakGuardOn: Boolean;
 
-  { ---- perf overlay (/P): PIT counter 0 timing, for 8088 field profiling ---- }
   PerfOn: Boolean;
   PerfPhases: Boolean;  { live per-frame timing - OFF while benching }
   PerfTA, PerfChrome, PerfFlush, PerfFrame, PerfPit, BootMs: LongInt;  { ticks }
@@ -154,24 +140,20 @@ var
   BenchType, BenchFull, BenchIdle, BenchFlush, BenchChrome, BenchText: LongInt;
   BenchCpu: LongInt;      { ms for the CPU baseline loop (VM speed check) }
   CpuSink: LongInt;       { keeps the baseline loop from being optimised out }
-  { ---- /P live keyboard telemetry: is the BIOS even seeing Alt? ---- }
   ParamBench: Boolean;    { /B = run the startup benchmark (slow) }
   KeyCount: LongInt;      { keystrokes consumed by NextKey }
   TelTick: LongInt;       { last BIOS tick the /P telemetry line was redrawn on }
   LastKeyCh: Byte;        { last INT 16h record, for the telemetry line }
   LastKeyScan: Byte;
 
-  { ---- horizontal scrollbar: longest line, cached incrementally ---- }
   DocRev:      LongInt;   { bumped by every mutation of Lines[] }
   MaxLenRev:   LongInt;   { revision MaxLenCache was computed at }
   MaxLenCache: Integer;   { -1 = unknown, must rescan }
-  { Which line the last DocRev bump edited, and how long it was before. Lets
-    MaxLineLen keep the cached maximum without rescanning the document on every
-    keystroke (-1 = structural change / unknown => rescan). }
+  { Last edited line and its previous length, so MaxLineLen can keep the cached
+    maximum instead of rescanning per keystroke (-1 = unknown => rescan). }
   EditIdx:     Integer;
   EditOldLen:  Integer;
 
-  { ---- misc ---- }
   StatusMsg: string;
   KeyCh:   Char;
   KeyScan: Byte;
@@ -196,8 +178,6 @@ const
   HelpItems: array[0..1] of string = ('Help', 'About...');
   HelpDescs: array[0..1] of string = ('Shows the help screen', 'About this program');
   HelpHots:  array[0..1] of Char = ('H','A');
-
-{ ============================ video ============================ }
 
 function GetVideoMode: Byte;
 var reg: Registers;
@@ -278,9 +258,8 @@ begin
   Result := CrtcToggles($3BA);
 end;
 
-{ Write one row's cells that differ between Shadow and video memory. Kept as
-  a separate procedure so FlushVideo can call it per dirty row.
-  8088: ONE Word store per changed cell (see the VColorW/VMonoW note). }
+{ Writes one row's cells that differ between Shadow and video memory; separate
+  so FlushVideo can call it per dirty row. ONE Word store per changed cell. }
 procedure FlushRows(lo, hi: Integer);
 var k: Integer;
 begin
@@ -307,16 +286,12 @@ end;
 procedure FlushVideo;
 var k, r: Integer;
 begin
-  { Differential update: write only cells that changed since the last flush
-    (RealBuf mirrors what is actually in video memory). Writing all 4000
-    video bytes on every keystroke is what made typing crawl on 8088/8086 -
-    MMIO writes serialize against the CRT refresh. }
+  { Write only cells that changed since the last flush (RealBuf mirrors video
+    memory): full 4000-byte writes serialize against the CRT refresh on 8088. }
   if FullRedraw then
   begin
-    { NOTE: plain element loops, NOT Move() - in the LARGE model a Move
-      to the absolute $B000/$B800 arrays did not land in video memory
-      (stale screen content survived the initial repaint on CGA), while
-      direct element writes to the same arrays are proven to work. }
+    { Plain element loops, NOT Move(): in the LARGE model a Move to the absolute
+      $B000/$B800 arrays did not land in video memory; direct writes do. }
     if IsMono then
       for k := 0 to CELLS-1 do
         VMonoW[k] := ShadowW[k]
@@ -456,9 +431,8 @@ begin
   RowDirty[r] := True; DirtyAny := True;
 end;
 
-{ 8088 note: PutCell per character costs a 16-bit multiply per cell
-  ((r-1)*COLS). PutStr/FillRect compute the row base ONCE per row and write
-  Shadow directly - a typing redraw drops from ~2000 multiplies to ~25. }
+{ PutCell per character costs a 16-bit multiply per cell ((r-1)*COLS); PutStr/
+  FillRect compute the row base once, so a typing redraw is ~25 multiplies. }
 procedure PutStr(c, r: Integer; const s: string; attr: Byte);
 var i, base: Integer;
 begin
@@ -526,9 +500,8 @@ end;
 procedure ShowCursor;
 var reg: Registers;
 begin
-  { INT 10h AH=01 CH=$06 CL=$07: block cursor on 8-line (MDA/CGA) AND
-    16-line (EGA/VGA) fonts. The old CL=14 is out of range for CGA/MDA
-    character cells. }
+  { INT 10h AH=01 CH=$06 CL=$07 gives a block cursor on 8-line (MDA/CGA) and
+    16-line (EGA/VGA) fonts; CL=14 is out of range for CGA/MDA cells. }
   FillChar(reg, SizeOf(reg), 0);
   reg.AH := $01; reg.CH := $06; reg.CL := $07;
   Intr($10, reg);
@@ -543,8 +516,6 @@ begin
   reg.AH := $01; reg.CH := $30; reg.CL := $00;
   Intr($10, reg);
 end;
-
-{ ============================ drive probe ============================ }
 
 { INT 13h reset/params never raise INT 24h or hang, unlike DOS disk calls on a
   missing or empty drive; the browser calls this before FindFirst on floppies. }
@@ -625,9 +596,8 @@ function BiosTicks: LongInt; forward; { defined with the perf helpers below }
 procedure NextKey;
 var reg: Registers;
 
-  { Arming the menu bar is delivered as a synthetic key record, so the whole
-    menu layer stays a plain key dispatcher (nested: declarations must precede
-    `begin` in FPC). }
+  { Menu-bar arming arrives as a synthetic key record so the menu layer stays a
+    plain key dispatcher (nested: declarations must precede `begin` in FPC). }
   procedure ArmMenuBar;
   begin
     AltLastDown := True;
@@ -637,13 +607,11 @@ var reg: Registers;
   end;
 
 begin
-  { Bare Alt is polled from BIOS flag 0040:17, never hooked: the INT 9 hook hung the real 8088 (its chain
-  to the old vector was a NEAR call into our own segment), and Alt's break can fail to arrive, so the
-  bar arms on the down edge alone. }
+  { Bare Alt is polled from BIOS flag 0040:0017, never hooked: the INT 9 hook hung
+    the real 8088, and Alt's break can fail, so arm on the down edge alone. }
 
-  { Sample the Alt flag on ENTRY as well as while idle: a press that happens
-    while we are still repainting the previous key would otherwise be missed
-    entirely (the ring is non-empty, so the wait loop below never runs). }
+  { Sample Alt on entry as well as while idle: a press during the previous
+    repaint would otherwise be missed, since the wait loop never runs then. }
   if AltHeldNow then
   begin
     if not AltLastDown then
@@ -666,10 +634,8 @@ begin
     end
     else
       AltLastDown := False;
-    { /P: keep the telemetry line alive while idle. Nothing else repaints while
-      we wait for a key, and the whole point of the telemetry is to watch the
-      Alt flag change between keys. One status-line row per BIOS tick (~110 ms)
-      is invisible overhead on a real machine and only happens in /P mode. }
+    { /P only: repaint the telemetry row once per BIOS tick while idle, since
+      nothing else repaints and the point is to watch Alt change between keys. }
     if PerfOn and (BiosTicks <> TelTick) then
     begin
       TelTick := BiosTicks;
@@ -702,10 +668,8 @@ end;
 
 function AltHeld: Boolean;
 begin
-  { BIOS keyboard flag byte (0040:0017, sampled with the keystroke): bit 3 = Alt.
-    Bit 6 is CapsLock - must NOT be included. Right Alt lives in the second
-    flag byte (0040:0018) which this deliberately does not consult; left Alt is
-    what EDIT checks, and AltHeldNow is what watches both for menu arming. }
+  { BIOS keyboard flag byte 0040:0017 bit 3 = Alt; bit 6 is CapsLock and must not
+    be included. Right Alt (0040:0018) is AltHeldNow's job, not this one's. }
   Result := (KeyFlags and $08) <> 0;
 end;
 
@@ -815,9 +779,8 @@ procedure CtrlBreakHook; interrupt;
 var reg: Registers;
 begin
   SetVideoMode(OrigMode);
-  { Chain by putting the original vector back and re-issuing INT 1Bh: Intr()
-    emits a real INT instruction, so no hand-rolled far call through a saved
-    vector is needed (that pattern is what wedged the INT 9 hook). }
+  { Chain by restoring the original vector and re-issuing INT 1Bh: Intr() emits a
+    real INT, so no far call through a saved vector (that pattern wedged INT 9). }
   if OldInt1B <> nil then SetIntVec($1B, OldInt1B);
   BreakGuardOn := False;
   FillChar(reg, SizeOf(reg), 0);
@@ -898,10 +861,8 @@ begin
   Result := Result + Chr(48 + tenth);
 end;
 
-{ BIOS tick word (0040:6C), incremented by IRQ0 at 18.2065 Hz - 54.925 ms per
-  tick. Too coarse to time one frame, but it is the one clock on this BIOS
-  that is known to advance, so every number we quote is derived from it by
-  timing MANY iterations and dividing. }
+{ BIOS tick word (0040:6C) at 18.2065 Hz = 54.925 ms: too coarse for one frame,
+  but the one clock here known to advance, so time many iterations and divide. }
 function BiosTicks: LongInt;
 begin
   BiosTicks := PDWord(Ptr($0040, $006C))^;
@@ -953,8 +914,6 @@ begin
   end;
   MaxLineLen := MaxLenCache;
 end;
-
-{ ============================ document ============================ }
 
 procedure AddLine(const s: string);
 begin
@@ -1207,8 +1166,6 @@ begin
   end;
 end;
 
-{ ============================ file i/o ============================ }
-
 function GetDrive: Byte;
 var reg: Registers;
 begin
@@ -1230,9 +1187,8 @@ begin
     PathDrive := GetDrive;
 end;
 
-{ Free bytes on a drive (0=A), -1 = unknown. INT 21h/AH=36h by hand (RBIL): the RTL DiskFree links
-  ~1.1 KB of dead handlers, and its 7303h "unimplemented" reply is carry-clear with zeroed fields,
-  which would read as a full disk and refuse every export on old DOS. } 
+{ Free bytes on a drive (0=A), -1 = unknown. INT 21h/AH=36h by hand ([RBIL]): RTL
+  DiskFree links ~1.1 KB and its 7303h reply reads as a full disk on old DOS. }
 function FreeBytesOn(d: Byte): LongInt;
 var
   r: Registers;
@@ -1267,7 +1223,7 @@ begin
     if Length(Result) = 2 then Result := Result + '\'
     else if Result[3] <> '\' then
     begin
-      { sequential appends, never a 3-operand `+` chain (rules.md T9) } 
+      { sequential appends, never a 3-operand `+` chain } 
       s := Copy(Result, 1, 2);
       s := s + '\';
       s := s + Copy(Result, 3, Length(Result) - 2);
@@ -1286,14 +1242,12 @@ const
   FIO_MEM    = 4;   { the buffer could not be allocated }
   FIO_NOSPACE = 5;  { the target volume cannot hold the document }
 
-  { Chunk size for reading and writing a document. This is all that is left of
-    the old 4,096-byte global read buffer: the bytes now come from the heap for
-    the duration of one file operation (see ReadFileAll) instead of living in
-    DGROUP permanently. } 
+  { Chunk size for reading and writing a document; the buffer itself is a heap
+    allocation live only for one file operation (see ReadFileAll). }
   IOBUF = 4096;
 
-{ A longstring length is a signed Int16, so a document past 32767 bytes reports a
-  negative Length(); refuse it here rather than writing an empty file. }
+{ A longstring length is a signed Int16, so a 16-bit build cannot hold a document
+  past 32767 bytes. TODO(buffer-pooling): lift the limit off the one-string model. }
 const
   {$ifdef CPU16}
   MaxDocBytes = 32767;
@@ -1311,9 +1265,8 @@ begin
   Result := False;
   FileErrKind := FIO_OK;
   FileErrCode := 0;
-  { An empty path must be refused here: Assign(f, '') binds the file variable
-    to CON, so Reset would "succeed" by opening the console and the read would
-    return garbage instead of failing. (gotcha 18) }
+  { An empty path must be refused here: Assign(f,'') binds to CON, so Reset
+    would "succeed" on the console and the read would return garbage. }
   if path = '' then
   begin
     FileErrKind := FIO_NOFILE; FileErrCode := 0;
@@ -1331,10 +1284,8 @@ begin
       FileErrKind := FIO_NOFILE; FileErrCode := err;
       Exit;
     end;
-    { The over-size test is the running total in the loop below, checked after
-      every chunk. Deliberately NOT FileSize(): on this target it returns Int64
-      and costs ~377 B of runtime (FILESIZE + do_FileSize + do_FilePos +
-      do_Seek) to learn what the loop finds out anyway. }
+    { The over-size test is the running total checked after every chunk, not
+      FileSize(): that returns Int64 and costs ~377 B of runtime support. }
     { Heap buffer handed back in the finally below: a 4 KB global would sit in
       DGROUP permanently, and open/save are cold paths. }
     GetMem(buf, IOBUF);
@@ -1386,20 +1337,16 @@ end;
 function WriteFileAll(const path, data: string): Boolean;
 var
   f: file of Byte;
-  { i and want stay Integer ON PURPOSE: the Length(data) < 0 guard below proves
-    the length is 0..32767, so the loop counter cannot pass 32768 and 16-bit
-    arithmetic is both correct and far cheaper on an 8086 than the emulated
-    32-bit kind. n must be LongInt - it is BlockWrite's record-count out-param. }
+  { i and want stay Integer on purpose: the Length(data) < 0 guard proves the
+    range fits 16 bits; n is LongInt because BlockWrite's out-param is one. }
   i, want: Integer;
   n, err: LongInt;
 begin
   Result := False;
   FileErrKind := FIO_OK;
   FileErrCode := 0;
-  { An empty path must be refused here: Assign(f, '') binds the file variable to
-    CON, so Rewrite would appear to succeed while writing to the console - the
-    document would be echoed to the screen and reported as saved, and the file
-    the user meant would never be written. (gotcha 18) }
+  { An empty path must be refused here: Assign(f,'') binds to CON, so Rewrite
+    would echo the document to the screen and report it saved. }
   if path = '' then
   begin
     FileErrKind := FIO_NOFILE; FileErrCode := 0;
@@ -1636,8 +1583,6 @@ begin
   end;
 end;
 
-{ ============================ html export ============================ }
-
 { Fixed buffer + flush, never string accumulation: the renderer writes once per escaped character,
   so a string is quadratic (5,231 writes for 5,883 B of HTML) and its realloc churn died OOM. }
 const
@@ -1816,15 +1761,12 @@ begin
   try
     try
       root := p^.Parse(body);
-      { A failed engine allocation is NOT an exception - the engine marks it and
-        goes inert - so it has to be looked for by hand, right here where the
-        engine does its allocating. }
+      { A failed engine allocation is not an exception -- the engine marks itself
+        inert -- so it must be looked for by hand where it happens. }
       if CmarkOutOfMemory then ExportErrKind := EXP_MEM;
     except
-      { Bare except, deliberately. Naming the class needs an `on E: TObject`
-        clause, and that clause is what pulls the whole TObject family into the
-        link - VMT, Dispatch, DispatchStr, NewInstance, Create, RTTI - 3,628 B
-        of it in the build-20 map. See rules.md T15. }
+      { Bare except on purpose: an `on E: TObject` clause pulls the whole TObject
+        family (VMT, Dispatch, NewInstance, RTTI) into the link -- ~3.6 KB. }
       ExportErrKind := EXP_EXCEPTION;
     end;
 
@@ -1849,9 +1791,8 @@ begin
       end;
     end;
 
-    { ---- 3. RENDER. NET 2 covers everything from here on, because from here on
-      there IS a file to clean up. The tail below always runs: it closes, reports
-      the reason, and ERASES what it wrote. }
+    { 3. RENDER: NET 2 covers everything from here, because from here there IS a
+      file to clean up; the tail always closes, reports and erases what it wrote. }
     if ExportErrKind = EXP_OK then
     try
       body := '';   { the parse keeps its own pooled copy, so the document copy
@@ -1859,18 +1800,15 @@ begin
                       takes one whole copy of the document off the peak }
       OutRaw('<!DOCTYPE html>'#10'<html>'#10'<head>'#10'<meta charset="utf-8">'#10'<title>');
       OutRaw(title);
-      { No <style> block: the body is pure semantic HTML, so the export renders in
-        the browser's own styles and carries no opinion about how it should look.
-        Also the most compatible output - a <style> element is ignored by the old
-        and minimal viewers this file may end up in. }
+      { No <style> block: pure semantic HTML renders in the reader's own styles
+        and stays compatible with the old and minimal viewers this may reach. }
       OutRaw('</title>'#10'</head>'#10'<body>'#10);
       RenderBlockToStream(root, @HtmlAppend);
       OutRaw(#10'</body>'#10'</html>'#10);
       OutFlush;
     except
-      { The heap refused something - a temporary in the renderer, anything - with
-        the output file already open. EXP_EXCEPTION is for the engine raising for
-        some other reason; here the honest word is memory. }
+      { The heap refused something with the output file already open: EXP_EXCEPTION
+        is for the engine raising, and here the honest word is memory. }
       if ExportErrKind = EXP_OK then ExportErrKind := EXP_MEM;
     end;
     p^.FreeTree;   { the tree owns the pooled text: hand it back }
@@ -1898,9 +1836,8 @@ begin
 
   if ExportErrKind <> EXP_OK then
   begin
-    { Never leave a 0-byte or truncated file behind - the user keeps whatever
-      was there instead of a corrupt "export". (The file was already truncated
-      by Rewrite, so deleting it is the honest outcome of a failed write.) }
+    { Never leave a 0-byte or truncated file behind: Rewrite already truncated it,
+      so deleting is the honest outcome and the user keeps what was there. }
     {$I-}
     Erase(OutFile);
     {$I+}
@@ -1926,15 +1863,13 @@ begin
   end;
 end;
 
-{ ============================ browser ============================ }
-
 procedure GoIntoDir(const name: string);
 begin
   if BPath = '\' then
     BPath := '\' + name
   else
   begin
-    { sequential appends, never a 3-operand `+` chain (rules.md T9) } 
+    { sequential appends, never a 3-operand `+` chain } 
     BPath := BPath + '\';
     BPath := BPath + name;
   end;
@@ -1964,14 +1899,14 @@ begin
   if n[u] <> '_' then Exit;
   if (u - 1 <= 8) and (total - u <= 3) then
   begin
-    { sequential appends, never a 3-operand `+` chain (rules.md T9) } 
+    { sequential appends, never a 3-operand `+` chain } 
     Result := Copy(n, 1, u-1);
     Result := Result + '.';
     Result := Result + Copy(n, u+1, total-u);
   end;
 end;
 
-{ Classic INT 21h find (AH=1Ah/4Eh/4Fh, RBIL) instead of RTL FindFirst: the RTL probes for long-file
+{ Classic INT 21h find (AH=1Ah/4Eh/4Fh, [RBIL]) instead of RTL FindFirst: the RTL probes for long-file
   name support at run time, so it links ~1.1 KB of LFN wrappers that can never run on DOS 3.3-6.22. } 
 procedure SetSrName(var sr: SearchRec);
 var
@@ -2021,18 +1956,15 @@ var
   sr: searchrec;
   ok: Boolean;
 begin
-  { List via the classic INT 21h search above, with a FULL path
-    (drive:dir+pattern). The drive COLON is required: C\*.* without it parses as
-    a relative directory named C and fails with error 3 (path not found). }
+  { The INT 21h search needs a FULL path, and the drive COLON is required:
+    "C\*.*" parses as a relative directory named C and fails with error 3. }
   fullpath := Chr(65+BDrive) + ':';
   fullpath := fullpath + BPath;
   fullpath := fullpath + '*.*';
   SetLength(BFiles, 0);
   SetLength(BDirs, 0);
-  { Floppy drives that the BIOS cannot see/reset (missing or empty B:) are
-    skipped: FindFirst on them raises INT 24h which, unanswered, kills the
-    app. Fixed drives are listed directly (a missing fixed drive returns a
-    plain error, no critical prompt). }
+  { Floppies the BIOS cannot reset are skipped: FindFirst on them raises INT 24h,
+    which kills the app unanswered. Fixed drives are listed directly. }
   if (BDrive <= 1) and not DrivePresent(BDrive) then
     ok := False
   else
@@ -2044,9 +1976,7 @@ begin
     repeat
       name := sr.Name;
       { Belt and braces: never list a volume-label entry even if a DOS variant
-        hands one back. (DR DOS 3.41/5.0 are recorded as reporting the label
-        with the DIRECTORY attribute, which this cannot catch and which is
-        outside our MS-DOS 3.3/6.22 target - noted, not fixed.) }
+        hands one back (DR DOS marks it with the DIRECTORY attribute). }
       if ((sr.Attr and $08) = 0) and (name <> '.') and (name <> '..') then
       begin
         if (sr.Attr and $10) <> 0 then
@@ -2144,7 +2074,7 @@ begin
         BResult := BResult + BName
       else
       begin
-        { sequential appends, never a 3-operand `+` chain (rules.md T9) } 
+        { sequential appends, never a 3-operand `+` chain } 
         BResult := BResult + '\';
         BResult := BResult + BName;
       end;
@@ -2214,10 +2144,8 @@ end;
 procedure BrowserEnter;
 begin
   case BFocus of
-    { Focus opens in the File Name field (BFocus = 0) and that is where the user
-      has just typed the target, so Enter must accept. It previously had no case
-      here, making Enter a silent no-op: the dialog gave no feedback and the only
-      way to accept was Tab to < OK >. }
+    { Focus starts in the File Name field, where the user just typed, so Enter
+      must accept there; it had no case and was a silent no-op. }
     0: CloseBrowser(True);
     1: BrowserFileEnter;
     2: BrowserDirEnter;
@@ -2249,8 +2177,6 @@ begin
     BeginBrowser(3, ChangeExt(CurFile, '.htm'));
 end;
 
-{ ============================ drawing ============================ }
-
 procedure DrawMenuBar;
 begin
   FillRect(1, MENU_ROW, COLS, MENU_ROW, 32, AT_INV);
@@ -2269,9 +2195,8 @@ var
   title: string;
   boxW, left, c: Integer;
 begin
-  { EDIT-style top border: ┌───...───┐ with the filename set into the line
-    as a reverse-video notch; the vertical scrollbar's up arrow sits at the
-    right edge of this row. }
+  { EDIT-style top border: box-drawing line with the filename in a reverse-video
+    notch; the scrollbar up arrow sits at this row's right edge. }
   FillRect(1, TITLE_ROW, COLS, TITLE_ROW, 32, AT_BG);
   PutCell(1, TITLE_ROW, G_NW, AT_TEXT);
   for c := 2 to FRAME_RCOL-1 do PutCell(c, TITLE_ROW, G_H, AT_TEXT);
@@ -2362,9 +2287,8 @@ var
   visH, total: Integer;
   thumbTop, thumbLen: Integer;
 begin
-  { EDIT look: shaded crosshatch track ($B2) + solid proportional thumb
-    ($DB) in the scrollbar column; the up/down arrows live on the border
-    rows (DrawTitleBar / DrawBottomBorder), EDIT-style. }
+  { EDIT look: crosshatch track + proportional solid thumb in the scrollbar
+    column; up/down arrows live on the border rows. }
   visH  := EDIT_BOTTOM - EDIT_TOP + 1;
   total := Length(Lines);
   thumbTop := 0;
@@ -2441,9 +2365,8 @@ function FormatPos: string;
 var s: string;
   v, i: LongInt;
 begin
-  { Build the fixed "NNNNN:NNN" field digit by digit. The old version went
-    through IntToStr + PadLeft, which allocated and copied a new string per
-    digit - measurable on an 8088, and this runs on every keystroke. }
+  { Builds "NNNNN:NNN" digit by digit: IntToStr + PadLeft allocated a new string
+    per digit, and this runs on every keystroke. }
   SetLength(s, 9);
   v := CurLine + 1;
   for i := 5 downto 1 do
@@ -2479,9 +2402,8 @@ begin
   begin
     { Left-aligned and SHORT: the status row is 80 cols with line:col at col 72, so the whole readout
   must fit ~68 chars. Never put an unmeasured CPU baseline here; tick timings are machine-relative. }
-    { Sequential appends throughout. A 22-operand `+` chain compiled to one
-      _fpc_ansistr_concat_multi_ call; that helper is 1,167 B and unlinks only
-      when NO multi-way concat is left anywhere in the program (rules.md T9). } 
+    { Sequential appends: a long `+` chain compiles to _fpc_ansistr_concat_multi_,
+      a 1,167 B helper that stays linked if any multi-way concat remains. }
     center := 'bt';
     center := center + IntToStr(BootMs div 10);
     center := center + ' tp';
@@ -2561,8 +2483,7 @@ var
   s: string;
   a: Byte;
 begin
-  { one PutStr and two appends instead of a 3-operand concat duplicated across
-    both branches (rules.md T9) } 
+  { One PutStr and two appends, not a 3-operand concat (helper stays linked). }
   if active then a := AT_TEXT else a := AT_INV;
   s := '< ';
   s := s + cap;
@@ -2657,9 +2578,8 @@ begin
   DrawBox(20, 8, 60, 16, AT_INV);
   for r := 0 to High(txt) do
     PutStr(24, 10+r, txt[r], AT_INV);
-  { IntToStr, not Str(): this was the only Str() call in the program, and
-    Str() pulls the RTL value-to-string machinery. Two appends, never a
-    3-operand `+` chain (rules.md T9). } 
+  { IntToStr, not Str(): this was the program's only Str() call and Str() pulls
+    the RTL value-to-string machinery. Two appends, never a `+` chain. }
   vs := APP_VERSION + ' build ';
   vs := vs + IntToStr(APP_BUILD);
   PutStr(24, 11, vs, AT_INV);
@@ -2777,10 +2697,8 @@ end;
 procedure RunBench;
 var i: Integer; j: LongInt; t0, dt: LongInt;
 begin
-  { The measurement must be of the SHIPPING path: PerfOn itself forces the
-    status line to redraw every frame and the perf readout builds ~60 strings,
-    which is why build 11/12 measured 170 ms for a keystroke. Off during the
-    benches, back on to display them. }
+  { PerfOn forces a status redraw and builds ~60 strings per frame, so the
+    benches run with it off and turn it back on only to display results. }
   PerfOn := False;
   PerfPhases := False;
   { CPU baseline: 50,000 adds of a 21-instruction/60-byte fetch-bound loop =
@@ -2836,7 +2754,7 @@ begin
   end;
   dt := BiosTicks - t0;
   BenchFull := TicksToMs10Per(dt, 30);
-  { 6. idle frame: nothing dirty anywhere (should be ~0 since build 11) }
+  { 6. idle frame: nothing dirty anywhere, so this should read ~0. }
   t0 := BiosTicks;
   for i := 1 to 400 do RenderAll;
   dt := BiosTicks - t0;
@@ -2850,7 +2768,6 @@ begin
   RenderAll;
 end;
 
-{ ============================ actions ============================ }
 function MenuHotKey(sel, idx: Integer): Char;
 begin
   if sel = 0 then
@@ -3108,9 +3025,8 @@ begin
   end;
 end;
 
-{ Menu bar active, no dropdown (EDIT's Alt state): Left/Right move between
-  menus, Down/Enter opens the highlighted menu, Esc/F10/Alt leaves the bar,
-  Alt+letter opens or executes as usual. } 
+{ Menu bar active with no dropdown (EDIT's Alt state): Left/Right move between
+  menus, Down/Enter opens, Esc/F10/Alt leaves, Alt+letter opens or executes. }
 procedure HandleMenuBarKey;
 var c: Char;
 begin
@@ -3181,24 +3097,17 @@ begin
   InAbout := False;
 end;
 
-{ ============================ main ============================ }
-
 var
   i: Integer;
   r: Integer;
   BootTicks: LongInt;
   IsFileArg: Boolean;
 begin
-  { First act of the program: start the boot timer, using the BIOS tick word
-    (54.9 ms resolution - INT 1Ah does not work on this BIOS). Everything the
-    user perceives as "the app takes forever to start" that is NOT the floppy
-    read (which happens before we get control) is measured here: RTL init,
-    InitVideo probes, the first full paint. Shown with /P. }
+  { Boot timer starts as the first act, from the BIOS tick word; covers RTL
+    init, InitVideo probes and the first paint (shown with /P). }
   BootTicks := BiosTicks;
-  { Video override switches: MARKIT [/M | /C] [/P] [FILE]
-    /M force mono mode 7, /C force color mode 3 - escape hatch for adapters
-    the INT 11h equipment bits misclassify (CGA+mono combo cards etc.).
-    /P perf overlay: per-frame PIT timing in the status line + boot time. }
+  { Usage: MARKIT [/M | /C] [/P] [FILE]  --  /M force mono mode 7, /C force
+    color mode 3, /P perf overlay (per-frame PIT timing + boot time). }
   for i := 1 to ParamCount do
     if (ParamStr(i) = '/M') or (ParamStr(i) = '/m') then
       ParamForceMono := True
