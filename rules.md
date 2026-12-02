@@ -148,10 +148,23 @@ credits; column-exact horizontal scrolling; the corrected h-scrollbar arrow glyp
 (tab stop 0/2/4/6/8, default 8, per-run, not persisted); and the EDIT-style **open frame** — no bottom
 border row, no right border column, text area 21 rows × 78 cols instead of 20 × 77, and the **T34 overlay
  dead-pixel fix**; and **T35, the `IntToStr` truncation** (renamed to `Int16ToStr`, the two
- counter sites moved to `IntToStrLocal`). Current test binary **158,532 B**, DGROUP `0x946A` = **37,994 B**
- (the byte figure previously printed here as 38,002 was a bad hex→decimal conversion of the same `0x946A`),
- against the 512 KB ceiling (T34 cost +146 B / +2 B; T35 cost **+16 B / DGROUP unchanged**;
- comparison warnings 0, the 3 deliberate NEW/DISPOSE hints, 8,520 lines compiled).
+ counter sites moved to `IntToStrLocal`); and **Phase 1 — the table-driven 4-menu bar and the Edit menu
+shell** (`MenuDefs` + flat `MenuTxt`/`MenuDescs`/`MenuHot` tables replace every `MenuSel` selector chain;
+bar order **File Edit Options Help**; `Alt+E` opens Edit, which costs Export HTML its `Alt+` shortcut by
+design; Edit = `Undo U · Redo R · Cut X · Copy C · Paste V`, all **disabled** and drawn `AT_DIM`, navigable
+but executing nothing; a disabled item's status row reads `Not available yet`). `AT_DIM` was dead code and
+is now **`$78` on both paths** — dim on the `AT_INV` field, the only surface it is drawn on. Current test
+binary **159,172 B**, DGROUP `0x961A` = **38,426 B** (27 KB headroom under the 64 KB segment limit)
+(the byte figure once printed here as 38,002 was a bad hex→decimal conversion of the same `0x946A`),
+against the 512 KB ceiling (T34 cost +146 B / +2 B; T35 cost **+16 B / DGROUP unchanged**; Phase 1
+**+640 B / +432 B DGROUP**, almost all RODATA for the new labels and descriptions; comparison warnings 0,
+the 3 deliberate NEW/DISPOSE hints, 8,577 lines compiled).
+**Verified on target (container, DOS 3.30):** four captions at cols 1/8/15/right; `Alt+E` opens Edit;
+attribute readback of video memory confirms `Redo/Cut/Copy/Paste` = `$78` while the selected `Undo` = `$07`
+and the armed caption = `$07`; Enter on a disabled item runs nothing, keeps the menu open and shows
+`Not available yet`; ←/→ wraps across all four; `Alt+F`/`Alt+O`/`Alt+H`, the Tabs flyout (commit shows
+`Tab stop: 2`, label `Tabs (2)`), F10 arm/toggle and `Alt+F`→`X` clean exit all still work; native gates
+**652/652** and the corpus **IDENTICAL**.
 
 ### Batch 9 — the VM / hardware pass — **PARKED 2026-12-02: agent host control withdrawn**
 **Start cold:** read `docs/harness-86box.md` first — loop, capture trap, injection rules, **image budget**
@@ -289,16 +302,14 @@ T30/T31/T32 are items inside it — a full pass closes them.
   EDIT.COM / typed characters never arrive" note was wrong. A keystroke-rate comparison still needs a VM.
 
 ### Deferred — needs a fresh decision before any work
-* **T33 — no clipboard: no selection model, no Cut/Copy/Paste, no Edit menu.** Verified in source
-  2026-12-02: the DOS front-end has no selection/mark/anchor concept and no clipboard of any kind; the menus
-  are File (`New · Open… · Save · Save As… · Export HTML… · Exit`) and Help (`Help · About`) only. Implied by
-  commitments already in this file ("open `.md` from other apps", "native-feel keyboard **and** mouse") but
-  it had no to-do item. **Scope to be decided, not assumed here:** selection in the shared engine
-  (Shift+arrows / Shift+Home-End, mouse drag) · clipboard store (in-memory, optionally a `CLIPBOARD.TXT`
-  for interop) · keys **Ctrl-C / Ctrl-X / Ctrl-V** (free — see T32) and/or the classic DOS aliases Shift+Del
-  / Ctrl+Ins / Shift+Ins · a new **Edit** menu. The selection model is engine work testable natively and in
-  the container; only the modifier bindings need a VM. **Candidate for the next work item now that the VM
-  pass is parked.**
+* **T33 — no clipboard: no selection model, no Cut/Copy/Paste.** **The Edit menu itself shipped as a shell
+  in Phase 1 (2026-12-02)** — five disabled, dimmed, navigable items with `U R X C V` hints; `MenuIsEnabled`
+  is the single gate to flip as each capability lands. What is still missing: selection in the shared
+  engine (Shift+arrows / Shift+Home-End, mouse drag) · clipboard store (in-memory, optionally a
+  `CLIPBOARD.TXT` for interop) · the keys **Ctrl-C / Ctrl-X / Ctrl-V** (free — see T32) and/or the classic
+  DOS aliases Shift+Del / Ctrl+Ins / Shift+Ins. The selection model is engine work testable natively and in
+  the container; the modifier bindings are **container-testable** (see *Harnesses*), so only the BIOS-level
+  re-confirmation needs a VM.
 * **T22 remaining options** — the Options menu itself **shipped** 2026-12-02 with `Tabs` as its first
   setting. What is left of T22: colour schemes, WYSIWYG view, undo/redo, find/replace.
   **The per-step RAM/perf measurement that gated undo is DONE (Phase 0, 2026-12-02).** With a document

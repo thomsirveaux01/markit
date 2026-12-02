@@ -44,7 +44,14 @@ shutdown procedure is in `rules.md`.
 - **Boot with `bash /root/bootc.sh`** — it waits for `Z:`, mounts C: with the right geometry, verifies
   "Drive number 2 mounted", retries, and issues `boot -l c`. It is **not executable**: run it through `bash`
   (`Permission denied` otherwise). Its closing echo names a stale test program; ignore the wording. Use
-  `boot.sh` instead when A: is wanted too. **Reboot cycle:** `POST /control/shutdown` → ~8 s → confirm no
+  `boot.sh` instead when A: is wanted too. **⚠ Run it ONLY on a freshly-started DOSBox sitting at the `Z:`
+  prompt.** If the guest is already booted it never sees `Z:`, and after its wait it **types the `mount`
+  commands as keystrokes into whatever is in the foreground** — measured 2026-12-02: a detached `bootc.sh`
+  fired three `mount c /dos/322-raw.img …` lines into a running MARKIT, which typed them into the open
+  document (3 lines + Enters, cursor at 4:1). That looks exactly like a startup-paint bug and is not one.
+  Its log is empty because stdout buffers until it exits, so `ps` shows nothing by the time you look.
+  If a screen shows unexpected echoed text, rule out a stray `bootc.sh` before believing the app.
+- **Reboot cycle:** `POST /control/shutdown` → ~8 s → confirm no
   non-`Z` dosbox row → `container exec -d dosbox-test /root/start-stack.sh` → token reappears in 10–40 s →
   `bash /root/bootc.sh`. It can stall at "Booting from drive C…" on the first try after a fresh stack: shut
   down cleanly and repeat.
