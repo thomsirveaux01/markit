@@ -64,6 +64,9 @@ immediately before a deploy**.
       nothing.
    The probe tells them apart: backlog > 0 ⇒ the guest fell behind (fix the consumer); backlog = 0 with a
    short count ⇒ the host never delivered (fix the sender).
+   **That byte-exact table was measured typing at the DOS prompt.** Typing into an in-app *text field*
+   double-delivered once (`saved1.md` arrived as `saved1.mded1.md`), so read the field back on screen before
+   submitting anything that writes a file.
 
    **Key codes (`tools/vmprobes/ty.sh`):** `a`=0 `b`=11 `c`=8 `d`=2 `e`=14 `f`=3 `g`=5 `h`=4 `i`=34 `j`=38
    `k`=40 `l`=37 `m`=46 `n`=45 `o`=31 `p`=35 `q`=12 `r`=15 `s`=1 `t`=17 `u`=32 `v`=9 `w`=13 `x`=7 `y`=16
@@ -148,7 +151,7 @@ labels `MKTEST_A`..`MKTEST_D`, **10 files each**: `MARKIT.EXE` (current build), 
 `GFMREF.MD`, `ENT3.MD`, `BIG.MD`, `U2049.MD`, `README.TXT`, `KEYRATE.EXE`, `HWPROBE.EXE`. **Only the volume
 label differs** — contents are identical, so which disk sits in which VM doesn't matter; identify a VM by its
 **window title**, not the disk label. Guest writes land on the disk that ran (`mktest-D.DSK` holds
-`SAMPLE.HTM` + `U2049.HTM` from the last export run) — the expected mtime/md5 divergence below, not corruption. Gitignored (binaries, not source); `.DSK` is gitignored at `.gitignore:21`, so an image is its
+`SAMPLE.HTM` + `U2049.HTM` + `SAVED1.MD` from the last export and Save As runs) — the expected mtime/md5 divergence below, not corruption. A/B/C share one volume serial (they were copied from a single image) and `mktest-D` has its own, so the serial identifies an image but does **not** prove contents match — compare `MARKIT.EXE` md5 for that. **Read an image with `mdir` in full**: piping it through `tail` once cut the label/serial header and manufactured a "the volume label is gone" false alarm. Gitignored (binaries, not source); `.DSK` is gitignored at `.gitignore:21`, so an image is its
 own only record — keep its md5 and `MARKIT.EXE` size with each build. `mktest.DSK` (the old shared disk) is
 superseded by the four: leave it alone.
 **Identify a test floppy by volume label and `MARKIT.EXE` size, never by About** — `APP_BUILD` increments
@@ -160,12 +163,40 @@ request if hand-testing needs an unambiguous About string; never silently.
   (`KEYRATE`'s `KR.TXT`) get back out. Never `mcopy` into an image a VM has open, including the deploy image.
 - **A guest write changes the host image file**, so after a run its md5 no longer matches its siblings —
   expected, not corruption. Identify which image a VM used by **mtime**, then read it.
+- **`General failure reading drive A` / `Abort, Retry, Fail?` is usually the stale directory cache of a
+  running VM, not a damaged disk** — relaunching the VM cleared it in the one case seen. Never conclude an
+  image is corrupt from a single A/R/F, and never leave a VM parked at that prompt: it swallows the next burst.
 - **Never write or re-encode a VM disk.** A `qemu-img` raw→vpc round-trip once changed a disk's container
   geometry and 86Box refused the disk: **no VPC round-trips, ever.** Deliver test builds on the scratch
   floppy. If repairing a VM disk looks necessary, **stop and ask the user** — VM disks and their backups are
   the user's.
 
+## T29: what the four agent machines actually report (measured 2026-12-02, `HWPROBE`)
+| machine | INT 11h `AX` | INT 10h `AH=0Fh` | INT 10h `AX=1A00` | BDA `40:63` | clock ticks A / B | refresh |
+|---|---|---|---|---|---|---|
+| mono (MDA, DOS 3.30) | `447D` | mode `07` | `AL=1A00 BX=0000` (echoed) | `$3B4` | 100 / 122 | 49 Hz |
+| CGA (DOS 3.30) | `446D` | mode `03` | `AL=1A00 BX=0000` (echoed) | `$3D4` | 100 / 121 | 60 Hz |
+| EGA (DOS 6.22) | `446D` | mode `03` | `AL=1A00 BX=0000` (echoed) | `$3D4` | 99 / 116 | 60 Hz |
+| VGA (DOS 6.22) | `446D` | mode `03` | **`AL=001A BX=0008`** (answered) | `$3D4` | 31 / 39 | 70 Hz |
+
+* **The equipment word discriminates nothing here**: CGA, EGA and VGA all return `446D`, and the video field
+  (AL bits 4–3) reads `11b` on all four including the colour ones. MDA differs only in bit 5 (`$10`), a
+  reserved bit — keying on it would be wrong off these machines.
+* `AH = $44` on all four, which is why `MonoAdapter` (`(AH and $30) = $30`) and `EgaPlusAdapter`
+  (`(AH and $08)`) are **measured dead**, not merely suspect.
+* What does discriminate: **BDA `40:63`** (`$3B4` mono vs `$3D4` colour), and **`AX=1A00` answered with
+  `BX ≠ 0` ⇒ VGA-class** — mono/CGA/EGA echo the call back unchanged (IRET stub, so `AL` still reads `1A00`).
+* **Not yet measured:** the `IBM RUNTIME CONFIG` @ `F000:AA55` signature `EgaVgaRom` relies on — `HWPROBE`
+  never reads it. Measure it before rewriting either adapter test.
+* `BDA 40:84` (rows−1) read `0000` on both DOS 3.3 machines and something unreadable (`0E18`/`1018`?) on the
+  DOS 6.22 pair — **unresolved: re-measure, do not record it.**
+* The `HWPROBE.EXE` on the four floppies predates the `0859401` fix: blank `Hz=` (the LongInt overflow) and
+  the old field name `BDA_10_kbdlen`. The tick counts are still valid; rebuild and re-stage for Hz.
+
 ## What the loop can prove
-Adapter rendering and mode set/restore (CGA and VGA so far — **EGA and mono have never been exercised**),
-bare-Alt menu behaviour, plain Save writing correct bytes to B:, clean exit restoring a normal prompt, and
-keyboard injection at measured rates.
+Adapter rendering and mode set/restore on **CGA, VGA and EGA** (mono MARKIT rendering has still never been
+run — that VM has only ever had `dir`/`hwprobe` typed into it), bare-Alt menu behaviour, `Alt+F`, Help→About,
+the Save As browser, plain Save writing correct bytes to B:, Save As writing a file to A:, clean exit
+restoring a normal prompt, and keyboard injection at measured rates.
+**Focus position, selection and any other attribute-only state cannot be judged from OCR** — those still need
+a pixel view (see *Image budget*).

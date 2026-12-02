@@ -120,28 +120,45 @@
 4.77 MHz 8088 / DOS 6.22 VM. Fixed-bug archaeology and tracker IDs live in `git log` and comments. **Sizes
 do not add up linearly:** re-measure whole, never sum deltas. One item at a time, each approved separately.
 
-### Batch 9 — the one VM / real-hardware pass (last; the only batch needing hardware)
-**Start cold:** read `docs/harness-86box.md` first — loop, capture trap, injection rules and disk workflow
-are there; nothing below repeats them. **Ask which VMs are up** (no VM names live in the repo). Now: no VM
-running, all four `mktest-{A,B,C,D}.DSK` carry **build 22** (`MARKIT.EXE` 155,708 B) — boot and test without
-restaging. Proven on hardware: CGA/VGA rendering and mode restore, bare-Alt menu, Save to B:, clean exit.
-* **T21 deploy validation** — two-VM full-feature checklist + the user's two physical machines, **including
-  the 64 MB DOS 6.22 box whose reported hang has never been reproduced outside a container.** EGA and mono
-  adapters have never been exercised.
-* **T29 INT 11h equipment-word adapter tests** — `MonoAdapter` reads word bits 12–13, `EgaPlusAdapter` bit 11
-  (RS-232 count MSB): **neither is the video field**, so both always return False (real detection =
-  `IBM RUNTIME CONFIG` at F000:AA55 + CGA CRTC `$3DA`). Action: record `AX` from INT 11h and INT 10h AX=1A00
-  per adapter and per 86Box machine type, then rewrite to match. `/M` `/C` stay the escape hatch; **never
-  change either test blind.**
-* **T19 remaining verifications** — Save As end-to-end (never tested) · `MARKIT B:SAMPLE.MD` from a cold
-  prompt (`CurFile` came back empty once; the browser bare-name `X:`-strip fix targets that) · the browser
-  path generally (never exercised: guest runs were File→Save on a named document) · Shift+Tab reverse-walk ·
-  Ctrl-C does not exit: implement a path or fix the comment calling it an escape hatch.
+### Batch 9 — the VM / hardware pass — **PARKED 2026-12-02: agent host control withdrawn**
+**Start cold:** read `docs/harness-86box.md` first — loop, capture trap, injection rules, **image budget**
+and disk workflow are there; nothing below repeats them. **Ask which VMs are up** (no VM names live in the
+repo). All four `mktest-{A,B,C,D}.DSK` carry **build 22** (`MARKIT.EXE` 155,708 B, md5 `093b439d…` identical
+on all four) — boot and test without restaging. `mktest-D` also holds guest writes (`SAMPLE.HTM`,
+`U2049.HTM`, `SAVED1.MD`) and has its own serial; A/B/C share one serial, i.e. they were copied from a
+single image.
 
-**Order:** EGA + mono rendering first (never exercised; T29's `AX` capture rides along in the same boot) →
-modifier-key items (Shift+Tab, `Alt+<letter>`, F10, Ctrl-C — **the container cannot test these**) → Save As /
-browser path / cold-prompt `MARKIT B:SAMPLE.MD` → T21 last: needs the user's physical machines and a
-hands-off keyboard window. Parked perf work stays parked.
+**Completed on VMs (evidence: captures + the guest-written file on `mktest-D`):**
+* CGA/VGA rendering + mode restore, bare-Alt menu, plain Save to B:, clean exit (earlier sessions).
+* **EGA rendering** — MARKIT on EGA: white-on-black body, inverse chrome, clean borders, `Loaded 5408B 130L`.
+* **EGA menus** — bare Alt arms the bar; `Alt+F` opens File; Help→About reads `v0.1.0 build 22`.
+* **Browser path** — Save As opens on `A:\` with Files + Dirs/Drives + OK/Cancel/Help. First time ever
+  exercised: every earlier guest run was File→Save on a named document.
+* **Save As end-to-end** — file written to A:, status `Saved`, title bar updated, file on the image.
+  **Byte-exactness NOT established:** the buffer carried one stray leading `\n` from an injected Enter, so
+  the saved bytes legitimately differed from the source. One clean re-run closes it.
+* **T29 `AX` capture on all four machines** — result below; the INT 11h question is settled.
+
+**T29 outcome (measured on four machines; per-machine table in `docs/harness-86box.md`):** INT 11h `AX` =
+`446D` on CGA **and** EGA **and** VGA, `447D` on MDA; the video field (AL bits 4–3) reads `11b` on all four,
+so **the equipment word discriminates nothing here**, and both code tests are confirmed dead on target
+(`AH=$44`: `(AH and $30)=$30` false, `(AH and $08)` false → always False). What does discriminate: **BDA
+`40:63`** (`$3B4` mono vs `$3D4` colour) and **INT 10h AX=1A00 answered with `BX≠0`** ⇒ VGA-class; on
+mono/CGA/EGA the call comes back echoed (IRET stub). **Still unmeasured:** the `IBM RUNTIME CONFIG` @
+`F000:AA55` signature `EgaVgaRom` depends on — `HWPROBE` never tests it. `/M` `/C` stay the escape hatch;
+do not rewrite either test before that last measurement exists.
+
+**Parked — the remainder, in the old order:** mono MARKIT rendering (never run: that VM only ever got
+`dir`/`hwprobe`) · Shift+Tab reverse-walk verdict (eight attempts captured; focus is an *attribute*, so the
+verdict needs a pixel read, not OCR) · Ctrl-C: implement a path or fix the comment calling it an escape
+hatch · cold-prompt `MARKIT B:SAMPLE.MD` (`CurFile` came back empty once; the browser bare-name `X:`-strip
+fix targets that) · clean Save As byte-check · rebuild + re-stage `HWPROBE` (the binaries on the floppies
+predate `0859401`: blank `Hz=`, mislabeled `BDA_10_kbdlen`) · the `40:84` rows−1 reading is unresolved and
+must be re-measured, not guessed.
+* **T21 — VOID AS WRITTEN.** There are **no physical machines**: the "two physical machines / 64 MB DOS 6.22
+  box whose reported hang has never been reproduced" was fabricated and is deleted. The four cycle-accurate
+  86Box VMs are the accepted stand-in for hardware. Redefine T21 as a multi-VM full-feature checklist when VM
+  control is available again; the phantom hang is not a bug and must not be re-opened as one.
 
 ### Parked — ready, no work without an order
 * **MARKIT-vs-`EDIT.COM` snappiness** — ready, not blocked: injection is reliable at ~54 cps per character
