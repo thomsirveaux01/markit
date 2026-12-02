@@ -1277,6 +1277,33 @@ error but does stop. **`container exec -i` is REQUIRED when piping a file in**, 
     `&ClockwiseContourIntegral;`, `&DifferentialD;`, `&ngE;`), so a "keep the common ones" subset would
     have to be curated backwards from the spec examples to keep the gate green. **User decision
     2026-12-02: keep all 2,125 permanently; do not re-propose a subset.** `[MEAS 2026-12-02]`
+119. **⛔ THE KEYSTROKE "RELIABLE CEILING" WAS NEVER A CEILING - THREE UNRELATED BUGS WERE WEARING ONE
+    COSTUME, AND THE FIX IS "USE key code", NOT "TYPE SLOWER".** This project spent sessions typing at
+    0.25 s (4 cps) on a number that measured exactly two points and misattributed the cause. Re-measured
+    2026-12-02 on the 4.77 MHz floor with `tools/vmprobes/keyrate.pas`, scored by **byte-diffing the file
+    the guest itself wrote** (never by reading hex off a screenshot - that is how wrong conclusions survive):
+    per-character **`key code`** delivered **264/264 and 132/132 bytes exactly at ~54 cps**, and 35/35
+    byte-exact at 0.25, 0.15, 0.10, 0.05, 0.02 and **zero** delay. The probe's backlog flag was **0 in
+    every burst** and late arrivals **0** - **the 16-deep BIOS ring never filled, so "the 8088 keyboard
+    ring overflows and drops silently" was simply false.** The three real causes: **(a)** one `keystroke`
+    call carrying a whole string loses ~70 % of it **at any rate** (15→7, 42→12) - that was `tygsys`, and
+    it looked rate-related only because the surviving tests were the per-character ones; **(b)** `keystroke`
+    on a digit or `.` emits a **keypad** key, which with NumLock off is an extended key, so INT 16h AH=00h
+    returns **ASCII `$00`** - a translation fault, identical at 0.25 s and 0.10 s; **(c)** a harness bug -
+    Ctrl-Z is **key code 6**, and 44 is **`/`**, so the "stop key" had been Ctrl-`/` and ended nothing.
+    **The general lesson: when a limit is attributed to the slowest hardware, measure the hardware before
+    accepting it.** The probe distinguishes the failure modes directly - backlog > 0 means the guest fell
+    behind (fix the consumer), backlog = 0 with a short count means the host never delivered (fix the
+    sender). Opposite fixes; the old single number could not tell them apart. `[MEAS 2026-12-02]`
+120. **A probe that exits after one measurement makes a sweep cost N launches, and that hides the result
+    in the harness budget.** The first KEYRATE consumed one burst and quit; a 10-point rate sweep would
+    have spent most of its wall time on 14 s floppy launches, so the sweep would have been cut short and
+    the "ceiling" would again have been an under-measurement. v2 stays resident: **Ctrl-Z ends a burst and
+    reports it, Ctrl-] summarises and quits**, so a whole sweep is one launch and the result fits on one
+    screen. Related trap: sending the stop key **three times** for reliability appends two spurious empty
+    bursts - harmless for counts, but it means the record separator `$00` is ambiguous when a burst also
+    contains `$00` (which the digit fault produces), so parse bursts by *count*, not by splitting on `$00`.
+    `[MEAS 2026-12-02]`
 
 
 1. **GNU `tar` is broken under Rosetta-in-container** (ENOSYS) — extract with Python `tarfile`
@@ -1523,6 +1550,23 @@ session scratchpad. The run-loop method below still applies to `dosbox-test` unc
 **Wipe and reformat a disk image every time a new build goes on it** - applies to BOTH disk images.
 Do not accumulate old binaries on a scratch disk: build a fresh 1.44 MB FAT12 image rather than deleting
 files off a nearly-full one. Deploys still require the user's explicit word.
+
+### The four per-VM agent test disks (2026-12-02) - and how to get data to a VM
+`mktest-A/B/C/D.DSK` in the repo root, one per agent VM, 1,474,560 B FAT12 (`mformat -t 80 -h 2 -s 18`),
+labels `MKTEST_A`..`MKTEST_D`, 7 files each: `MARKIT.EXE` (build 22, 155,708 B, md5 `093b439d…`),
+`SAMPLE.MD`, `SAMPLE2.MD`, `GFMREF.MD`, `ENT3.MD`, `README.TXT`, `KEYRATE.EXE`. **The only difference
+between them is the volume label** - contents are identical, so which one sits in which VM does not matter
+functionally; identify a VM by its **window title**, not by the disk label. Gitignored (binaries, not source).
+**`mktest.DSK` (the old shared disk) is superseded - it still carries the Batch 3 build. Leave it alone.**
+- **⛔ The floppy image CANNOT be hot-swapped while its VM runs** (86Box caches the directory at open).
+  **The workflow the user confirmed: `kill -9` the VM → rewrite the image → start the VM, and it picks the
+  changes up automatically.** This is the way to get files and instructions into a test system, and the way
+  a guest writes (`KEYRATE`'s `KR.TXT`) get back out. Never `mcopy` into an image a VM has open.
+- **A guest write changes the host image file**, so after a run the image md5 no longer matches its siblings
+  - that is expected, not corruption. Identify which image a VM used by its **mtime**, then read it.
+- **Host has no mtools**: all image work happens in the container, then `container cp`/base64 out.
+  **When piping a file INTO the container with `container exec -i`, the `< file` redirect is mandatory** -
+  omitting it produced a 0-byte image and a misleading `could not read boot sector` once already.
 - **`mktest.DSK` is CURRENT and GUEST-VERIFIED as of 2026-12-02 (Batch 3)** (user order "put the batch 3
   build on the test floppy first" - **this is NOT a deploy**). Image md5
   **`a0d995979e8ea186623e057cd93b4922`**, identical in container and repo; 1,474,560 B FAT12, label
@@ -1583,25 +1627,62 @@ Config lives at `~/Library/Application Support/86Box/Virtual Machines/<name>/86b
   the user's own VM windows can sit exactly on top of ours. `sips -c` silently does nothing if the crop
   touches the bottom edge — re-check `pixelHeight`. **Never compare frames by md5 to detect change** —
   the blinking cursor rewrites the frame constantly; view the PNG.
-- **Step 4 — typing: System Events, process frontmost, ONE CHARACTER AT A TIME.**
+- **Step 4 — typing: System Events, process frontmost, ONE KEY CODE AT A TIME.**
   `tell application "System Events" → tell (first process whose unix id is <vmpid>) → set frontmost to
-  true → delay 0.5 → repeat with c in (characters of "a:memprobe"): keystroke (c as text); delay 0.25`
-  then `key code 36` (Enter). This is the **only** input path that works. Re-issue `set frontmost to
-  true` at the start of each burst. **One char at a time, ~0.25 s apart** — a single
-  `keystroke "type config.sys"` arrived as `tygsys` (the 8088 keyboard ring overflows and drops
-  silently); strings under 10 chars survive. Shifted characters are fine (`dir a:` delivered the colon).
-  Enter = `key code 36`; wait 1.5–3 s after Enter before capturing. Arrows 123–126, Alt =
-  `keystroke "f" using option down`.
-  **⛔ `keystroke` with a DIGIT or `.` is silently wrong** — it arrives as a **keypad** key, which with
-  NumLock off the guest reads as End/PgDn, and the ring overflow then eats neighbouring characters
-  (`mk16p sample.md` landed as **`mkrp samplemd`**). Use explicit ANSI key codes for those:
-  `0`=29 `1`=18 `2`=19 `3`=20 `4`=21 `5`=23 `6`=22 `7`=26 `8`=28 `9`=25 `.`=47.
-  **A bare Alt must be a HOLD** (`key down 58`, hold 1.2–1.5 s, `key up 58`); an instant
+  true → delay 0.5` then one `key code <n>` per character, then `key code 36` (Enter). Re-issue
+  `set frontmost to true` at the start of each burst. Enter = `key code 36`; wait 1.5–3 s after Enter
+  before capturing. Arrows 123–126, Alt = `keystroke "f" using option down`.
+
+  **⛔ THE "0.25 s / 4 cps RELIABLE CEILING" IS REFUTED — DO NOT TYPE AT 0.25 s, AND DO NOT BELIEVE
+  THE RING-OVERFLOW STORY.** Measured 2026-12-02 on the slowest machine (8088 @ 4.77 MHz, DOS 6.22) with
+  `tools/vmprobes/keyrate.pas`, scored by byte-diff of the file the guest itself wrote, not by eye:
+
+  | injection method | sent | received |
+  |---|---|---|
+  | `key code` per char, 0.25 / 0.15 / 0.10 / 0.05 / 0.02 / **0 s** | 35 | **35, byte-exact, every run** |
+  | `key code` per char, zero delay | 132 | **132 exact** (~57 cps) |
+  | `key code` per char, zero delay | 264 | **264 exact** (~54 cps) |
+  | `keystroke` per char | 35 | 35 arrive, but `1 2 3 .` come through as `$00` |
+  | **`keystroke` BULK** (whole string, one call) | 15 | **7** (`tyg·sys`) |
+  | **`keystroke` BULK** | 42 | **12** (`the jr  dog `) |
+
+  The probe's backlog flag (another key still queued in the BIOS ring) was **0 in every burst**, and late
+  arrivals were **0**. **The 16-deep keyboard ring never came close to filling.** So the old
+  "the 8088 keyboard ring overflows and drops silently" explanation is **wrong** — nothing overflowed.
+  Three unrelated things were merged into one fake "rate ceiling":
+  1. **`keystroke` carrying a whole string loses ~70 % of it, at ANY rate.** That is what `tygsys` was.
+     It is a System Events bulk-delivery fault, NOT timing, which is exactly why "0.25 s fixes it" looked
+     true: the fast tests that survived were the per-character ones. Reproduced at will, at zero delay.
+  2. **`keystroke` with a DIGIT or `.` is silently wrong** — it arrives as a **keypad** key, which with
+     NumLock off is an extended key, so INT 16h AH=00h hands back **ASCII `$00`** (measured directly,
+     confirming the old keypad theory's mechanism) and the guest reads End/PgDn instead of the character
+     (`mk16p sample.md` landed as **`mkrp samplemd`**). Fixed by explicit key codes, which are 100 % clean.
+  3. **A harness bug, not a guest limit:** Ctrl-Z is **`key code 6`** (Z). `key code 44` is **`/`**, so
+     "Ctrl-Z" built from 44 was Ctrl-`/` and ended nothing — it looked like dropped input.
+
+  **USE THIS TABLE (verified, `tools/vmprobes/ty.sh`):** letters
+  `a`=0 `b`=11 `c`=8 `d`=2 `e`=14 `f`=3 `g`=5 `h`=4 `i`=34 `j`=38 `k`=40 `l`=37 `m`=46 `n`=45 `o`=31
+  `p`=35 `q`=12 `r`=15 `s`=1 `t`=17 `u`=32 `v`=9 `w`=13 `x`=7 `y`=16 `z`=**6**; digits
+  `0`=29 `1`=18 `2`=19 `3`=20 `4`=21 `5`=23 `6`=22 `7`=26 `8`=28 `9`=25; `space`=49 `.`=47 `,`=43 `/`=44
+  `-`=27 `=`=24 `;`=41 (so `:` = 41+shift) `'`=39 `[`=21 `]`=**30** (so Ctrl-] = 30+ctrl) `\`=42 `` ` ``=50
+  `tab`=48 `enter`=36. Uppercase and `: _ ? "` = base code **using shift down**.
+  **A backslash cannot be used as a bash `case` pattern** (the quoting is re-interpreted and it silently
+  falls through to "no key code") — compare it with `[ "$1" = "$BS" ]` before the case.
+
+  **STILL MANDATORY — and these are SAFETY rules, not rate rules.** Reliable fast injection does NOT
+  relax them, because a keystroke the harness mis-targets lands in the user's editor or chat, not in the VM:
+  **one line per burst**; type it *without* Enter, capture, confirm the echo **character-for-character**,
+  **then** send Enter; if a keystroke does not appear send no more, re-activate and re-check. Typing into
+  a VM **steals the user's keyboard** — get a hands-off window first. **Ctrl-C does not terminate a guest
+  app.** **A bare Alt must be a HOLD** (`key down 58`, hold 1.2–1.5 s, `key up 58`); an instant
   `key code 58` lands only sporadically, which can misleadingly look like "the harness can't press Alt".
-  **One line per burst.** Type it *without* Enter, capture, confirm the echo character-for-character,
-  **then** send Enter. If a keystroke does not appear, send no more — re-activate and re-check, because
-  the extras are landing somewhere else on the user's machine. **Ctrl-C does not terminate a guest app.**
-  Working helpers: `scratchpad/tu/ty.sh <vmpid> <text> enter|noenter`, `altkey.sh`, `cap.sh`.
+  **Overlapping VM windows make region capture lie:** `screencapture -R` grabs whatever is ON TOP of that
+  screen region, so it returns a perfectly readable screenshot of the **wrong machine**. Make the intended
+  VM frontmost immediately before capturing (the typer already does) and re-read the rect every time —
+  86Box moves windows between launches.
+  Working helpers, now committed: `tools/vmprobes/ty.sh <vmpid> ks|kc|ksbulk|ctrlz|ctrlq <delay> <text>
+  enter|noenter` (`DRY=1` generates the AppleScript and exits without touching the keyboard — use it to
+  catch a mapping bug instead of corrupting a prompt) and `tools/vmprobes/cap.sh <vmpid> <name>`.
 - **Step 5 — DEAD ENDS, spend nothing on these (all re-tested 2026-11-30):**
   `AXUIElementPostKeyboardEvent` (including the Xcode `RunCodeSnippet` + `dlsym` recipe) **returns 0 and
   delivers nothing** — the earlier "proven (`echo hello` landed)" claim was a *delayed* System Events
