@@ -147,8 +147,11 @@ user's explicit word): Esc no longer quits; TAB is a real `$09` byte; `Yes/No/Ca
 credits; column-exact horizontal scrolling; the corrected h-scrollbar arrow glyphs; **Options ▸ Tabs**
 (tab stop 0/2/4/6/8, default 8, per-run, not persisted); and the EDIT-style **open frame** — no bottom
 border row, no right border column, text area 21 rows × 78 cols instead of 20 × 77, and the **T34 overlay
- dead-pixel fix**. Current test binary **158,516 B**, DGROUP `0x946A` = 38,002 B, against the 512 KB ceiling
-(T34 cost +146 B / +2 B; comparison warnings 0, the 3 deliberate NEW/DISPOSE hints, 8,514 lines compiled).
+ dead-pixel fix**; and **T35, the `IntToStr` truncation** (renamed to `Int16ToStr`, the two
+ counter sites moved to `IntToStrLocal`). Current test binary **158,532 B**, DGROUP `0x946A` = **37,994 B**
+ (the byte figure previously printed here as 38,002 was a bad hex→decimal conversion of the same `0x946A`),
+ against the 512 KB ceiling (T34 cost +146 B / +2 B; T35 cost **+16 B / DGROUP unchanged**;
+ comparison warnings 0, the 3 deliberate NEW/DISPOSE hints, 8,520 lines compiled).
 
 ### Batch 9 — the VM / hardware pass — **PARKED 2026-12-02: agent host control withdrawn**
 **Start cold:** read `docs/harness-86box.md` first — loop, capture trap, injection rules, **image budget**
@@ -241,22 +244,23 @@ settled by hand at the keyboard on 2026-12-02 -- they are bugs now, not open que
   on DOS 3.30: Esc from the Export browser, `File|New` over 3 typed lines, and closing Help all leave the
   text area completely clean.
 
-* **T35 — `IntToStr` silently truncates anything above 32,767 (the app's own helper, not the RTL).**
-  `dos/markit.pas:872` is `function IntToStr(n: Integer)`, and `Integer` is 16-bit signed on i8086, so the
-  argument truncates before the body ever sees it and the name shadows the LongInt overload. Measured on
-  target (`tools/vmprobes/itest.pas`): 415,448 → `22232`, 65,536 → `0`, 32,768 → a lone `-`. **No warning
-  is emitted for a variable argument**, so the comparison-warning gate cannot catch it. Not user-visible
-  today: `MaxDocBytes` = 32,767 bounds `Length(data)`/`Length(Lines)`, and the perf telemetry divides by 10
-  before printing — but `KeyCount` (the `/P` telemetry counter, declared `LongInt`) only ever climbs and
-  would go negative in a long session, and **raising the document ceiling — an explicitly deferred item —
-  breaks it immediately**.
-  **Do NOT blanket-widen the parameter to `LongInt`** — `LongInt` arithmetic is **emulated** on the 8086
-  (`fpc-dos` skill, measured: narrowing a hot path was +64 B smaller), so widening all 15 call sites buys
-  emulated 32-bit maths for `APP_BUILD`, `TabStop`, `AltSeen`, `FileErrCode` and the divide-by-10 telemetry
-  args, none of which can overflow. **Fix only the three sites that can exceed 32,767** — `Length(data)`
-  (:1571), `Length(Lines)` (:1573), `KeyCount` (:2597) — routing them to `cmarkutil.IntToStrLocal(LongInt)`,
-  which the link map confirms is **already in the binary**, so the targeted fix is near-cost-free. Leave
-  `IntToStr(Integer)` for the rest. Re-measure size either way; that is the only way to know.
+* **T35 — `IntToStr` silently truncated anything above 32,767. FIXED 2026-12-02, verified on target.**
+  `dos/markit.pas` declared its own `function IntToStr(n: Integer)`; `Integer` is 16-bit signed on i8086, so
+  a `LongInt` argument was truncated **at the call boundary** and nothing warned — the comparison-warning
+  gate fires on literal arguments only. Measured (`tools/vmprobes/itest.pas`): 415,448 → `22232`, 65,536 →
+  `0`, 32,768 → a lone `-`.
+  **Only two call sites could actually overflow, and proving that is the part worth keeping.** FPC declares
+  `Length(S): SizeInt` for strings **and** `Length(A): SizeInt` for dynamic arrays, and `SizeInt` is 16-bit
+  on this port — measured twice on target (`tools/vmprobes/szprobe.pas`: `SizeOf` = 2, and exact-width
+  overload resolution picks the 16-bit overload for `Length()` of both kinds, with declared-type controls
+  proving the oracle works). So `IntToStr(Length(data))` and `IntToStr(Length(Lines))` **could never
+  truncate**: the value cannot exist. They were on the fix list until measured.
+  **Fix applied:** the helper is renamed `Int16ToStr` (the misleading name *was* the trap — it also shadowed
+  the RTL's `IntToStr`, which is why a probe with only `uses Dos` fails to compile), and the two genuinely
+  unbounded counters — `AltSeen` and `KeyCount`, both `LongInt`, both `/P` telemetry — now go through
+  `cmarkutil.IntToStrLocal(LongInt)`, which the map shows was **already linked**, so no new helper. Net cost
+  **+16 B, DGROUP unchanged**. Verified on target: `Loaded 5408B 130L`, About `v0.1.0 build 22`, and the
+  telemetry counters climbing correctly (`a2 n=7`).
 
 ### T21 — full-feature pre-deploy checklist (REDEFINED 2026-12-02; blocked only on VM control)
 The old wording ("the user's two physical machines", "64 MB DOS 6.22 box whose reported hang has never been
@@ -452,6 +456,9 @@ when the `.EXE` would still fit, so **check headroom after any change that adds 
 only large shrinkable DGROUP consumer we own.
 
 **Measured i8086 / LARGE-model constants** (probe + map; docs give 32/64-bit values): `SizeInt` = **2** ·
+**`Length()` returns `SizeInt` for strings AND for dynamic arrays**, so on this port a string length or an
+array length **cannot exceed 32,767 by construction** — re-measured both ways (`tools/vmprobes/szprobe.pas`)
+·
 `Pointer`/`PtrInt` = **4** (far) · AnsiString header `TAnsiRec` = **8**, not 12 (the FPC wiki's "3
 pointerfuls / 24 B" is a 32/64-bit statement). The linked heap manager is the **tiny heap** (map has
 `REGISTERTINYHEAPBLOCK`, no `GrowHeap`), so a string of length L costs **`align(L + 13, 8)`** per allocation.

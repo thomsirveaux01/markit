@@ -6,7 +6,7 @@ program markit;
   renderer, EDIT-style chrome, HTML export via unit cmark. ASCII source; CP437 glyphs are #$xx. }
 {$mode objfpc}{$H+}
 
-uses Dos, cmark;
+uses Dos, cmark, cmarkutil;
 
 { [RBIL] = Ralf Brown's Interrupt List, https://fd.lod.bz/rbil/ }
 
@@ -869,7 +869,11 @@ begin
   BreakGuardOn := False;
 end;
 
-function IntToStr(n: Integer): string;
+{ 16-BIT ONLY, by contract. On i8086 `Integer` is 16-bit signed, so a LongInt argument is
+  truncated at the call boundary and NOTHING warns - the comparison-warning gate only fires on
+  literal arguments. Measured (tools/vmprobes/itest.pas): 415,448 -> `22232`, 32,768 -> a lone `-`.
+  Anything that can exceed 32,767 goes to `IntToStrLocal(LongInt)` in cmarkutil instead. }
+function Int16ToStr(n: Integer): string;
 var s: string; neg: Boolean;
 begin
   neg := n < 0; if neg then n := -n;
@@ -923,7 +927,7 @@ begin
   if t < 0 then t := 0;
   ms    := t div 1193;
   tenth := ((t mod 1193) * 10) div 1193;
-  Result := IntToStr(ms);
+  Result := Int16ToStr(ms);
   Result := Result + '.';
   Result := Result + Chr(48 + tenth);
 end;
@@ -944,7 +948,7 @@ end;
 
 function TenthStr(t10: LongInt): string;
 begin
-  Result := IntToStr(t10 div 10);
+  Result := Int16ToStr(t10 div 10);
   Result := Result + '.';
   Result := Result + Chr(48 + (t10 mod 10));
 end;
@@ -1487,7 +1491,7 @@ begin
     FIO_IO:
       begin
         Result := what + ': error ';
-        Result := Result + IntToStr(FileErrCode);
+        Result := Result + Int16ToStr(FileErrCode);
       end;
     FIO_MEM:    Result := what + ': not enough memory';
     FIO_NOSPACE: Result := what + ': not enough space on disk';
@@ -1568,9 +1572,9 @@ begin
   CurLine := 0; CurCol := 0;
   VScroll := 0; HScroll := 0;
   Modified := False;
-  StatusMsg := 'Loaded ' + IntToStr(Length(data));
+  StatusMsg := 'Loaded ' + Int16ToStr(Length(data));
   StatusMsg := StatusMsg + 'B ';
-  StatusMsg := StatusMsg + IntToStr(Length(Lines));
+  StatusMsg := StatusMsg + Int16ToStr(Length(Lines));
   StatusMsg := StatusMsg + 'L';
   RenderAll;
 end;
@@ -1930,7 +1934,7 @@ begin
     EXP_NOFILE:    ExportFailMsg := 'Export failed: cannot create file';
     EXP_DISKFULL:  ExportFailMsg := 'Export failed: not enough space on disk';
     EXP_WRITE:     ExportFailMsg := 'Export failed: write error ' +
-                                    IntToStr(ExportErrCode);
+                                    Int16ToStr(ExportErrCode);
     EXP_EXCEPTION: ExportFailMsg := 'Export failed: error converting doc';
     EXP_MEM:       ExportFailMsg := 'Export failed: not enough memory';
     EXP_TOOBIG:    ExportFailMsg := 'Export failed: document too large';
@@ -2293,7 +2297,7 @@ begin
   InMenuBar := False;
   StatusMsg := 'Tab stop: ';
   if TabStop = 0 then StatusMsg := StatusMsg + 'raw'
-  else StatusMsg := StatusMsg + IntToStr(TabStop);
+  else StatusMsg := StatusMsg + Int16ToStr(TabStop);
   MarkAllDirty;
 end;
 
@@ -2574,7 +2578,7 @@ begin
     { Sequential appends: a long `+` chain compiles to _fpc_ansistr_concat_multi_,
       a 1,167 B helper that stays linked if any multi-way concat remains. }
     center := 'bt';
-    center := center + IntToStr(BootMs div 10);
+    center := center + Int16ToStr(BootMs div 10);
     center := center + ' tp';
     center := center + TenthStr(BenchType);
     center := center + ' ch';
@@ -2592,9 +2596,11 @@ begin
     center := center + ' q=';
     center := center + Chr(48 + Ord(KeyQueued));
     center := center + ' a';
-    center := center + IntToStr(AltSeen);
+    { both counters only ever climb, so they are the ONLY values in this file that can
+      pass 32,767: hence IntToStrLocal(LongInt), not the 16-bit Int16ToStr. }
+    center := center + IntToStrLocal(AltSeen);
     center := center + ' n=';
-    center := center + IntToStr(KeyCount);
+    center := center + IntToStrLocal(KeyCount);
     left := '';
   end
   else if InMenuBar then
@@ -2619,7 +2625,7 @@ function TabItemLabel: string;
 var s: string;
 begin
   s := 'Tabs (';
-  s := s + IntToStr(TabStop);
+  s := s + Int16ToStr(TabStop);
   s := s + ')';
   TabItemLabel := s;
 end;
@@ -2787,10 +2793,10 @@ begin
   DrawBox(12, 8, 68, 16, AT_INV);
   for r := 0 to High(txt) do
     PutStr(15, 10+r, txt[r], AT_INV);
-  { IntToStr, not Str(): this was the program's only Str() call and Str() pulls
+  { Int16ToStr, not Str(): this was the program's only Str() call and Str() pulls
     the RTL value-to-string machinery. Two appends, never a `+` chain. }
   vs := APP_VERSION + ' build ';
-  vs := vs + IntToStr(APP_BUILD);
+  vs := vs + Int16ToStr(APP_BUILD);
   PutStr(15, 11, vs, AT_INV);
   PutStr(32, 15, '< Press any key >', AT_TEXT);
 end;
