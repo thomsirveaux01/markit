@@ -872,7 +872,8 @@ begin
 end;
 
 { INT 1Bh hook: the default BIOS Ctrl-Break kills the app without our teardown, leaving the video
-  mode unrestored; we restore, then chain to the BIOS handler. Ctrl-C stays the raw escape hatch. }
+  mode unrestored; we restore, then chain to the BIOS handler. Ctrl-Break is the only abort -- plain
+  Ctrl-C never fires INT 23h (input comes from INT 16h), so it is inert and reserved for Copy. }
 procedure CtrlBreakHook; interrupt;
 var reg: Registers;
 begin
@@ -3137,7 +3138,9 @@ begin
       0: NewDoc;
       1: BeginBrowser(1);
       2: DoSave;
-      3: BeginBrowser(2);
+      { Seed with CurFile so the browser opens on the DOCUMENT's drive and directory,
+        exactly as export does; with no seed it opened on the DOS current disk. }
+      3: BeginBrowser(2, CurFile);
       4: DoExport;
       5: HandleEsc;
     end;
@@ -3378,6 +3381,11 @@ begin
     case KeyScan of
       $48: BrowserUp;
       $50: BrowserDown;
+      { T31: Shift+Tab arrives as an EXTENDED key -- AL=$00, scan $0F, 0040:17=$02 -- so
+        the #9 branch below can never see it. Plain Tab is never extended, and Ctrl/Alt+Tab
+        are unbound here, so the scan code alone is the match; f17 is deliberately NOT
+        required, because NextKey samples it after Intr() and that flag can be lost. }
+      $0F: BrowserPrevFocus;
     end;
   end
   else
@@ -3387,7 +3395,7 @@ begin
       #8:  if (BFocus = 0) and (Length(BName) > 0) then
              SetLength(BName, Length(BName)-1);  { Backspace }
       #9:  if (KeyFlags and $03) <> 0 then BrowserPrevFocus
-           else BrowserNextFocus; { Tab / Shift+Tab: shift = bits 1+0 ($03) }
+           else BrowserNextFocus; { plain Tab only: Shift+Tab is extended, see $0F above }
       #13: BrowserEnter;          { Enter }
     else
       if BFocus = 0 then
