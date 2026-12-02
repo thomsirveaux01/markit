@@ -263,13 +263,14 @@ begin
   T(186, '<?php ?>*a*');
   T(187, '<!-- x --><b>t</b>');
   { GFM leak guards (CommonMark flavour must stay literal) ------
-    G1-G4 add GFM-gated branches to the emphasis, raw-HTML and list
-    renderers plus the list parser; these pin the CommonMark behaviour
-    those branches must not touch. }
+    G1-G4 add GFM-gated branches to the emphasis, raw-HTML, list and
+    inline-delimiter paths; these pin the CommonMark behaviour those
+    branches must not touch. }
   T(188, '____foo____');
   T(189, 'a <xmp> b');
   T(190, '<p><script>x</script></p>');
   T(191, '- [ ] foo' + #10 + '- [x] bar');
+  T(192, 'A proper ~strikethrough~.' + #10 + #10 + '~~two~~ ~~~three~~~ ~mismatch~~');
   { mixed documents that hit several sites at once -------------- }
   T(153, #10 + '<div>' + #10 + '<!-- c -->' + #10 + '<![CDATA[x]]>' + #10 + '<?y?>' + #10 + '<!z>' + #10 + '</div>' + #10 + #10 + '## Head' + #10 + #10 + '5. [a][r]' + #10 + #10 + '[r]: /u "t"');
   T(154, StringOfChar('x', 3000) + ' <b>bold</b> ' + StringOfChar('y', 3000));

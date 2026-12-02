@@ -490,6 +490,9 @@ b)c</p>
 <li>[ ] foo</li>
 <li>[x] bar</li>
 </ul>
+=== 192 ===
+<p>A proper ~strikethrough~.</p>
+<p>~~two~~ ~~~three~~~ ~mismatch~~</p>
 === 153 ===
 <div>
 <!-- c -->

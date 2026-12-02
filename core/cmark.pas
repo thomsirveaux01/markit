@@ -15,7 +15,7 @@ type
                 btBlockQuote, btList, btListItem, btHtmlBlock, btDocument);
 
   TInlineType = (itText, itNewline, itHardBreak, itCodeSpan, itEmph, itStrong,
-                 itLink, itImage, itHtmlInline, itBackslashEscape);
+                 itStrike, itLink, itImage, itHtmlInline, itBackslashEscape);
 
   { A slice of pooled document text: an address and a length, and NOTHING else.
     A managed field here means i8086 refcount bookkeeping on every assignment. }
@@ -166,7 +166,7 @@ procedure FinalizeLists(B: PBlock); forward;
 procedure ClearAncestorFlags(B: PBlock); forward;
 function EndsWithBlankLine(B: PBlock): Boolean; forward;
 function ParseInlineString(const S: string; ARefs: PLinkRef;
-  ARefLabels: PSlice; ARefCount: Integer): PInline; forward;
+  ARefLabels: PSlice; ARefCount: Integer; AFlavor: TFlavor): PInline; forward;
 procedure FreeInline(I: PInline); forward;
 function DecodeUrlOrTitle(const S: string): string; forward;
 function PlainText(I: PInline): string; forward;
@@ -2341,11 +2341,12 @@ begin
   case B^.bt of
     btParagraph:
       B^.inlines := ParseInlineString(
-        JoinSlicesNL(B^.content, B^.contentCount), FRefs, FRefLabels, FRefCount);
+        JoinSlicesNL(B^.content, B^.contentCount), FRefs, FRefLabels, FRefCount,
+        Flavor);
     btHeading:
       B^.inlines := ParseInlineString(
         TrimRight(JoinSlicesNL(B^.content, B^.contentCount)),
-        FRefs, FRefLabels, FRefCount);
+        FRefs, FRefLabels, FRefCount, Flavor);
   end;
 end;
 
@@ -2762,7 +2763,7 @@ begin
       Result := '';
     itImage:
       Result := PlainTextChildren(I);
-    itEmph, itStrong, itLink:
+    itEmph, itStrong, itStrike, itLink:
       begin
         Result := '';
         c := I^.firstChild;
@@ -2882,6 +2883,13 @@ begin
         while c <> Nil do begin RenderInline(c, W, True); c := c^.nextSibling; end;
         if (GRenderFlavor <> flavorGFM) or (not ParentStrong) then
           W('</strong>');
+      end;
+    itStrike:
+      begin
+        W('<del>');
+        c := I^.firstChild;
+        while c <> Nil do begin RenderInline(c, W, False); c := c^.nextSibling; end;
+        W('</del>');
       end;
     itLink:
       begin
@@ -3131,6 +3139,7 @@ private
   FRefLabels: PSlice;
   FRefCount: Integer;
   FNoLinks: Boolean;
+  FFlavor: TFlavor;  { GFM only: `~` runs are emphasis-style delimiters }
   procedure BufNeed(n: Integer);
   procedure BufAppendChar(c: Char);
   procedure BufAppend(base: PChar; start0, len: Integer);
@@ -3152,6 +3161,7 @@ private
   function ParseRawHtml(startPos: Integer): Integer;
   function ParseEntity(startPos: Integer): Integer;
   function ParseEmphDelim(startPos: Integer): Integer;
+  function ParseStrikeDelim(startPos: Integer): Integer;
   function ScanSpaceChars(pos: Integer): Integer;
   function ScanLinkUrl(pos: Integer; AUrl: PStr): Integer;
   function ScanLinkTitle(pos: Integer; ATitle: PStr): Integer;
@@ -3170,7 +3180,7 @@ private
   procedure ProcessMatch(opener, closer: PInline);
 public
   constructor Create(const ASource: string; ARefs: PLinkRef;
-    ARefLabels: PSlice; ARefCount: Integer);
+    ARefLabels: PSlice; ARefCount: Integer; AFlavor: TFlavor);
   destructor Destroy;
   function Parse: PInline;
   function DetachRoot: PInline;
@@ -3178,7 +3188,7 @@ end;
   PInlineParser = ^TInlineParser;
 
 constructor TInlineParser.Create(const ASource: string;
-  ARefs: PLinkRef; ARefLabels: PSlice; ARefCount: Integer);
+  ARefs: PLinkRef; ARefLabels: PSlice; ARefCount: Integer; AFlavor: TFlavor);
 begin
   { Private raw copy of the source: `FSource := ASource` was a managed assignment
     -- a refcount bump on a heap-record field, which the document path forbids. }
@@ -3200,6 +3210,7 @@ begin
   FRefLabels := ARefLabels;
   FRefCount := ARefCount;
   FNoLinks := False;
+  FFlavor := AFlavor;
   FBufP := Nil;
   FBufLen := 0;
   FBufCap := 0;
@@ -3711,6 +3722,24 @@ begin
   Result := j;
 end;
 
+{ GFM strikethrough (cmark-gfm strikethrough.c match): a run of 3+ tildes is
+  always literal; a flanking run of 1-2 is a delimiter with the * flanking. }
+function TInlineParser.ParseStrikeDelim(startPos: Integer): Integer;
+var
+  j, num: Integer;
+begin
+  num := 0;
+  j := startPos;
+  while (j <= FSourceLen) and (FSourceP[(j) - 1] = '~') do begin Inc(num); Inc(j); end;
+  if num > 2 then
+  begin
+    BufAppend(FSourceP, startPos - 1, num);
+    Result := j;
+    Exit;
+  end;
+  Result := ParseEmphDelim(startPos);
+end;
+
 { Like ParseCodeSpan but pure: returns the position just past the closing
   backtick run, or 0 if no matching run. } 
 function TInlineParser.ScanCodeSpanEnd(startPos: Integer): Integer;
@@ -4095,7 +4124,7 @@ var
     AppendInline(FRoot, node);
     { The label is re-parsed as a fresh inline context: cmark resets
       no_link_openers on every non-image '[' push, so each bracket is its own. }
-    New(sub, Create(text, FRefs, FRefLabels, FRefCount));
+    New(sub, Create(text, FRefs, FRefLabels, FRefCount, FFlavor));
     try
       sub^.Scan;
       sub^.ProcessEmphasis;
@@ -4187,7 +4216,8 @@ function TInlineParser.IsDelimNode(D: PInline): Boolean;
 begin
   Result := (D <> Nil) and (D^.it = itText) and (D^.url.len = 2) and
             (D^.data.len > 0) and
-            ((SliceChar(D^.data, 1) = '*') or (SliceChar(D^.data, 1) = '_'));
+            ((SliceChar(D^.data, 1) = '*') or (SliceChar(D^.data, 1) = '_') or
+             (SliceChar(D^.data, 1) = '~'));
 end;
 
 { Wraps the nodes strictly between opener and closer in an emph/strong node and
@@ -4200,16 +4230,38 @@ var
 begin
   oLen := opener^.data.len;
   cLen := closer^.data.len;
-  { cmark S_insert_emph: use 2 delims (strong) iff both runs currently have
-    >= 2 chars, else 1 (emph). } 
-  if (oLen >= 2) and (cLen >= 2) then
-    use := 2
+  if SliceChar(opener^.data, 1) = '~' then
+  begin
+    { cmark-gfm strikethrough insert: unequal runs never match; the runs and
+      the delims between stay literal, only the delimiter flags are cleared. }
+    if oLen <> cLen then
+    begin
+      tmp := closer^.prevSibling;
+      while (tmp <> Nil) and (tmp <> opener) do
+      begin
+        if IsDelimNode(tmp) then tmp^.url.len := 0;
+        tmp := tmp^.prevSibling;
+      end;
+      opener^.url.len := 0;
+      closer^.url.len := 0;
+      Exit;
+    end;
+    use := oLen;
+    E := NewInline(itStrike, '');
+  end
   else
-    use := 1;
-  if use = 2 then
-    E := NewInline(itStrong, '')
-  else
-    E := NewInline(itEmph, '');
+  begin
+    { cmark S_insert_emph: use 2 delims (strong) iff both runs currently have
+      >= 2 chars, else 1 (emph). }
+    if (oLen >= 2) and (cLen >= 2) then
+      use := 2
+    else
+      use := 1;
+    if use = 2 then
+      E := NewInline(itStrong, '')
+    else
+      E := NewInline(itEmph, '');
+  end;
   child := opener^.nextSibling;
   while (child <> Nil) and (child <> closer) do
   begin
@@ -4355,6 +4407,11 @@ begin
       i := ParseEmphDelim(i);
       Continue;
     end
+    else if (ch = '~') and (FFlavor = flavorGFM) then
+    begin
+      i := ParseStrikeDelim(i);
+      Continue;
+    end
     else if ch = '!' then
     begin
       if not FNoLinks then
@@ -4427,11 +4484,11 @@ begin
 end;
 
 function ParseInlineString(const S: string; ARefs: PLinkRef;
-  ARefLabels: PSlice; ARefCount: Integer): PInline;
+  ARefLabels: PSlice; ARefCount: Integer; AFlavor: TFlavor): PInline;
 var
   p: PInlineParser;
 begin
-  New(p, Create(S, ARefs, ARefLabels, ARefCount));
+  New(p, Create(S, ARefs, ARefLabels, ARefCount, AFlavor));
   try
     p^.Parse;
     Result := p^.DetachRoot;
