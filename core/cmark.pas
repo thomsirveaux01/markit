@@ -70,6 +70,7 @@ type
     markerWidth: Byte;
     padding: Byte;
     itemHasParagraph: Boolean;
+    taskChecked: Byte;   { GFM: 0 not a task item, 1 unchecked, 2 checked }
     lastLineBlank: Boolean; { cmark CMARK_NODE__LAST_LINE_BLANK }
     inlines: PInline;
   end;
@@ -583,6 +584,7 @@ begin
   Result^.markerWidth := 0;
   Result^.padding := 0;
   Result^.itemHasParagraph := False;
+  Result^.taskChecked := 0;
   Result^.lastLineBlank := False;
   Result^.inlines := Nil;
 end;
@@ -1686,6 +1688,23 @@ begin
   end;
 end;
 
+{ GFM task list (tasklist.c): the 1-based index of the '[' that opens a task
+  marker at the start of S (after leading blanks), else 0. The marker is '[' +
+  blank/x/X + ']' + a blank; 4+ leading columns are an indented code block, so
+  case 9 only ever sees 0-3. }
+function TaskListMarkerAt(const S: string): Integer;
+var
+  i: Integer;
+begin
+  Result := 0;
+  i := 1;
+  while (i <= Length(S)) and IsBlankChar(S[i]) do Inc(i);
+  if (i + 3 <= Length(S)) and (S[i] = '[') and
+     ((S[i + 1] = ' ') or (S[i + 1] = 'x') or (S[i + 1] = 'X')) and
+     (S[i + 2] = ']') and IsBlankChar(S[i + 3]) then
+    Result := i;
+end;
+
 { Opens blocks as children of parent from S (parent's markers already stripped,
   S at absolute column SC); returns the leaf block that received the content. }
 function TParser.OpenNewBlocks(parent: PBlock; const S: string; SC, lineNo: Integer): PBlock;
@@ -1847,7 +1866,22 @@ begin
   { 9. Paragraph (leading whitespace of the first line is not content) }
   b := NewBlock(btParagraph, lineNo);
   AppendChild(parent, b);
-  AddLine(b, TrimLeft(S));
+  if (Flavor = flavorGFM) and (parent^.bt = btListItem) and
+     (parent^.firstChild = b) then
+  begin
+    i := TaskListMarkerAt(S);
+    if i > 0 then
+    begin
+      { GFM: the item's first block begins with a task marker; the marker is
+        replaced by a checkbox at render time (tasklist.c). } 
+      parent^.taskChecked := Ord(S[i + 1] in ['x', 'X']) + 1;
+      AddLine(b, TrimLeft(Copy(S, i + 3, Length(S) - i - 2)));
+    end
+    else
+      AddLine(b, TrimLeft(S));
+  end
+  else
+    AddLine(b, TrimLeft(S));
   FCurrent := b;
   Result := b;
 end;
@@ -2743,9 +2777,83 @@ begin
   end;
 end;
 
-procedure RenderInline(I: PInline; W: TWriteProc);
+{ GFM tagfilter (cmark-gfm tagfilter.c): the 9 tag names that must not pass
+  through raw HTML. Blob form (IsBlockTagName house pattern) = one Pos call. }
+const
+  DisallowedTagsBlob = '|title|textarea|style|xmp|iframe|noembed|noframes|script|plaintext|';
+
+{ True when the tag opening at S[Ai] ('<') is a disallowed tag: '<' + optional
+  '/' + the full name, then a blank, '>', ' />', or (AEolIsMatch) end of line.
+  A following letter is a different tag, not a match. }
+function IsDisallowedTagAt(const S: string; Ai: Integer; AEolIsMatch: Boolean): Boolean;
+var
+  j, n: Integer;
+  c: Char;
+  buf: array[0..15] of AnsiChar;
+  name, t: string;
+begin
+  Result := False;
+  if (Ai < 1) or (Ai > Length(S)) or (S[Ai] <> '<') then Exit;
+  j := Ai + 1;
+  if (j <= Length(S)) and (S[j] = '/') then Inc(j);
+  n := 0;
+  while (j <= Length(S)) and IsAlpha(S[j]) do
+  begin
+    if n < 16 then
+    begin
+      c := S[j];
+      if c in ['A'..'Z'] then c := Chr(Ord(c) + $20);
+      buf[n] := c;
+    end;
+    Inc(n);
+    Inc(j);
+  end;
+  if (n = 0) or (n > 16) then Exit;
+  SetLength(name, n);
+  Move(buf, name[1], n);
+  { Sequential append, not '|' + name + '|': a 3-operand chain pulls in the
+    1,167 B _fpc_ansistr_concat_multi_ (see IsBlockTagName). }
+  t := '|';
+  t := t + name;
+  t := t + '|';
+  if Pos(t, DisallowedTagsBlob) = 0 then Exit;
+  if j > Length(S) then
+  begin
+    Result := AEolIsMatch;   { name at end of line: the block's '\n' counts }
+    Exit;
+  end;
+  c := S[j];
+  if IsBlankChar(c) or (c = '>') then
+    Result := True
+  else if (c = '/') and (j + 1 <= Length(S)) and (S[j + 1] = '>') then
+    Result := True;
+end;
+
+{ GFM tagfilter for one HTML-block line (html.c filter_html_block): each '<'
+  that opens a disallowed tag becomes '&lt;'; the rest of the tag stays. }
+procedure FilterRawHtmlLine(const S: string; W: TWriteProc);
+var
+  i, last: Integer;
+begin
+  last := 1;
+  i := 1;
+  while i <= Length(S) do
+  begin
+    if (S[i] = '<') and IsDisallowedTagAt(S, i, True) then
+    begin
+      W(Copy(S, last, i - last));
+      W('&lt;');
+      last := i + 1;
+    end;
+    Inc(i);
+  end;
+  W(Copy(S, last, Length(S) - last + 1));
+end;
+
+procedure RenderInline(I: PInline; W: TWriteProc; ParentStrong: Boolean);
 var
   c: PInline;
+  s: string;
 begin
   if I = Nil then Exit;
   case I^.it of
@@ -2762,15 +2870,18 @@ begin
       begin
         W('<em>');
         c := I^.firstChild;
-        while c <> Nil do begin RenderInline(c, W); c := c^.nextSibling; end;
+        while c <> Nil do begin RenderInline(c, W, False); c := c^.nextSibling; end;
         W('</em>');
       end;
     itStrong:
       begin
-        W('<strong>');
+        { GFM (html.c): a strong whose parent is a strong skips its tags. }
+        if (GRenderFlavor <> flavorGFM) or (not ParentStrong) then
+          W('<strong>');
         c := I^.firstChild;
-        while c <> Nil do begin RenderInline(c, W); c := c^.nextSibling; end;
-        W('</strong>');
+        while c <> Nil do begin RenderInline(c, W, True); c := c^.nextSibling; end;
+        if (GRenderFlavor <> flavorGFM) or (not ParentStrong) then
+          W('</strong>');
       end;
     itLink:
       begin
@@ -2783,7 +2894,7 @@ begin
         end;
         W('">');
         c := I^.firstChild;
-        while c <> Nil do begin RenderInline(c, W); c := c^.nextSibling; end;
+        while c <> Nil do begin RenderInline(c, W, False); c := c^.nextSibling; end;
         W('</a>');
       end;
     itImage:
@@ -2802,7 +2913,18 @@ begin
         end;
         W(' />');
       end;
-    itHtmlInline: W(SliceToStr(I^.data));
+    itHtmlInline:
+      begin
+        s := SliceToStr(I^.data);
+        { GFM tagfilter: a disallowed tag is escaped at its opening '<'. }
+        if (GRenderFlavor = flavorGFM) and IsDisallowedTagAt(s, 1, False) then
+        begin
+          W('&lt;');
+          W(Copy(s, 2, Length(s) - 1));
+        end
+        else
+          W(s);
+      end;
     itBackslashEscape: WriteEscaped(W, SliceToStr(I^.data));
   end;
 end;
@@ -2817,7 +2939,7 @@ begin
   c := root^.firstChild;
   while c <> Nil do
   begin
-    RenderInline(c, W);
+    RenderInline(c, W, False);
     c := c^.nextSibling;
   end;
 end;
@@ -2917,10 +3039,16 @@ begin
       end;
     btHtmlBlock:
       begin
+        { GFM tagfilter: disallowed tags are escaped in type 6/7 blocks
+          (html.c filter_html_block); the gate leaves type 1-5 blocks raw
+          (spec examples 140-147 are generated without the extension). }
         DoCr(W);
         for i := 0 to B^.contentCount - 1 do
         begin
-          W(SliceToStr(SliceAt(B^.content, i)));
+          if (GRenderFlavor = flavorGFM) and (B^.htmlType >= 6) then
+            FilterRawHtmlLine(SliceToStr(SliceAt(B^.content, i)), W)
+          else
+            W(SliceToStr(SliceAt(B^.content, i)));
           W(#10);
         end;
       end;
@@ -2958,6 +3086,14 @@ begin
           emits <li> ... </li> and renders every child block. } 
         DoCr(W);
         W('<li>');
+        { GFM task list: the marker is replaced by a checkbox (tasklist.c). }
+        if (GRenderFlavor = flavorGFM) and (B^.taskChecked <> 0) then
+        begin
+          if B^.taskChecked = 2 then
+            W('<input type="checkbox" checked="" disabled="" /> ')
+          else
+            W('<input type="checkbox" disabled="" /> ');
+        end;
         c := B^.firstChild;
         while c <> Nil do
         begin

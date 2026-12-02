@@ -479,6 +479,17 @@ b)c</p>
 <?php ?>*a*
 === 187 ===
 <!-- x --><b>t</b>
+=== 188 ===
+<p><strong><strong>foo</strong></strong></p>
+=== 189 ===
+<p>a <xmp> b</p>
+=== 190 ===
+<p><script>x</script></p>
+=== 191 ===
+<ul>
+<li>[ ] foo</li>
+<li>[x] bar</li>
+</ul>
 === 153 ===
 <div>
 <!-- c -->
