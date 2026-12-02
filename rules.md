@@ -156,7 +156,7 @@ but executing nothing; a disabled item's status row reads `Not available yet`); 
 selection model** (an anchor `SelLine/SelCol` plus the cursor, never a copy of the text; `SelSpanFor` hands
 `DrawTextArea` a per-row byte span, rendered `AT_INV`; Shift+↑↓←→/Home/End/PgUp/PgDn extend, plain motion
 drops, a cursor returning onto the anchor collapses, and `Esc` — inert in the editor ever since the Esc-quit
-fix — now clears a selection. **Typing only clears it: replacing the selection is Phase 3**);
+fix — now clears a selection);
 and **Phase 3a — the undo tape** (new unit `core/undotape.pas`: a patch is
 `(Line,Col,Removed,Inserted)` recorded in the PRE-edit document, with byte `#10` meaning a
 **line break**, so one patch covers inserts, deletes, splits, joins and multi-line replaces;
@@ -166,17 +166,20 @@ record** (T1); 200-record rings and a 16 KB arena, and on arena overflow it **fo
 keeps the current edit — text is never at risk**; a contiguous typed run coalesces into one record,
 **deletes deliberately do not** (an open UX question, cf. TDE's `UndoGroup`); `Ctrl+Z`/`Ctrl+Y` and
 Edit ▸ Undo/Redo, which are the first two live menu items; undo restores the cursor **and the
-`Modified` flag**, and does not cross `New`/`Open`).
+`Modified` flag**, and does not cross `New`/`Open`); and **Phase 3b — replace-on-type and
+delete-with-selection** (`EditSelection` turns typing, `Enter`, `Tab`, `Backspace` and `Del` over a live
+selection into **one** patch whose `Removed` is the whole `SpanText` of the range, so one `Ctrl+Z` brings the
+selection back exactly; a refused splice records nothing and the caller runs its ordinary primitive).
 `AT_DIM` was dead code and
 is now **`$78` on both paths** — dim on the `AT_INV` field, the only surface it is drawn on. Current test
-binary **165,296 B**, DGROUP `0x9708` = **38,664 B** (25 KB headroom under the 64 KB segment limit)
+binary **167,450 B**, DGROUP `0x9712` = **38,674 B** (25 KB headroom under the 64 KB segment limit)
 (the byte figure once printed here as 38,002 was a bad hex→decimal conversion of the same `0x946A`),
 against the 512 KB ceiling (T34 cost +146 B / +2 B; T35 cost **+16 B / DGROUP unchanged**; Phase 1
 **+640 B / +432 B DGROUP**, almost all RODATA for the new labels and descriptions; **T30+T31 +16 B / DGROUP
 unchanged**; **Phase 2 +1,140 B / +16 B DGROUP**; **Phase 3a +4,968 B / +222 B DGROUP** — the tape
 itself is heap, 2 rings × 200 records × 14 B + a 16,384 B arena = **21,984 B allocated at startup**
-against Phase 0's measured `MaxAvail` 410,124, so ~5 % of the free heap); comparison warnings 0,
-the 3 deliberate NEW/DISPOSE hints, 9,069 lines compiled).
+against Phase 0's measured `MaxAvail` 410,124, so ~5 % of the free heap; **Phase 3b +2,154 B / +10 B
+DGROUP**); comparison warnings 0, the 3 deliberate NEW/DISPOSE hints, 9,118 lines compiled).
 **Verified on target (container, DOS 3.30):** four captions at cols 1/8/15/right; `Alt+E` opens Edit;
 attribute readback of video memory confirms `Redo/Cut/Copy/Paste` = `$78` while the selected `Undo` = `$07`
 and the armed caption = `$07`; Enter on a disabled item runs nothing, keeps the menu open and shows
@@ -203,13 +206,27 @@ undo re-joined it; with an empty tape `Ctrl+Z` said `Nothing to undo` and left t
 `Not available yet`; attribute readback of the open menu showed the gate is live — enabled `Redo` `$70`,
 disabled `Cut/Copy/Paste` `$78`, selected item `$07`; `File|New` cleared the tape; and the end-to-end proof
 of the flag restore — type, undo back to the clean state, `File|Exit` → **no `Save changes?` prompt**, straight
-to `C>`. Native: new `tests/undo_test.pas` **63/63** under `-Cr -Co -Ci`, including a 150-step differential
-sweep (tape splice vs an independent naive flat-string edit at every step, cursor contract, undo/redo against
+to `C>`. Native: `tests/undo_test.pas` **84/84** under `-Cr -Co -Ci` (63 at Phase 3a; Phase 3b's replace cases
+take it to 84), including a 150-step differential sweep (tape splice vs an independent naive flat-string edit
+at every step, cursor contract, undo/redo against
 per-depth snapshots) and a second sweep forced through **real arena overflow** — the suite asserts the
 overflow actually happened, so it cannot pass vacuously. It found three bugs before anything reached a VM:
 the arena writer stored every byte at the same offset (only 1-byte texts survived), the splice computed the
 tail column from 0 instead of the patch column when `Removed` held no break, and the cursor after a produced
 break counted from the patch column instead of 0.
+
+**Phase 3b verified on target (container DOS 3.30):** `Shift+Right`×4 over the leading TAB (11 cells) then
+`X` → span replaced by `X`, **no `$70` cell left**, cursor after the `X`; **one** `Ctrl+Z` returned the whole
+span. A 3-row selection + `Backspace` → range gone, rows collapsed, `sel.py` clean, one `Ctrl+Z` restored
+both lines; selection + `Enter` → replaced by a break (blank row then `bravo`, cursor on the new line);
+selection + `Del` → the **whole span** deleted, cursor at the patch column; `Esc` cleared a 3-cell selection
+and did **not** quit; plain typing with no selection still inserts, and one `Ctrl+Z` removed the single char.
+The `Edit` gate read live again — `Undo` `$78` while `Redo` was the `$07` selection, `Cut/Copy/Paste` `$78`,
+and the status row switched from `Not available yet` to `Redoes the last undone change`. **Round-trip
+proof:** after undoing every edit the buffer was byte-identical to the fixture — `File|Save` rewrote `SEL.MD`
+at 264 B with the TAB byte and CRLF intact and the **dir-entry timestamp advanced**, so the read was not a
+stale cluster — and `File|Exit` then exited to `C>` with **no** prompt, the `Modified` restore holding across
+a full replace cycle.
 
 ### Batch 9 — the VM / hardware pass — **PARKED 2026-12-02: agent host control withdrawn**
 **Start cold:** read `docs/harness-86box.md` first — loop, capture trap, injection rules, **image budget**
@@ -366,12 +383,10 @@ contract (bare Alt, arrows, `Alt+F`/`Alt+H`, F10) · Shift+Tab walk · clean exi
 
 ### Deferred — needs a fresh decision before any work
 * **T33 — no clipboard: no Cut/Copy/Paste.** **The selection model landed in Phase 2 (2026-12-02)** —
-  anchor+cursor range, Shift+motion bindings, `AT_INV` rendering, all container-verified — and **undo/redo
-  in Phase 3a**, so `Edit` is no longer a shell: `Undo`/`Redo` are live and `MenuIsEnabled` flips them from
-  the tape, while `Cut`/`Copy`/`Paste` stay dim until a clipboard exists. What is still missing:
-  **replace-on-type and delete-with-selection** (Phase 3b — today a keystroke merely clears the selection;
-  the patch format already carries a multi-line `Removed` span and `undo_test` exercises it, so the tape
-  needs nothing new) · clipboard store
+  anchor+cursor range, Shift+motion bindings, `AT_INV` rendering, all container-verified — **undo/redo in
+  Phase 3a** and **replace-on-type / delete-with-selection in Phase 3b** — so `Edit` is no longer a shell:
+  `Undo`/`Redo` are live and `MenuIsEnabled` flips them from the tape, while `Cut`/`Copy`/`Paste` stay dim
+  until a clipboard exists. What is still missing: clipboard store
   (in-memory, optionally a `CLIPBOARD.TXT` for interop) · the keys **Ctrl-C / Ctrl-X / Ctrl-V** (free — see
   T32) and/or the classic DOS aliases Shift+Del / Ctrl+Ins / Shift+Ins · **mouse drag** (no mouse support at
   all yet) · a selection size on the status line. Only the BIOS-level re-confirmation of the Shift+motion
@@ -529,7 +544,7 @@ DNS but no outbound HTTPS** (`curl` → `000`), so `apt` cannot be used: downloa
 1. native conformance **652/652** with `-Cr -Co -Ci`; 2. the **187-case corpus** byte-identical to the
 golden; 3. an **on-target** export byte-identical to the native reference; 4. for capacity work, the
 **line-count ladder** (T28) at 2,048 / 2,049 / 2,050 / 30 KB / the 2,125-entity document; 5. for any change
-to `core/undotape.pas` or to the edit primitives that record patches, **`tests/undo_test.pas` 63/63** with
+to `core/undotape.pas` or to the edit primitives that record patches, **`tests/undo_test.pas` 84/84** with
 `-Cr -Co -Ci` — and it must stay a *differential* suite: a tape test that only asks the tape about itself
 proves nothing (that is how the arena bug passed a first reading).
 **Surviving is NOT passing** — gates 1 and 2 can both be green while a target-only bug ships. **652/652

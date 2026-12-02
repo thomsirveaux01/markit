@@ -63,8 +63,10 @@ shutdown procedure is in `rules.md`.
   every even byte — works while the app runs) · `/root/start-stack.sh` (idempotent; only when the GUI is
   needed).
 - **Snapshots:** stop → `cp -c …/containers/dosbox-test/rootfs.ext4 <local>` (**never Dropbox**); revert =
-  stop → `rm` + `cp -c` back → start. Revert to **`~/markit-dos33-devready/`** (baseline + FPC
-  cross-compiler + mtools + helpers); `~/markit-dos33-snapshot/` = bare baseline. Both predate recent work:
+  stop → `rm` + `cp -c` back → start. **Those run on the Mac** — `-c` is BSD `cp` clonefile; the container's
+  GNU `cp` has no `-c` (`invalid option`, measured 2026-12-02), so an in-container image backup is plain
+  `cp`. Revert to **`~/markit-dos33-devready/`** (baseline + FPC cross-compiler + mtools + helpers);
+  `~/markit-dos33-snapshot/` = bare baseline. Both predate recent work:
   **re-stage sources from the repo after any revert.** `container commit`/`container export` are broken
   (exporter chokes on the sparse 550 GB rootfs) — the file swap is the only route. GNU tar cannot untar
   macOS-made archives here (xattrs → `Cannot open: Function not implemented`): push files individually.
@@ -190,6 +192,9 @@ shutdown procedure is in `rules.md`.
   script opening with `dd if=$IMG of=$P` re-extracts the old directory over your cleanup).
 - Reading an **existing** file from a mounted image can return a **stale snapshot** (old clusters, even after
   a clean shutdown) — **write each run's trace to a fresh filename**; new files read back correctly.
+  **To prove a guest rewrite of an existing file landed, read the directory entry's time stamp** (`mdir -i
+  IMG ::` before and after): an advanced stamp is what makes a byte comparison of a rewritten file mean
+  something rather than a re-read of the old bytes. `[MEAS 2026-12-02]`
 - **A FAT16 directory entry's size stays 0 until the file is CLOSED**, and **DOSBox buffers guest writes
   inside its own process**: same file, three reads — guest running → 0 B; after `pkill -9 -x dosbox` → 0 B;
   after `pkill -TERM -x dosbox` → 1,064 B, complete. So **a 0-byte probe file is not evidence the probe
