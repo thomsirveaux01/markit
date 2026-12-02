@@ -14,10 +14,7 @@ type
                  itLink, itImage, itHtmlInline, itBackslashEscape);
 
   { A slice of pooled document text: an address and a length, and NOTHING else.
-    Deliberately not a `string` - a record that contains a managed field makes
-    the i8086 compiler emit its automatic refcounting around every assignment,
-    and that bookkeeping is the fault family that kills HTML export (T1). The
-    pool owns the bytes; see "document byte pool" in the implementation section. }
+    A managed field here means i8086 refcount bookkeeping on every assignment. }
   TSlice = record
     p: PChar;      { Nil when empty }
     len: Integer;
@@ -27,9 +24,8 @@ type
   PInline = ^TInline;
   TInline = record
     it: TInlineType;
-    { all three are pooled slices - see the document byte pool. `url` also does
-      double duty as the emphasis-delimiter flag pair (see CanOpenD/CanCloseD),
-      which is preserved exactly as it was. }
+    { all pooled slices; `url` doubles as the emphasis-delimiter flag pair (see
+      CanOpenD/CanCloseD). }
     data: TSlice;
     url: TSlice;
     title: TSlice;
@@ -49,9 +45,8 @@ type
     firstChild: PBlock;
     lastChild: PBlock;
     nextSibling: PBlock;
-    { the block's source lines: a raw, hand-grown array of slices plus its
-      count and capacity. NOT `array of string` - that one field is both the
-      per-line heap overhead and a managed field in a heap record. }
+    { the block's source lines: raw hand-grown slice array + count + capacity.
+      NOT `array of string`: per-line heap overhead and a managed field. }
     content: PSlice;
     contentCount: Integer;
     contentCap: Integer;
@@ -96,9 +91,8 @@ type
     FPath: PBlock;
     FPathCap: Integer;
     FCurrent: PBlock;
-    { raw growable arrays, not dynamic arrays: see RefArrAppend. The table
-      holds no managed field at all, so the compiler emits no bookkeeping
-      around it. } 
+    { raw growable arrays, not dynamic ones (see RefArrAppend): no managed field,
+      so the compiler emits no bookkeeping around the table. }
     FRefs: PLinkRef;
     FRefLabels: PSlice;
     FRefCount, FRefCap: Integer;
@@ -113,10 +107,8 @@ type
     function OpenNewBlocks(parent: PBlock; const S: string; SC, lineNo: Integer): PBlock;
     function StartsCompatibleMarker(L: PBlock; const S: string): Boolean;
     procedure OpenNewItemInList(L: PBlock; const S: string; SC, lineNo: Integer);
-    { The one link reference definition parser. singleLine = True for callers
-      that hold a container-stripped fragment instead of a whole line (new list
-      items, blockquote openers): the definition may then only span the line it
-      was given. Returns lines consumed (>= 1) if valid, else 0. }
+    { The one link reference definition parser. singleLine = True when the caller
+      holds a container-stripped fragment, so the definition cannot span lines. }
     function TryRefDefAt(firstLine: string; firstLineIdx: Integer;
                          singleLine: Boolean): Integer;
     procedure ParseInlinesInTree(B: PBlock);
@@ -265,9 +257,8 @@ begin
   PoolBytes := 0;
 end;
 
-{ n copies of one character, straight into the pool. Replaces the old
-  `for k := 1 to num do s := s + ch` loop that built every emphasis delimiter
-  run one concatenation at a time. }
+{ n copies of one character straight into the pool, replacing a loop that built
+  each emphasis delimiter run one concatenation at a time. }
 function PoolAddChar(c: Char; n: Integer): TSlice;
 begin
   if n <= 0 then
@@ -325,9 +316,8 @@ begin
   Move(s[1], Result.p^, Result.len);
 end;
 
-{ s[start..start+len-1] copied straight into the pool; `start` is 1-based like
-  s[i]. DoSplit uses this so splitting a document allocates NOTHING outside the
-  pool - the old code stored a separate `Copy()` string per line. }
+{ s[start..start+len-1] copied straight into the pool (`start` is 1-based);
+  DoSplit uses this so splitting allocates nothing outside the pool. }
 function PoolAddSubstr(const s: string; start, len: Integer): TSlice;
 begin
   if (len <= 0) or (start < 1) then
@@ -359,10 +349,8 @@ begin
   Move(base[start - 1], Result[1], len);
 end;
 
-{ The array of slices is addressed by BYTE OFFSET rather than as a Pascal array:
-  a declared `array[0..N] of TSlice` would put a hard ceiling on the number of
-  lines in a block and would raise a range error under the native -Cr build that
-  runs the conformance suite. Pointer arithmetic is checked by nothing. }
+{ The slice array is addressed by BYTE OFFSET, not as a Pascal array: a declared
+  `array[0..N] of TSlice` would cap lines-per-block and range-error under -Cr. }
 function SliceAt(base: PSlice; i: Integer): TSlice;
 begin
   Result := PSlice(PChar(base) + LongInt(i) * SizeOf(TSlice))^;
@@ -382,10 +370,8 @@ begin
   if Result <= cap then Result := cap + 1;   { cannot happen; belt and braces }
 end;
 
-{ A raw growable array of pointers, addressed by BYTE OFFSET for exactly the
-  reason given above for slices: a declared `array[0..N] of PBlock` would either
-  cap the container nesting depth or raise a range error under the native -Cr
-  conformance build. }
+{ A raw growable pointer array, byte-offset addressed for the same reason as the
+  slice array: a declared array would cap nesting depth or trip the -Cr suite. }
 function PtrArrAt(base: PBlock; i: Integer): PBlock;
 begin
   Result := PBlock(PPointer(PChar(base) + LongInt(i) * SizeOf(PBlock))^);
@@ -396,9 +382,8 @@ begin
   PPointer(PChar(base) + LongInt(i) * SizeOf(PBlock))^ := Pointer(v);
 end;
 
-{ Make a raw pointer array hold at least n entries, growing geometrically so a
-  per-entry call stays O(1) amortised. Slots past the caller's count are never
-  read, so the new tail needs no initialisation. }
+{ Makes a raw pointer array hold at least n entries, growing geometrically so a
+  per-entry call stays O(1) amortised; the new tail needs no initialisation. }
 procedure PtrArrGrow(var base: PBlock; var cap: Integer; n: Integer);
 var
   ncap: Integer;
@@ -409,9 +394,8 @@ begin
   GetMem(p, LongInt(ncap) * SizeOf(PBlock));
   if p = Nil then
   begin
-    { The old array stays exactly as it was, capacity included, so everything
-      already in it remains valid. The caller checks CmarkOutOfMemory and stops:
-      nothing may write past the capacity the array still has. }
+    { The old array stays exactly as it was, capacity included, so what is in it
+      stays valid; the caller checks CmarkOutOfMemory and stops. }
     CmarkOOM := True;
     Exit;
   end;
@@ -508,11 +492,8 @@ begin
   Result := True;
 end;
 
-{ The link-reference table, grown by hand: a raw GetMem array of TLinkRef plus
-  a parallel raw array of labels, both append-only and both freed wholesale.
-  Deliberately NOT dynamic arrays - stage 1 used exactly this shape for
-  TBlock.content for exactly this reason. Slots past `count` are never read, so
-  the freshly allocated tail needs no initialisation. }
+{ The link-reference table grown by hand: raw GetMem arrays for refs and labels,
+  append-only and freed wholesale -- never a dynamic array (managed type). }
 procedure RefArrAppend(var refs: PLinkRef; var labels: PSlice;
   var count, cap: Integer; const ALabel, AUrl, ATitle: TSlice);
 var
@@ -644,10 +625,8 @@ begin
   SliceArrAppend(B^.content, B^.contentCount, B^.contentCap, SL);
 end;
 
-{ True when TrimLeft(S) would change S. Only the FIRST character matters:
-  TrimLeft stops at the first non-blank, so if S[1] is not blank the result is
-  S itself. Callers use this to decide whether a pool slice can be borrowed
-  instead of copied - see AddLineSlice. }
+{ True when TrimLeft(S) would change S: only S[1] matters, since TrimLeft stops
+  at the first non-blank. Callers use it to borrow a pool slice - AddLineSlice. }
 function StartsBlank(const S: string): Boolean;
 begin
   Result := (Length(S) > 0) and IsBlankChar(S[1]);
@@ -877,11 +856,8 @@ const
 var
   t: string;
 begin
-  { Built by sequential append, NOT as '|' + S + '|'. A three-operand `+`
-    chain compiles to RTL _fpc_ansistr_concat_multi_ (1,167 B); a two-operand
-    one uses _fpc_ansistr_concat_, which is linked anyway. Every multi-way
-    concat in the program has to go for that helper to unlink - see rules.md
-    T9 and gotcha 71. } 
+  { Sequential append, not '|' + S + '|': a 3-operand `+` chain pulls in the
+    1,167 B _fpc_ansistr_concat_multi_, which unlinks only if none is left. }
   t := '|';
   t := t + S;
   t := t + '|';
@@ -1033,10 +1009,8 @@ begin
     Exit;
   end;
 
-  { Type 6: < or </ + block-level tag name + (space/tab/EOL/>//>)
-    The opening and closing cases were two near-identical scans; one scan with
-    the name start chosen up front is the same test and one copy of the body.
-    Measured -288 B. } 
+  { Type 6: < or </ + block-level tag name + (space/tab/EOL/>//>); one scan with
+    the name start chosen up front replaces two near-identical ones (-288 B). }
   if (Length(t) >= 3) and
      (IsAlpha(t[2]) or ((t[2] = '/') and IsAlpha(t[3]))) then
   begin
@@ -1130,11 +1104,8 @@ var
     else Result := SliceAt(FLines, firstLineIdx - 1 + l).len;
   end;
 
-  { Callers only index with curPos <= CurLen, or with the explicit
-    `curPos + 1 <= CurLen` guard, which is precisely the condition the old
-    `LineAt(curLine)[curPos]` form required - so the byte is always inside the
-    line. An EMPTY line has a Nil base and is never indexed: every loop
-    condition tests CurLen first and fails at 0. }
+  { Indexed only under `curPos <= CurLen` (or `curPos + 1 <= CurLen`), so the byte
+    is in the line; an empty line has a Nil base and no loop reaches it (len 0). }
   function CurLen: Integer;
   begin
     Result := LineLen(curLine);
@@ -1224,10 +1195,8 @@ var
     end;
   end;
 
-  { Move the cursor to where a title would begin (after the destination):
-    skip spaces/tabs and, if the line is exhausted, up to one line ending.
-    Returns True only if whitespace was consumed AND a title delimiter is
-    present there (cmark: a title requires whitespace after the dest). } 
+  { Moves the cursor past the destination to a possible title (spaces/tabs, then
+    one line ending if the line is exhausted); True needs whitespace + quote. }
   function AtTitle: Boolean;
   var
     beforePos, beforeLine: Integer;
@@ -1311,9 +1280,8 @@ begin
   { a label may begin with a bare '[' at end of line and continue on the
     next line, so only require the first character to be '[' } 
   if (Length(firstLine) < 1) or (firstLine[1] <> '[') then Exit(0);
-  { singleLine callers hold a fragment, so continuation lines are off limits.
-    Every line-crossing guard below tests `curLine < maxL`, so 0 pins the
-    parser to firstLine and LineAt is never called with curLine > 0. }
+  { singleLine callers hold a fragment, so continuation lines are off limits:
+    every line-crossing guard tests `curLine < maxL`, so 0 pins the parser. }
   if singleLine then maxL := 0 else maxL := FLineCount - firstLineIdx;
   curLine := 0;
   curPos := 2; { just after '[' }
@@ -1382,9 +1350,8 @@ begin
   AddRef(lbl, CleanUrl(dest), CleanTitle(title));
 end;
 
-{ cmark_reference_lookup: the raw label must be 1..1000 chars; the stored
-  labels are already normalized, so normalize the query and compare. The
-  earliest (first-stored) reference wins, matching cmark's age ordering. } 
+{ cmark_reference_lookup: the raw label must be 1..1000 chars; stored labels are
+  already normalized, so normalize the query. First-stored reference wins. }
 function TParser.FindRef(const ALabel: string): Integer;
 var
   i: Integer;
@@ -1427,10 +1394,8 @@ begin
   Result := (i <= Length(S)) and (S[i] = '>');
 end;
 
-{ Strips a blockquote marker from S (S starts at absolute column SC) and
-  returns the new start column of the remainder. The '>' plus one space
-  (if present) are the delimiter; a tab after '>' is NOT consumed, so the
-  remainder's first column is always SC + spaces + 2. } 
+{ Strips a blockquote marker from S (starting at column SC) and returns the
+  remainder's column: '>' plus one space; a tab after '>' is NOT consumed. }
 function TParser.StripBlockQuote(const S: string; SC: Integer; out NewCol: Integer): string;
 var
   i, col: Integer;
@@ -1472,10 +1437,8 @@ begin
   Result := Copy(S, i, Length(S) - i + 1);
 end;
 
-{ True if S starts a block that may INTERRUPT an open paragraph. Per
-  CommonMark: ATX headings, thematic breaks, fenced code, block quotes,
-  lists, and HTML blocks of types 1-6. Indented code and HTML block type 7
-  may NOT interrupt a paragraph (the line lazy-continues it instead). }
+{ True if S starts a block that may interrupt a paragraph: ATX, thematic break,
+  fence, blockquote, list, HTML 1-6. Indented code and HTML 7 cannot (lazy). }
 function TParser.InterruptsParagraph(const S: string; listInterrupts: Boolean): Boolean;
 var
   lvl, cs: Integer;
@@ -1621,10 +1584,8 @@ begin
     Root := Nil;
   end;
   FCurrent := Nil;
-  { the tree is gone, so every slice in it is dead: hand the pooled text back.
-    Parse() calls this first, so a re-parse starts from an empty pool. The
-    reference labels/urls/titles live in that pool too, so the table goes with
-    them. } 
+  { The tree is gone, so every slice in it is dead: hand the pool back. Parse()
+    calls this first, and the ref table (also pooled) goes with it. }
   PoolReset;
   RefArrFree(FRefs, FRefLabels, FRefCount, FRefCap);
   { the line array and the scratch path array are raw: release them by hand.
@@ -1671,9 +1632,8 @@ begin
     Exit;                      { empty document: no array, no pool request }
   end;
 
-  { pass 1b - one allocation, exactly the size needed. FreeTree cleared the old
-    array before we were called, so this is normally a fresh GetMem; the test
-    keeps a direct re-split honest. }
+  { pass 1b - one allocation, exactly the size needed; FreeTree cleared the old
+    array first, so this is normally a fresh GetMem. }
   if FLineCap < n then
   begin
     if FLines <> Nil then FreeMem(FLines);
@@ -1716,9 +1676,8 @@ begin
   end;
 end;
 
-{ Open the appropriate block(s) as children of parent, given content S
-  (with parent's container markers already stripped; S starts at absolute
-  column SC). Returns the leaf block that received the content. }
+{ Opens blocks as children of parent from S (parent's markers already stripped,
+  S at absolute column SC); returns the leaf block that received the content. }
 function TParser.OpenNewBlocks(parent: PBlock; const S: string; SC, lineNo: Integer): PBlock;
 var
   lvl, cs: Integer;
@@ -1748,9 +1707,8 @@ begin
     AppendChild(parent, b);
     { extract heading text: from cs to end, strip trailing #s + spaces }
     headingText := Copy(S, cs, Length(S) - cs + 1);
-    { strip trailing closing sequence: a run of # at the end, only valid if
-      preceded by a space/tab or if it is the entire content. Only truncate
-      when the sequence is valid (else keep the raw text, e.g. 'foo#'). } 
+    { strip a trailing run of # from an ATX closing sequence, valid only after a
+      space/tab or as the whole content; otherwise keep the raw text ('foo#'). }
     i := Length(headingText);
     while (i > 0) and (headingText[i] = ' ') do Dec(i);
     if (i > 0) and (headingText[i] = '#') then
@@ -1884,9 +1842,8 @@ begin
   Result := b;
 end;
 
-{ True if S starts a list marker of the same type as list L: same bullet
-  character, or (for ordered lists) the same delimiter. Used for the
-  sibling-item rule. } 
+  { True if S starts a list marker of list L's type (same bullet char, or same
+    ordered delimiter) -- the sibling-item rule. }
 function TParser.StartsCompatibleMarker(L: PBlock; const S: string): Boolean;
 var
   isOrd: Boolean; dl: Byte; st: LongInt; mw: Integer; cs, ccol: Integer;
@@ -1951,9 +1908,8 @@ begin
   FCurrent := doc;
   refdefSkip := 0;
 
-  { An allocation already failed, before the document could even be split or the
-    scratch path be made. Return the empty document: consistent, freeable, and
-    the caller checks the flag instead of rendering it. }
+  { An allocation failed before the document was even split: return the empty
+    document -- consistent, freeable, and the caller checks the flag. }
   if CmarkOOM then
   begin
     Result := doc;
@@ -2024,10 +1980,8 @@ begin
     { A blank line has no container markers, so open containers stay open. }
     if IsBlankLine(s) then
     begin
-      { code blocks keep blank lines as content (and stay open) — but only
-        when every containing container matched; a blank line that ends a
-        container (e.g. a truly blank line ending a blockquote) ends the
-        code block too and is not content } 
+      { A code block keeps blank lines as content and stays open, but only while
+        every container matched: a blank that ends a container ends the code. }
       if (k = last) and (FCurrent <> Nil) and (FCurrent^.bt = btCodeBlock) then
       begin
         if FCurrent^.isFenced then
@@ -2035,8 +1989,7 @@ begin
         else
         begin
           { an indented code block keeps an indented whitespace-only line as
-            content (the 4-space indent is removed); a non-indented blank line
-            ends the block } 
+            content (indent removed); a non-indented blank line ends the block. }
           if IndentFrom(s, sc) >= 4 then
             AddLine(FCurrent, StripCols(s, sc, 4))
           else
@@ -2187,9 +2140,8 @@ begin
       { all containers matched }
       if FCurrent^.bt = btParagraph then
       begin
-        { a paragraph is interrupted only by specific block types; anything
-          else (incl. indented code and HTML type 7) lazy-continues it, with
-          all leading whitespace stripped }
+        { a paragraph is interrupted only by specific block types; anything else
+          (indented code, HTML 7) lazy-continues it, whitespace stripped. }
         if InterruptsParagraph(s, True) then
           OpenNewBlocks(FCurrent^.parent, s, sc, i)
         else if (not stripped) and (not StartsBlank(s)) then
@@ -2204,11 +2156,8 @@ begin
       end
       else
       begin
-        { FCurrent is a container (blockquote/list/item): open a new block
-          inside it. A leaf FCurrent (thematic break, heading) cannot take
-          children: the new block opens as its sibling. A list can only hold
-          items: a compatible marker opens a new item, anything else closes
-          the list and opens the block in the list's parent. }
+        { New block goes INSIDE a container FCurrent, BESIDE a leaf one; a list
+          takes only items, so anything else closes the list first. }
         if IsContainer(FCurrent) then
         begin
           if FCurrent^.bt = btList then
@@ -2242,9 +2191,8 @@ begin
       end
       else
       begin
-        { close path[k] and everything below it; the new block opens in
-          path[k]'s parent. A non-matching ITEM also closes its list (a list
-          can only contain items), so pop to the list's parent. }
+        { close path[k] and everything below it; the new block opens in its
+          parent. A non-matching ITEM also closes its list -- lists hold items. }
         b := PtrArrAt(FPath, k);
         if b^.bt = btListItem then
           FCurrent := PtrArrAt(FPath, k + 2)
@@ -2257,9 +2205,8 @@ begin
 
   if CmarkOOM then
   begin
-    { Stop here after a failed allocation: the tree is incomplete, and
-      finalising it or parsing inlines into it would only spend time on a
-      result the caller is about to throw away. }
+    { Stop here after a failed allocation: the tree is incomplete, and parsing
+      inlines into it only spends time on a result about to be thrown away. }
     Result := doc;
     Exit;
   end;
@@ -2301,9 +2248,8 @@ begin
     Result := B^.lastLineBlank;
 end;
 
-{ A list is "loose" if any non-final item ends with a blank line, or if an
-  item has a child that ends with a blank line while (the item is non-final or
-  the child is non-final). Mirrors cmark S_finalize for CMARK_NODE_LIST. }
+{ A list is loose if any non-final item ends with a blank line, or an item has a
+  child ending with a blank line while (the item or the child) is non-final. }
 procedure FinalizeLists(B: PBlock);
 var
   c, item, subitem: PBlock;
@@ -2387,9 +2333,8 @@ var
   L: Word;
 begin
   L := EntBlobLen;
-  { `and $FF` is NOT decoration: Ord(AnsiChar) is SIGNED on this target, so a
-    header byte like $81 reads as -127 and `h shr 3` would shift a negative.
-    Normalise first, then extract. } 
+  { `and $FF` is NOT decoration: Ord(AnsiChar) is SIGNED here, so $81 reads as
+    -127 and `h shr 3` would shift a negative. Normalise, then extract. }
   h := Ord(ENT_DATA[APos]) and $FF;
   if (h and ENT_HDR_BIT) = 0 then
   begin
@@ -2438,9 +2383,8 @@ begin
     else if ALen > al then Result := 1;
 end;
 
-{ The matched entry's replacement, as raw UTF-8 bytes. The header already gave
-  the offset and the length, so this is a SetLength and a Move - no scanning and
-  no decoding, which is the whole point of the packed format. }
+{ The matched entry's replacement as raw UTF-8 bytes: the header already gave the
+  offset and length, so this is a SetLength and a Move -- no scan, no decode. }
 procedure EntTakeRepl(AStart: Word; ALen: Integer; out ARepl: string);
 begin
   SetLength(ARepl, ALen);
@@ -2502,10 +2446,8 @@ begin
   end;
 end;
 
-{ Try to parse a character entity starting at S[pos] (which must be '&').
-  On success sets Value to the decoded UTF-8 string and returns the number of
-  characters consumed (including the '&'); on failure returns 0. Handles
-  decimal (&#NNN;), hex (&#xHHH;) and named (&name;) references. } 
+{ Parses a character entity at S[pos] ('&'): decimal, hex or named. Returns the
+  characters consumed (including '&') and sets Value, or 0 if not an entity. }
 function TryDecodeEntityP(base: PChar; n, pos: Integer; out Value: string): Integer;
 var
   j: Integer;
@@ -2758,9 +2700,8 @@ begin
   end;
 end;
 
-{ Plain (string) content of an inline subtree: text of text/code-span/
-  escape nodes plus the content of all descendants. Used for image alt
-  text, which the spec defines as the string content (no markup). } 
+{ Plain (string) content of an inline subtree: text/code-span/escape nodes plus
+  all descendants -- image alt text, which the spec defines as string content. }
 function PlainText(I: PInline): string;
 var
   c: PInline;
@@ -3037,11 +2978,6 @@ private
   FBufP: PChar;    { growable text accumulator: FBufLen bytes used of FBufCap }
   FBufLen: Integer;
   FBufCap: Integer;
-  { NOTE: this class used to keep `FDelims: array of PInline` + `FDelimCount`,
-    appended to on every delimiter run and NEVER READ by anything. It was a
-    managed dynamic array (dynamic arrays are managed even when their element
-    type is not) living in a heap-allocated class instance - i.e. exactly the
-    T1 fault shape - and it cost a SetLength per delimiter run. Deleted. }
   { borrowed from the owning parse, never copied: the table outlives every
     inline parser the parse creates } 
   FRefs: PLinkRef;
@@ -3062,9 +2998,8 @@ private
   function ScanAutolinkEmail(j: Integer): Integer;
   function ParseAutolink(startPos: Integer): Integer;
   function ScanHtmlTag(j: Integer): Integer;
-  { The ONE raw-HTML grammar (comment/CDATA/declaration/PI/tag). Shared by
-    ScanHtmlEnd and ParseRawHtml, which each carried a verbatim copy until
-    rules.md T11. Returns the index OF the element's terminating '>', or 0. } 
+  { The ONE raw-HTML grammar (comment/CDATA/declaration/PI/tag), shared by
+    ScanHtmlEnd and ParseRawHtml; returns the index OF the element's '>', or 0. }
   function ScanRawHtmlEnd(j: Integer): Integer;
   function ScanHtmlEnd(pos: Integer): Integer;
   function ParseRawHtml(startPos: Integer): Integer;
@@ -3098,9 +3033,8 @@ end;
 constructor TInlineParser.Create(const ASource: string;
   ARefs: PLinkRef; ARefLabels: PSlice; ARefCount: Integer);
 begin
-  { Private raw copy of the source. The old `FSource := ASource` was a managed
-    assignment - a refcount bump on a heap-record field - which is exactly the
-    bookkeeping this engine must not emit on the document path. }
+  { Private raw copy of the source: `FSource := ASource` was a managed assignment
+    -- a refcount bump on a heap-record field, which the document path forbids. }
   FSourceLen := Length(ASource);
   if FSourceLen > 0 then
   begin
@@ -3113,10 +3047,8 @@ begin
     else Move(ASource[1], FSourceP^, FSourceLen);
   end
   else FSourceP := Nil;
-  { Borrow, do not copy. The old code deep-copied two long strings per
-    reference for EVERY line of the document, and those copies were the
-    managed-record assignments this engine no longer wants on the document
-    path. } 
+  { Borrow, do not copy: the old deep copy of two longstrings per reference ran
+    for every line of the document, on the managed-assignment path. }
   FRefs := ARefs;
   FRefLabels := ARefLabels;
   FRefCount := ARefCount;
@@ -3168,9 +3100,8 @@ begin
   Inc(FBufLen);
 end;
 
-{ Append len bytes of base starting at zero-based start0. Replaces
-  `FBuf := FBuf + Copy(FSource, i, trail)`, which allocated a temporary string
-  per delimiter run. }
+{ Appends len bytes of base from zero-based start0, replacing an `FBuf + Copy(...)`
+  that allocated a temporary string per delimiter run. }
 procedure TInlineParser.BufAppend(base: PChar; start0, len: Integer);
 begin
   if len <= 0 then Exit;
@@ -3307,10 +3238,8 @@ begin
     Inc(i);
   if (i <= j) or (i > FSourceLen) or (FSourceP[(i) - 1] <> '@') then Exit(0);
   Inc(i);
-  { domain: one or more dot-separated labels, each [A-Za-z0-9] optionally
-    followed by up to 61 of [A-Za-z0-9-] and a final [A-Za-z0-9], so a label is
-    1 to 63 characters. Quantifiers in words, not regex braces - see the note on
-    ScanAutolinkUri. } 
+  { domain: dot-separated labels, each [A-Za-z0-9] + up to 61 of [A-Za-z0-9-] +
+    [A-Za-z0-9], so 1..63 chars per label. Quantifiers in words, not braces. }
   while (i <= FSourceLen) do
   begin
     if not (FSourceP[(i) - 1] in ['a'..'z','A'..'Z','0'..'9']) then Break;
@@ -3356,12 +3285,8 @@ begin
   Result := j + 1;
 end;
 
-{ Scan an open tag or closing tag starting at j (just after '<'), per the
-  spec grammar (cmark scanners.re):
-    opentag  = tagname attribute* spacechar* [/]? [>]
-    closetag = [/] tagname spacechar* [>]
-    attribute = spacechar+ attributename attributevaluespec?
-  Returns the index of the terminating '>', or 0. } 
+  { Scans an open or closing tag at j (just after '<'); the grammar is at ValidTag
+    above. Returns the index of the terminating '>', or 0. }
 function TInlineParser.ScanHtmlTag(j: Integer): Integer;
 var
   i, k, m: Integer;
@@ -3608,11 +3533,8 @@ begin
     afterCP := 10
   else
     DecodeUtf8CharP(FSourceP, FSourceLen, j, afterCP, alen);
-  { CommonMark 0.31 flanking rules (Unicode space / punct-or-symbol):
-    left-flanking  = not followed by whitespace, and (not followed by
-                     punct/symbol, or preceded by whitespace or punct/symbol).
-    right-flanking = not preceded by whitespace, and (not preceded by
-                     punct/symbol, or followed by whitespace or punct/symbol). } 
+  { CommonMark 0.31 flanking: LEFT = not followed by whitespace AND (not followed
+    by punct/symbol OR preceded by whitespace/punct); RIGHT is the mirror. }
   leftFlanking := (not IsSpaceCP(afterCP)) and
                   ((not IsPunctOrSymbolCP(afterCP)) or IsSpaceCP(beforeCP) or
                    IsPunctOrSymbolCP(beforeCP));
@@ -3699,9 +3621,8 @@ begin
   end;
 end;
 
-{ cmark manual_scan_link_url. pos = start of the destination. Returns the
-  number of chars consumed (incl. '<' '>' if bracketed), or -1. Sets AUrl to
-  the raw destination (between brackets if bracketed). } 
+{ cmark manual_scan_link_url: pos = start of the destination; returns chars
+  consumed (incl. '<' '>' if bracketed) or -1; AUrl is the raw destination. }
 function TInlineParser.ScanLinkUrl(pos: Integer; AUrl: PStr): Integer;
 var
   i: Integer;
@@ -3763,9 +3684,8 @@ begin
   end;
 end;
 
-{ cmark scan_link_title. pos = start of a title. Returns the number of chars
-  consumed (incl. delimiters), or 0 if no title. ATitle = content without the
-  surrounding delimiters. } 
+{ cmark scan_link_title: pos = start of a title; returns chars consumed incl.
+  delimiters (0 if no title); ATitle is the content without the delimiters. }
 function TInlineParser.ScanLinkTitle(pos: Integer; ATitle: PStr): Integer;
 var
   i: Integer;
@@ -3830,9 +3750,8 @@ begin
   end;
 end;
 
-{ cmark link_label. j = index of '['. Scan the raw label to the first ']' (a
-  '[' also stops it), skipping backslash+punct, max 1000 chars. Returns the
-  position just past the ']' (and sets ALabel, raw trimmed) on success, else 0. } 
+{ cmark link_label: j = index of '['; scans the raw label to the first ']' (a '['
+  also stops it), skipping backslash+punct, max 1000 chars; 0 if none. }
 function TInlineParser.ScanRefLabel(j: Integer; ALabel: PStr): Integer;
 var
   i, lblen: Integer;
@@ -3871,9 +3790,8 @@ begin
   end;
 end;
 
-{ True iff the bracket opening at p (index of '[' or '!' for images) and
-  closing at q (index of ']') forms a link or image, given the no_link_openers
-  state at the close and whether its label had nested brackets. } 
+{ True iff the bracket at p ('[' or '!' for images) and the ']' at q form a link
+  or image, given no_link_openers at the close and nested brackets in the label. }
 function TInlineParser.BracketFormsLink(p, q: Integer; isImage, nloAtClose,
   hasNested: Boolean): Boolean;
 var
@@ -3907,10 +3825,8 @@ begin
   end;
 end;
 
-{ Simulate cmark's bracket stack + no_link_openers over the label of the
-  bracket at startPos (index of '[' or '!' for images). Returns the position
-  just past the matching ']', or 0 if it never closes. Anlo = no_link_openers
-  state at the close; AHasNested = whether the label had nested brackets. } 
+{ Simulates cmark's bracket stack + no_link_openers over a label; returns just
+  past the matching ']' or 0, with AAnlo/AHasNested as out-states. }
 function TInlineParser.ScanLabelEnd(startPos: Integer; isImage: Boolean;
   Anlo, AHasNested: PBoolean): Integer;
 var
@@ -4030,9 +3946,8 @@ var
     else
       node := NewInline(itLink, '');
     AppendInline(FRoot, node);
-    { the label is re-parsed as a fresh inline context; links/images inside
-      are determined independently (cmark no_link_openers is reset on every
-      non-image '[' push, so each bracket depends only on its own label). }
+    { The label is re-parsed as a fresh inline context: cmark resets
+      no_link_openers on every non-image '[' push, so each bracket is its own. }
     New(sub, Create(text, FRefs, FRefLabels, FRefCount));
     try
       sub^.Scan;
@@ -4128,9 +4043,8 @@ begin
             ((SliceChar(D^.data, 1) = '*') or (SliceChar(D^.data, 1) = '_'));
 end;
 
-{ Wrap the nodes strictly between opener and closer in an emph/strong node,
-  splicing it in between them. Opener/closer are reduced to their leftover
-  (or emptied) and remain in the tree. } 
+{ Wraps the nodes strictly between opener and closer in an emph/strong node and
+  splices it in; opener/closer keep their leftover run in place. }
 procedure TInlineParser.ProcessMatch(opener, closer: PInline);
 var
   use, oLen, cLen: Integer;
@@ -4157,9 +4071,8 @@ begin
     UnhookInline(tmp);
     AppendInline(E, tmp);
   end;
-  { shortening a delimiter run is just a shorter length - the bytes stay in the
-    pool and are simply not addressed any more. This replaces two Copy calls,
-    each of which allocated a fresh string and refcounted the old one. }
+  { Shortening a delimiter run is just a shorter length: the bytes stay in the
+    pool, unaddressed. Two Copy calls used to allocate and refcount instead. }
   if oLen - use > 0 then Dec(opener^.data.len, use) else opener^.data.len := 0;
   if cLen - use > 0 then Dec(closer^.data.len, use) else closer^.data.len := 0;
   opener^.nextSibling := E;
@@ -4169,12 +4082,8 @@ begin
   closer^.prevSibling := E;
 end;
 
-{ CommonMark 0.31 emphasis. Iterate the top-level inline list only (nested
-  delimiters inside an already-formed emph/strong are never re-processed).
-  Repeatedly: find a closer, look back for the nearest matching opener, match
-  and restart; or drop a closer that cannot open and has no opener. Each
-  iteration makes progress (a match shrinks delimiter runs, a drop removes a
-  closer), so it terminates. } 
+{ CommonMark 0.31 emphasis over the top-level inline list only: repeatedly find a
+  closer, match the nearest opener and restart, or drop it. Each pass progresses. }
 procedure TInlineParser.ProcessEmphasis;
 var
   node, closer, opener: PInline;
@@ -4193,12 +4102,8 @@ begin
         opener := closer^.prevSibling;
         while opener <> Nil do
         begin
-          { cmark 0.31.2 match gate (src/inlines.c process_emphasis): a
-            same-char opener matches unless (one of them can both open and
-            close) AND closer orig-len %3 != 0 AND (sum of orig lens) %3 == 0.
-            Uses ORIGINAL run lengths. NOTE: 0.31.x has NO
-            separated-by-both-flanking check (that was the pre-0.31
-            algorithm); precedence is handled by the rescan + removal. } 
+            { cmark 0.31 match gate, on ORIGINAL run lengths: a same-char opener
+              matches unless (one can both open+close) AND closer%3<>0 AND sum%3=0. }
           if IsDelimNode(opener) and
              (SliceChar(opener^.data, 1) = SliceChar(closer^.data, 1)) and
              CanOpenD(opener) and
@@ -4244,9 +4149,8 @@ begin
       end
       else
       begin
-        { no matching closing run: the whole backtick run is literal text;
-          append it and skip past the run (cmark treats a backtick run as a
-          single unit, so we must not re-scan from the next backtick) } 
+        { no matching closing run: the whole backtick run is literal text, and it
+          is skipped as a unit -- cmark never re-scans from the next backtick. }
         trail := 0;
         while (i + trail <= FSourceLen) and (FSourceP[(i + trail) - 1] = '`') do Inc(trail);
         BufAppend(FSourceP, i - 1, trail);
