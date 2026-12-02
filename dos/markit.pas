@@ -19,20 +19,23 @@ const
   ROWS = 25;
   CELLS = COLS * ROWS;
 
-  { EDIT-style frame: 1 menu, 2 top border, 3..22 text, 23 bottom border,
-    24 h-scrollbar, 25 status; scroll arrows sit at the border/scrollbar ends. }
+  { EDIT frame, measured off MS-DOS EDIT 6.22 by reading its screen cells rather than
+    eyeballing a screenshot: 1 menu, 2 top border, 3..23 text, 24 h-scrollbar,
+    25 status. EDIT draws NO bottom border row and NO right border column -- the text
+    runs straight into the scrollbar, and that is what buys the extra row and column
+    (21 x 78 where the bordered frame fitted 20 x 77). The right vertical appears only
+    when the scrollbars are switched off, a future Options setting. }
   MENU_ROW    = 1;
   TITLE_ROW   = 2;
   EDIT_TOP    = 3;
-  EDIT_BOTTOM = 22;
-  BORDER_ROW  = 23;
+  EDIT_BOTTOM = 23;
   HSCROLL_ROW = 24;
   STATUS_ROW  = 25;
   VSCROLL_COL = 80;
   FRAME_LCOL  = 1;
-  FRAME_RCOL  = 79;
+  FRAME_RCOL  = 79;   { last text column, and the last dash of the top border }
   EDIT_LEFT   = 2;
-  EDIT_RIGHT  = 78;
+  EDIT_RIGHT  = 79;
 
   { Default CP437 cells per TAB stop: 8 = the EDIT/terminal convention, measured on
     EDIT.COM (a TAB at col 1 lands the caret on col 9). CommonMark 0.31.2 s2.2 measures
@@ -2314,11 +2317,13 @@ var
   boxW, left, c: Integer;
 begin
   { EDIT-style top border: box-drawing line with the filename in a reverse-video
-    notch; the scrollbar up arrow sits at this row's right edge. }
+    notch. The line runs all the way to the scrollbar column and the NE corner sits ON
+    it -- there is no vertical below it, so the border joins the scrollbar directly.
+    The up arrow therefore moves DOWN to the first text row (DrawVScrollBar). }
   FillRect(1, TITLE_ROW, COLS, TITLE_ROW, 32, AT_BG);
   PutCell(1, TITLE_ROW, G_NW, AT_TEXT);
-  for c := 2 to FRAME_RCOL-1 do PutCell(c, TITLE_ROW, G_H, AT_TEXT);
-  PutCell(FRAME_RCOL, TITLE_ROW, G_NE, AT_TEXT);
+  for c := 2 to FRAME_RCOL do PutCell(c, TITLE_ROW, G_H, AT_TEXT);
+  PutCell(VSCROLL_COL, TITLE_ROW, G_NE, AT_TEXT);
   if CurFile = '' then
     title := 'Untitled'
   else
@@ -2327,30 +2332,17 @@ begin
   left := (COLS - boxW) div 2 + 1;
   FillRect(left, TITLE_ROW, left+boxW-1, TITLE_ROW, 32, AT_INV);
   PutStr(left+1, TITLE_ROW, title, AT_INV);
-  PutCell(VSCROLL_COL, TITLE_ROW, G_UP, AT_TEXT);
-end;
-
-procedure DrawBottomBorder;
-var c: Integer;
-begin
-  { EDIT-style bottom border: └───...───┘; the down arrow sits at the
-    right edge on the scrollbar column. }
-  FillRect(1, BORDER_ROW, COLS, BORDER_ROW, 32, AT_BG);
-  PutCell(1, BORDER_ROW, G_SW, AT_TEXT);
-  for c := 2 to FRAME_RCOL-1 do PutCell(c, BORDER_ROW, G_H, AT_TEXT);
-  PutCell(FRAME_RCOL, BORDER_ROW, G_SE, AT_TEXT);
-  PutCell(VSCROLL_COL, BORDER_ROW, G_DN, AT_TEXT);
 end;
 
 procedure DrawFrame;
 var r: Integer;
 begin
-  { EDIT-style left/right border columns around the text area }
+  { EDIT draws the LEFT border only. There is no right border column and no bottom
+    border row: the text area extends to FRAME_RCOL and to EDIT_BOTTOM, and the
+    h-scrollbar row owns its own end bars. G_SW/G_SE are consequently unused here --
+    the frame is open on the right and bottom by design, not unfinished. }
   for r := EDIT_TOP to EDIT_BOTTOM do
-  begin
     PutCell(FRAME_LCOL, r, G_V, AT_TEXT);
-    PutCell(FRAME_RCOL, r, G_V, AT_TEXT);
-  end;
 end;
 
 procedure DrawTextArea;
@@ -2433,24 +2425,30 @@ end;
 procedure DrawVScrollBar;
 var
   r, i: Integer;
-  visH, total: Integer;
+  visH, trackH, total: Integer;
   thumbTop, thumbLen: Integer;
 begin
-  { EDIT look: crosshatch track + proportional solid thumb in the scrollbar
-    column; up/down arrows live on the border rows. }
+  { EDIT puts the up/down arrows ON the first and last text rows of the scrollbar
+    column -- they used to sit on the border rows, and the bottom one no longer
+    exists -- with the track and thumb filling the rows between them. So the thumb
+    represents visH text rows but is DRAWN in the shorter track: with no border rows
+    those two counts are no longer equal, and conflating them mis-scales the thumb. }
   visH  := EDIT_BOTTOM - EDIT_TOP + 1;
+  trackH := EDIT_BOTTOM - EDIT_TOP - 1;
   total := Length(Lines);
   thumbTop := 0;
-  thumbLen := visH;                   { content fits: full-height thumb }
+  thumbLen := trackH;                 { content fits: full-height thumb }
   if total > visH then
   begin
-    thumbLen := visH * visH div total;
+    thumbLen := trackH * visH div total;
     if thumbLen < 1 then thumbLen := 1;
-    thumbTop := VScroll * (visH - thumbLen) div (total - visH);
+    thumbTop := VScroll * (trackH - thumbLen) div (total - visH);
   end;
-  for r := EDIT_TOP to EDIT_BOTTOM do
+  PutCell(VSCROLL_COL, EDIT_TOP, G_UP, AT_TEXT);
+  PutCell(VSCROLL_COL, EDIT_BOTTOM, G_DN, AT_TEXT);
+  for r := EDIT_TOP+1 to EDIT_BOTTOM-1 do
   begin
-    i := r - EDIT_TOP;
+    i := r - (EDIT_TOP+1);
     if (i >= thumbTop) and (i < thumbTop+thumbLen) then
       PutCell(VSCROLL_COL, r, G_THUMB, AT_TEXT)
     else
@@ -2460,17 +2458,21 @@ end;
 
 procedure DrawHScrollBar;
 var
-  c, i, j: Integer;
+  c, i: Integer;
   visW, trackW, total: Integer;
   thumbLeft, thumbLen: Integer;
 begin
-  { EDIT look: full-width row under the bottom border, arrows at both
-    ends, shaded track + proportional thumb. }
+  { Measured off EDIT: this row carries a vertical bar at BOTH ends (col 1 and the
+    scrollbar column -- EDIT's right bar is how the scrollbar column terminates), the
+    arrows one cell inside them, and the track between. The row fills and draws its
+    own end bars rather than relying on DrawFrame, so it does not depend on draw order. }
   FillRect(1, HSCROLL_ROW, COLS, HSCROLL_ROW, 32, AT_BG);
-  PutCell(1,             HSCROLL_ROW, G_LF, AT_TEXT);
-  PutCell(VSCROLL_COL,   HSCROLL_ROW, G_RR, AT_TEXT);
+  PutCell(FRAME_LCOL,    HSCROLL_ROW, G_V,  AT_TEXT);
+  PutCell(VSCROLL_COL,   HSCROLL_ROW, G_V,  AT_TEXT);
+  PutCell(2,             HSCROLL_ROW, G_LF, AT_TEXT);
+  PutCell(FRAME_RCOL,    HSCROLL_ROW, G_RR, AT_TEXT);
   visW   := EDIT_RIGHT - EDIT_LEFT + 1;
-  trackW := COLS - 2;
+  trackW := FRAME_RCOL - 3;   { cols 3 .. FRAME_RCOL-1, inside the arrows }
   total := MaxLineLen;   { cached; was an O(document) scan every frame }
   thumbLeft := 0;
   thumbLen := trackW;                   { content fits: full-width thumb }
@@ -2480,9 +2482,9 @@ begin
     if thumbLen < 1 then thumbLen := 1;
     thumbLeft := HScroll * (trackW - thumbLen) div (total - visW);
   end;
-  for c := 2 to COLS-1 do
+  for c := 3 to FRAME_RCOL-1 do
   begin
-    i := c - 2;
+    i := c - 3;
     if (i >= thumbLeft) and (i < thumbLeft+thumbLen) then
       PutCell(c, HSCROLL_ROW, G_THUMB, AT_TEXT)
     else
@@ -2810,7 +2812,7 @@ begin
   if PerfOn and PerfPhases then t2 := PitTicks;
 
   if ForceChrome then
-  begin DrawFrame; DrawBottomBorder; ChromeStaticOk := True; end;
+  begin DrawFrame; ChromeStaticOk := True; end;   { no bottom border: EDIT has none }
 
   if ForceChrome or (VScroll <> LastVSRow) or (Length(Lines) <> LastVSCount) then
   begin DrawVScrollBar; LastVSRow := VScroll; LastVSCount := Length(Lines); end;
