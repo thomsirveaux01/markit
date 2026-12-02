@@ -1297,10 +1297,15 @@ sentence or a fragment, **at most two lines**, never a comment that duplicates t
 apparently-redundant code so nobody "simplifies" it away, link copied code and external references,
 measurable `TODO(scope):` markers, decorative dividers always cut.
 **Kept on purpose as multi-line:** binary-format and grammar specs — the generated `.inc` headers, the
-HTML tag grammar, the line-store layout. Those are the spec, not prose.
+HTML tag grammar, the line-store layout — and the header of each test harness (its WHY, its invariants
+and its build/run recipe). Those are specs and test-design notes, not prose.
 **Tracker IDs live in commit messages, not comments:** `git log --grep=T28` is the issue tracker. Fixed
 bugs are git history; a comment states the rule the code still has to obey, not the story of how it got
 there.
+**Counting basis for every comment number quoted in a commit message:** full-line `{ }` comment lines
+only; a trailing comment is part of its code line and is not counted (the bible's own measure). The
+earliest comment-pass commits on 2026-12-02 counted trailing comments too, so their numbers run ~100
+higher on the same file and are not comparable with later ones.
 
 ## Permissions Log
 - 2026-11-25: **User** installed **Apple `container` 1.7.1** (signed `.pkg`, admin password);
