@@ -17,6 +17,7 @@ tools/vmprobes/rect
 # The native gates build these host binaries in tests/; they carry no extension.
 tests/cm_test
 tests/corpus_test
+tests/undo_test
 
 # --- Emulator disk images: large binaries, not source ---
 # VM disks are user-managed and change outside this repo; the .DSK images are
