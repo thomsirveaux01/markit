@@ -6,7 +6,7 @@ program markit;
   renderer, EDIT-style chrome, HTML export via unit cmark. ASCII source; CP437 glyphs are #$xx. }
 {$mode objfpc}{$H+}
 
-uses Dos, cmark, cmarkutil;
+uses Dos, cmark, cmarkutil, undotape;
 
 { [RBIL] = Ralf Brown's Interrupt List, https://fd.lod.bz/rbil/ }
 
@@ -90,7 +90,8 @@ var
   { runtime attributes, set by InitVideo per adapter class (see there) }
   AT_TEXT, AT_INV, AT_DIM: Byte;
 
-  Lines:   array of string;
+  { TLines (undotape) so a patch applies to the very same thing the tape tests drive. }
+  Lines:   TLines;
   CurLine, CurCol: Integer;
   VScroll, HScroll: Integer;
   Modified: Boolean;
@@ -1072,6 +1073,7 @@ procedure SelClear; forward;   { NewDoc and LoadFile must not leave the anchor d
 procedure NewDoc;
 begin
   SelClear;
+  TapeReset;   { undo does not cross a document replacement }
   EditIdx := -1;
   MaxLenCache := -1;
   Inc(DocRev);
@@ -1093,6 +1095,7 @@ var line: string;
 begin
   line := Lines[CurLine];
   if CurCol > Length(line) then CurCol := Length(line);
+  TapeRecord(CurLine, CurCol, '', c, Modified);
   EditIdx := CurLine;
   EditOldLen := Length(line);
   line := Copy(line, 1, CurCol);
@@ -1109,6 +1112,7 @@ procedure InsertNewline;
 var line, rest: string;
   i: Integer;
 begin
+  TapeRecord(CurLine, CurCol, '', #10, Modified);   { #10 = the break, not a document byte }
   EditIdx := -1;   { line list changed shape }
   line := Lines[CurLine];
   rest := Copy(line, CurCol+1, MaxInt);
@@ -1137,6 +1141,7 @@ begin
       continuation byte of a multi-byte UTF-8 sequence }
     start := CurCol;
     while (start > 1) and IsCont(Ord(line[start])) do Dec(start);
+    TapeRecord(CurLine, start - 1, Copy(line, start, CurCol - start + 1), '', Modified);
     EditIdx := CurLine;
     EditOldLen := Length(line);
     Lines[CurLine] := Copy(line, 1, start-1) + Copy(line, CurCol+1, MaxInt);
@@ -1147,6 +1152,7 @@ begin
   else if CurLine > 0 then
   begin
     prev := Lines[CurLine-1];
+    TapeRecord(CurLine - 1, Length(prev), #10, '', Modified);
     Lines[CurLine-1] := prev + Lines[CurLine];
     CurCol := Length(prev);
     Dec(CurLine);
@@ -1167,6 +1173,7 @@ begin
     { delete the WHOLE character at the cursor (full UTF-8 sequence) }
     n := Utf8CharLen(Ord(line[CurCol+1]));
     if CurCol + n > Length(line) then n := Length(line) - CurCol;
+    TapeRecord(CurLine, CurCol, Copy(line, CurCol+1, n), '', Modified);
     EditIdx := CurLine;
     EditOldLen := Length(line);
     Lines[CurLine] := Copy(line, 1, CurCol) + Copy(line, CurCol+n+1, MaxInt);
@@ -1175,12 +1182,55 @@ begin
   end
   else if CurLine < High(Lines) then
   begin
+    TapeRecord(CurLine, CurCol, #10, '', Modified);
     EditIdx := -1;
     Lines[CurLine] := line + Lines[CurLine+1];
     DeleteLine(CurLine+1);
     LineDirty[CurLine] := True;
   end;
   Modified := True;
+end;
+
+{ The tape owns the patch, the cursor and the Modified flag; the editor owns every
+  cache the patch invalidates -- line lengths, the longest-line cache, the dirty rows. }
+procedure SyncAfterPatch;
+begin
+  if Length(LineDirty) <> Length(Lines) then SetLength(LineDirty, Length(Lines));
+  EditIdx := -1;
+  MaxLenCache := -1;
+  Inc(DocRev);
+  MarkAllDirty;      { also blanks the tail rows a shortened document uncovers }
+  SelClear;          { the anchor can only dangle now }
+end;
+
+procedure DoUndo;
+var l, c: Integer;
+  m: Boolean;
+begin
+  if not TapeUndo(Lines, l, c, m) then
+  begin
+    StatusMsg := 'Nothing to undo';
+    Exit;
+  end;
+  CurLine := l; CurCol := c;
+  Modified := m;
+  SyncAfterPatch;
+  StatusMsg := 'Undo';
+end;
+
+procedure DoRedo;
+var l, c: Integer;
+  m: Boolean;
+begin
+  if not TapeRedo(Lines, l, c, m) then
+  begin
+    StatusMsg := 'Nothing to redo';
+    Exit;
+  end;
+  CurLine := l; CurCol := c;
+  Modified := m;
+  SyncAfterPatch;
+  StatusMsg := 'Redo';
 end;
 
 procedure MoveUp;
@@ -1688,6 +1738,7 @@ begin
     Exit;
   end;
   SelClear;
+  TapeReset;   { undo does not cross a document replacement }
   EditIdx := -1;
   MaxLenCache := -1;
   { Count the lines first and size both arrays once: nlines is exact (breaks + 1, always >= 1).
@@ -2448,12 +2499,17 @@ begin
   Result := (sel = MENU_OPTIONS) and (idx = 0);
 end;
 
-{ The Edit menu is a shell: no clipboard and no undo stack exist yet (T33), so its items are
-  drawn and navigable but run nothing. A disabled item still highlights when selected -- dimming
-  it then too would hide the cursor -- so only an UNSELECTED disabled item draws dim. }
+{ Undo and Redo follow the tape; Cut/Copy/Paste still have no clipboard behind them (T33).
+  A disabled item still highlights when selected -- dimming it then too would hide the
+  cursor -- so only an UNSELECTED disabled item draws dim. }
 function MenuIsEnabled(sel, idx: Integer): Boolean;
 begin
-  Result := sel <> MENU_EDIT;
+  if sel <> MENU_EDIT then Exit(True);
+  case idx of
+    0: Result := TapeCanUndo;
+    1: Result := TapeCanRedo;
+  else Result := False;
+  end;
 end;
 
 { Index of the committed TabStop in TabPick, so the flyout opens with the cursor on
@@ -3263,9 +3319,8 @@ end;
 procedure ExecuteMenuItem;
 begin
   StatusMsg := '';
-  { A shell item runs nothing: the Edit menu is drawn and navigable, but there is no
-    clipboard or undo stack to call yet (T33). The status line already says 'Not
-    available yet' (DrawStatusBar), and the menu stays open. }
+  { A disabled item runs nothing and the menu stays open; DrawStatusBar already says
+    'Not available yet' on its row, which is why a message set here would be invisible. }
   if not MenuIsEnabled(MenuSel, MenuItem) then Exit;
   { A flyout item is a setting, not a command: Enter opens the flyout and the menu
     STAYS open, so this must not tear the menu down before handing over. }
@@ -3293,6 +3348,13 @@ begin
       5: HandleEsc;
     end;
   end
+  else if MenuSel = MENU_EDIT then
+  begin
+    case MenuItem of
+      0: DoUndo;
+      1: DoRedo;
+    end;
+  end
   else if MenuSel = MENU_HELP then
   begin
     case MenuItem of
@@ -3301,7 +3363,7 @@ begin
     end;
   end;
   { MENU_OPTIONS: its only item is the Tabs flyout, handled above.
-    MENU_EDIT: unreachable while every item is disabled. }
+    MENU_EDIT 2..4 are Cut/Copy/Paste, unreachable while the clipboard is missing. }
 end;
 
 function ConfirmExit: Char;
@@ -3409,8 +3471,12 @@ begin
   else
   begin
     case KeyCh of
-      { Esc must never quit the editor (exit is File|Exit -> HandleEsc); here its only job
-        is to drop the selection. }
+      { Ctrl+Z / Ctrl+Y arrive as plain control bytes ($1A, $19), which the printable
+        filter below used to swallow. }
+      #$1A: DoUndo;
+      #$19: DoRedo;
+      { Esc must never quit the editor (exit is File|Exit -> HandleEsc); here its only
+        job is to drop the selection. }
       #$1B: SelClear;
       { Typing does NOT yet replace the selection - that is Phase 3. Clearing first
         keeps the shading from sitting on a range the text has moved under. }
@@ -3615,6 +3681,7 @@ begin
   LastMenuSig := -1; LastVSRow := -1; LastVSCount := -1;
   LastHSRow := -1;   LastHSMax := -1;
   LastStLine := -1;  LastStCol := -1; LastStItem := -1;
+  TapeInit;
   InitVideo;
   InstallBreakGuard;
   ShowCursor;   { once; RenderAll only repositions, never re-shows }
