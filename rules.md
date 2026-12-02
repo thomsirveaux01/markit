@@ -146,8 +146,9 @@ do not add up linearly:** re-measure whole, never sum deltas. One item at a time
 user's explicit word): Esc no longer quits; TAB is a real `$09` byte; `Yes/No/Cancel` labels; the About
 credits; column-exact horizontal scrolling; the corrected h-scrollbar arrow glyphs; **Options ▸ Tabs**
 (tab stop 0/2/4/6/8, default 8, per-run, not persisted); and the EDIT-style **open frame** — no bottom
-border row, no right border column, text area 21 rows × 78 cols instead of 20 × 77. Current test binary
-**158,370 B**, DGROUP `0x9468` = 38,000 B, against the 512 KB ceiling.
+border row, no right border column, text area 21 rows × 78 cols instead of 20 × 77, and the **T34 overlay
+ dead-pixel fix**. Current test binary **158,516 B**, DGROUP `0x946A` = 38,002 B, against the 512 KB ceiling
+(T34 cost +146 B / +2 B; comparison warnings 0, the 3 deliberate NEW/DISPOSE hints, 8,514 lines compiled).
 
 ### Batch 9 — the VM / hardware pass — **PARKED 2026-12-02: agent host control withdrawn**
 **Start cold:** read `docs/harness-86box.md` first — loop, capture trap, injection rules, **image budget**
@@ -228,16 +229,17 @@ settled by hand at the keyboard on 2026-12-02 -- they are bugs now, not open que
   to bind to Copy: no INT 23h hook and no flag poking needed.** Ctrl-Break stays the abort (INT 1Bh, hooked).
   Caveat: DOS 3.30 under DOSBox — mechanism understood *and* measured, not yet re-run on the 86Box VMs.
 
-* **T34 — closed overlays leave dead pixels that are never repainted.** Found 2026-12-02 in-container on the
-  current test build (158,370 B), reproducible: open Export HTML, Esc out, and the browser's and the File
-  popdown's cells stay on screen indefinitely — typing and opening Help draw *over* them but never clear
-  them. **Root cause, read directly:** `DrawTextArea` clears a viewport row only when
-  `j < Length(LineDirty)`, and `LineDirty` is sized to `Length(Lines)`, so whenever the document is shorter
-  than the 21-row window **every row below the last line is never rebuilt** — and `MarkAllDirty` cannot
-  reach those rows either, since it only marks `0..High(LineDirty)`. So `RenderAll`'s
-  `Overlay <> PrevOverlay → MarkAllDirty` insurance is a no-op for exactly the rows overlays dirty.
-  Fix direction: clear and dirty the whole viewport, not just rows that have a line. The app was alive
-  throughout (`n=` kept counting, `aaa` typed correctly), so this is a repaint bug, not a wedge.
+* **T34 — closed overlays left dead pixels that were never repainted. FIXED 2026-12-02, verified on target.**
+  Was: open Export HTML and Esc out and the browser's and File popdown's cells stayed on screen forever.
+  **Root cause:** `DrawTextArea` cleared a viewport row only when `j < Length(LineDirty)`, and `LineDirty` is
+  sized to `Length(Lines)`, so whenever the document was shorter than the 21-row window **every row below the
+  last line was never rebuilt** — and `MarkAllDirty` could not reach those rows either, only marking
+  `0..High(LineDirty)`, which made `RenderAll`'s `Overlay <> PrevOverlay → MarkAllDirty` insurance a no-op
+  for exactly the rows overlays dirty. Same cause ghosted a **deleted last line** and a **shorter loaded
+  file**. **Fix:** a `TailDirty` flag blanks the viewport rows past the last line (`FillRect`, so it marks
+  `RowDirty`); set by `MarkAllDirty` and by a line-count/scroll backstop in `RenderAll`. Verified in-container
+  on DOS 3.30: Esc from the Export browser, `File|New` over 3 typed lines, and closing Help all leave the
+  text area completely clean.
 
 ### T21 — full-feature pre-deploy checklist (REDEFINED 2026-12-02; blocked only on VM control)
 The old wording ("the user's two physical machines", "64 MB DOS 6.22 box whose reported hang has never been

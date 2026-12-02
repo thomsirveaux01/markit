@@ -123,6 +123,10 @@ var
   InAbout: Boolean;
 
   LineDirty:   array of Boolean;  { parallel to Lines: row must be rebuilt }
+  { LineDirty is sized to Lines, so it cannot reach viewport rows BELOW the last
+    line: an overlay's pixels there, or a deleted last line, would never be
+    cleared. This flag blanks that tail - T34. }
+  TailDirty: Boolean = True;
   LastVScroll, LastHScroll: Integer;
   LastCurC, LastCurR: Integer;    { hardware cursor position, -1 = unknown }
   PrevInMenu, PrevOverlay: Boolean;
@@ -1011,6 +1015,7 @@ procedure MarkAllDirty;
 var i: Integer;
 begin
   for i := 0 to High(LineDirty) do LineDirty[i] := True;
+  TailDirty := True;   { MarkAllDirty cannot reach the tail rows - see T34 }
 end;
 
 procedure NewDoc;
@@ -2347,7 +2352,7 @@ end;
 
 procedure DrawTextArea;
 var
-  i, j, b, cell, base, n, vcol, pad: Integer;
+  i, j, b, cell, base, n, vcol, pad, tail: Integer;
   line: string;
   visH, visW: Integer;
   ch, oem: Byte;
@@ -2419,6 +2424,16 @@ begin
         Inc(b, n);
       end;
     end;
+  end;
+  { Blank the rows below the last line. LineDirty cannot reach them (sized to
+    Lines), so this is the only thing that clears overlay pixels there. }
+  if TailDirty then
+  begin
+    tail := Length(Lines) - VScroll;   { first viewport row past the last line }
+    if tail < 0 then tail := 0;
+    if tail < visH then
+      FillRect(EDIT_LEFT, EDIT_TOP + tail, EDIT_RIGHT, EDIT_BOTTOM, 32, AT_BG);
+    TailDirty := False;
   end;
 end;
 
@@ -2792,6 +2807,9 @@ begin
     close, every visible row must be rebuilt afterwards }
   Overlay := InBrowser or InHelp or InAbout;
   if (Overlay <> PrevOverlay) or (InMenu <> PrevInMenu) then MarkAllDirty;
+  { A document that shrank (deleted last line, New, loading a shorter file) can
+    leave the old last rows showing with no line dirty at all - T34 backstop. }
+  if (Length(Lines) <> LastVSCount) or (VScroll <> LastVSRow) then TailDirty := True;
   { Chrome (menu/title/frame/scrollbars/status) is static unless an input
     changes, and typing changes none; overlays force a redraw as insurance. }
   ForceChrome := Overlay or InMenu or (Overlay <> PrevOverlay) or
