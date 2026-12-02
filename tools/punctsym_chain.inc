@@ -20,7 +20,7 @@
  is left wrong here deliberately - this file records what was transcribed,
  and the generator widens it to LongInt when it writes the reference chain.
  On i8086 Integer is 16-bit signed, which is the bug this whole apparatus
- exists to prove was fixed (rules.md, BUG N1).
+ exists to prove was fixed.
 ===========================================================================
 }
 

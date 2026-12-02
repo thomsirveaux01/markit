@@ -120,8 +120,8 @@ type
     function Parse(const AText: string): PBlock;
     procedure FreeTree;
   end;
-  { TParser/TInlineParser are objects, not classes (rules.md T12/T15): no VMT,
-    no NewInstance/Dispatch/Create family, allocated with New/Dispose. } 
+  { TParser/TInlineParser are objects, not classes: no VMT, no
+    NewInstance/Dispatch/Create family, allocated with New/Dispose. } 
   PParser = ^TParser;
 
   procedure RenderBlockToStream(B: PBlock; W: TWriteProc);
@@ -2854,8 +2854,8 @@ begin
     btHeading:
       begin
         DoCr(W);
-        { sequential appends, never a 3-operand `+` chain - see IsBlockTagName
-          and rules.md T9 } 
+        { sequential appends, never a 3-operand `+` chain: >2 operands calls
+          fpc_ansistr_concat_multi. See IsBlockTagName for the blob form. } 
         s := '<h';
         s := s + IntToStrLocal(B^.level);
         s := s + '>';

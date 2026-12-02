@@ -7,7 +7,7 @@ BS=$'\\'   # a single backslash, for safe comparison (unusable as a case pattern
 #   mode kc  -> explicit ANSI `key code` per character (the fix being measured)
 #   mode ctrlz -> send Ctrl-Z three times (end burst; 3x because one can be lost)
 #   mode ctrlq -> send Ctrl-] three times (end burst + quit the probe)
-# rules.md: frontmost + ONE CHARACTER AT A TIME is the only input path that works.
+# docs/harness-86box.md: frontmost + ONE KEY CODE AT A TIME is the only path that works.
 pid=$1; mode=$2; delay=$3; text=$4; enter=$5
 f="${VMCAP_DIR:-${TMPDIR:-/tmp}/vmcap}/_ty.scpt"
 mkdir -p "$(dirname "$f")"
@@ -30,7 +30,7 @@ case "$mode" in
   ctrlq)
     for i in 1 2 3; do emit "key code 30 using control down"; emit "delay 0.2"; done ;;
   # ksbulk = ONE keystroke call carrying the whole string. This is the exact form
-  # rules.md blames for `keystroke "type config.sys"` arriving as `tygsys`, and it
+  # harness-86box.md blames for `keystroke "type config.sys"` arriving as `tygsys`; it
   # is a DIFFERENT code path from per-character keystroke: System Events posts the
   # whole string itself instead of us looping. It must be measured separately,
   # because "strings under 10 chars survive" is a claim about THIS form only.

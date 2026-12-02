@@ -2,7 +2,7 @@
 # cap.sh <vmpid> [outname] - capture ONLY the text area of a VM window and
 # upscale it, in one call.
 #
-# Two rules.md requirements drive this: -R only (never -l), and upscale before
+# Two rules from docs/harness-86box.md drive this: -R only (never -l), and upscale before
 # reading. Added here because these VM windows OVERLAP each other: a region
 # capture of a VM that is behind another window captures whatever is on top,
 # which yields a perfectly readable screenshot of the WRONG machine. So the

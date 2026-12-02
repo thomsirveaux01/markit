@@ -3,7 +3,7 @@ import Foundation
 
 // Print the window rectangle + onscreen state for a pid.
 // Usage: ./rect <pid>   ->  "onscreen=<bool> x=<x> y=<y> w=<w> h=<h> name=<title>"
-// rules.md: onscreen=true is the pre-check for EVERYTHING. If it is false the
+// docs/harness-86box.md: onscreen=true is the pre-check for EVERYTHING. If false the
 // window is not on the active Space and no capture can show live content.
 
 let args = CommandLine.arguments

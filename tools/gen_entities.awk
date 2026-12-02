@@ -88,7 +88,11 @@ BEGIN {
   # byte (`= #129#195...`) because the first header is >= 0x80 and therefore has
   # no opening quote in front of it. Anchoring on the quote silently matches
   # nothing and the script then reports "expected exactly one ENT_DATA line,
-  # saw 0" (rules.md gotcha 95). unescape() drops the quotes either way.
+  # saw 0". unescape() drops the quotes either way.
+  # LANDMINE: this is the only reader of the ENT_DATA literal. It matches the
+  # declaration text `ENT_DATA: string = `; changing that declaration (e.g. to
+  # PChar to save DGROUP) silently breaks regeneration and with it the entity
+  # decode-parity harness that proves all 2,125 entities survive.
   sub(/.*ENT_DATA: string = /, "", blob)
   # Strip the line's Pascal tail from the END, because the literal may legally
   # end either with a quote or with a #ddd escape (the last replacement byte is
