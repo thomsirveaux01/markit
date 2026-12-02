@@ -1,8 +1,7 @@
 (*!
- * dbg.pas — progress-printing harness to locate a hanging spec example.
- * Prints + flushes "TEST <n> :: <md snippet>" before each render. The last
- * line printed before a hang identifies the culprit.
- *!*)
+ * dbg.pas - progress-printing harness to locate a hanging spec example: prints
+ * and flushes "TEST <n> :: <md>" before each render, so the last line is the one.
+ !*)
 {$mode objfpc}{$H+}
 program dbg;
 

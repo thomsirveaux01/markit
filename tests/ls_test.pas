@@ -1,18 +1,12 @@
-{ Unit test for core/linestore.pas.  Native build only (it checks storage
-  invariants, it is not a target binary): the point is to prove the offset index
-  and the sentinel stay consistent through every mutator, because an
-  inconsistency there is a bad offset into Buf, which on the 16-bit target is a
-  read or write outside the buffer rather than a caught error.
-
-  Every case asserts the SAME two invariants, which is what the app depends on:
-    A. Start[Count] = Length(Buf) + 2                 (the sentinel)
-    B. the lines the store reports, joined with LF, reassemble the buffer
-       exactly - so a gap or an overlap between index entries shows up even when
-       it happens to leave every visible line looking right
-  plus an explicit expected line list wherever one is meaningful.
-
-  Build and run:
-    fpc -Cr -Co -Ci -Fu<abs>/core -FE<dir> tests/ls_test.pas && <dir>/ls_test
+{ Unit test for core/linestore.pas. Native build only: it proves the offset index
+  and the sentinel stay consistent through every mutator, because an inconsistency
+  there is a bad offset into Buf, which on the 16-bit target is a read or write
+  outside the buffer rather than a caught error.
+  Every case asserts the two invariants the app depends on:
+    A. Start[Count] = Length(Buf) + 2                (the sentinel)
+    B. the reported lines joined with LF reassemble Buf exactly, so a gap or an
+       overlap shows up even when every visible line still looks right
+  Build and run: fpc -Cr -Co -Ci -Fu<abs>/core -FE<dir> tests/ls_test.pas
   -Cr matters: it is what catches an out-of-range index entry. }
 program ls_test;
 {$mode objfpc}{$H+}
@@ -95,10 +89,10 @@ begin
   PassN := 0; FailN := 0;
   LS.Init;
 
-  { ---- empty document ---- }
+  { empty document }
   Check('init', '');
 
-  { ---- LoadFrom: the ending shapes, and the counts the caller needs ---- }
+  { LoadFrom: the ending shapes, and the counts the caller needs }
   crlf := 0; lf := 0;
   LS.LoadFrom('one' + #10 + 'two' + #10 + 'three', crlf, lf);
   Check('lf', 'one|two|three');
@@ -135,7 +129,7 @@ begin
   LS.LoadFrom('x' + #13#10 + 'y' + #10 + 'z' + #13, crlf, lf);
   Check('mixed-endings', 'x|y|z|');
 
-  { ---- SetLine ---- }
+  { SetLine }
   LS.LoadFrom('aaa' + #10 + 'bbb' + #10 + 'ccc', crlf, lf);
   LS.SetLine(1, 'X');         Check('set-shorter', 'aaa|X|ccc');
   LS.SetLine(1, 'YYYYYYYY');  Check('set-longer', 'aaa|YYYYYYYY|ccc');
@@ -146,7 +140,7 @@ begin
   LS.SetLine(0, 'head');      Check('set-first-longer', 'head|mid|');
   LS.SetLine(2, 'tail');      Check('set-last-longer', 'head|mid|tail');
 
-  { ---- InsertLine ---- }
+  { InsertLine }
   LS.LoadFrom('b', crlf, lf);
   LS.InsertLine(0, 'a');      Check('ins-head', 'a|b');
   LS.InsertLine(2, 'c');      Check('ins-tail', 'a|b|c');
@@ -154,7 +148,7 @@ begin
   LS.InsertLine(4, 'd');      Check('ins-after-tail', 'a||b|c|d');
   LS.InsertLine(0, '');       Check('ins-blank-head', '|a||b|c|d');
 
-  { ---- DeleteLine ---- }
+  { DeleteLine }
   LS.LoadFrom('a' + #10 + 'b' + #10 + 'c' + #10 + 'd', crlf, lf);
   LS.DeleteLine(1);           Check('del-mid', 'a|c|d');
   LS.DeleteLine(0);           Check('del-head', 'c|d');
@@ -166,7 +160,7 @@ begin
   LS.DeleteLine(0);           Check('del-head-of-2', 'b');
   LS.DeleteLine(5);           Check('del-out-of-range-ignored', 'b');
 
-  { ---- EditLine: the keystroke primitive ---- }
+  { EditLine: the keystroke primitive }
   LS.LoadFrom('hello world' + #10 + 'second' + #10 + 'third', crlf, lf);
   LS.EditLine(0, 5, 0, ' there');      Check('edit-insert-mid', 'hello there world|second|third');
   LS.EditLine(0, 0, 6, '');            Check('edit-delete-head', 'there world|second|third');
@@ -187,7 +181,7 @@ begin
   CheckBool('edit-shrink-tail-ok',
     (LS.GetLine(1) = 'bbbb') and (LS.Sentinel = Length(LS.Buf) + 2));
 
-  { ---- an edit sequence like real use ---- }
+  { an edit sequence like real use }
   LS.LoadFrom('# Title' + #10 + 'Hello world' + #10 + #10 + '- item', crlf, lf);
   Check('md-load', '# Title|Hello world||- item');
   LS.SetLine(1, 'Hello, world!');
@@ -200,7 +194,7 @@ begin
   LS.SetLine(0, '');
   Check('md-blank-first', '|Hello, world!|inserted|- item');
 
-  { ---- LinePtr must agree with GetLine: the render path uses the former ---- }
+  { LinePtr must agree with GetLine: the render path uses the former }
   LS.LoadFrom('alpha' + #10 + #10 + 'gamma' + #10 + 'd', crlf, lf);
   n := 0;
   for i := 0 to LS.Count - 1 do
@@ -214,8 +208,8 @@ begin
     end;
   CheckBool('LinePtr coverage', n = 3);
 
-  { ---- the density case the storage change exists for: 3,000 one-byte lines.
-    Same 5,999 bytes of text, 3,000 lines - the shape that used to die. ---- }
+  { the density case the storage change exists for: 3,000 one-byte lines -- the
+    same 5,999 bytes of text in the shape that used to die. }
   big := '';
   for i := 1 to 3000 do big := big + 'x' + #10;
   Delete(big, Length(big), 1);
@@ -237,7 +231,7 @@ begin
   CheckBool('neighbours survived insert',
     (LS.GetLine(1499) = 'x') and (LS.GetLine(1501) = 'x'));
 
-  { ---- a line containing the separator cannot exist: LF is the delimiter ---- }
+  { a line containing the separator cannot exist: LF is the delimiter }
   LS.LoadFrom('a' + #10 + 'b', crlf, lf);
   cnt := LS.Count;
   CheckBool('count stable', cnt = 2);

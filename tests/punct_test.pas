@@ -1,28 +1,17 @@
 (*!
- * punct_test.pas - exhaustive differential proof for IsPunctOrSymbolCP
- * (native build only; this is a dev/test tool, never shipped to DOS).
+ * punct_test.pas - exhaustive differential proof for IsPunctOrSymbolCP (native
+ * build only; a dev tool, never shipped to DOS).
  *
- * WHAT IT PROVES.  IsPunctOrSymbolCP is a binary search over a generated
- * sorted range table.  IsPunctOrSymbolRef, in punctsym_ref.inc, is the ORIGINAL
- * hand-transcribed comparison chain that the table replaced, with its parameter
- * widened to LongInt so that it is correct as compiled natively.  This test
- * compares the two for EVERY code point U+0000..U+10FFFF.  That is the whole
- * proof: if the table and the chain agree on all 1,114,112 code points, the
- * table encodes exactly the data the chain encoded, and the binary search finds
- * every one of the ranges.
- *
- * WHY IT EXISTS.  The chain declared `cp: Integer`.  On i8086 Integer is 16-bit
- * signed, so the compiler proved 177 of the 334 ranges unreachable and deleted
- * them, and emphasis flanking was wrong for every code point above U+7FFF - a
- * bug the native 652-case suite cannot see, because native Integer is 32-bit.
- * The count this test prints of TRUE answers above 32,767 is therefore also the
- * size of what the target was silently missing; it must be a large number, and
- * if it ever drops to zero something has regressed the parameter type again.
- *
+ * WHAT: IsPunctOrSymbolCP is a binary search over a generated sorted range
+ * table; IsPunctOrSymbolRef (punctsym_ref.inc) is the original comparison chain
+ * it replaced, widened to LongInt so it is correct natively. This compares the
+ * two for EVERY cp U+0000..U+10FFFF -- agreement on all 1,114,112 points means
+ * the table encodes exactly the chain's data and the search finds every range.
+ * WATCH: the TRUE count above 32,767 is what a 16-bit `cp` parameter silently
+ * loses; if it ever drops to 0 the parameter type has regressed again.
  * Build and run:
  *   fpc -Cr -Co -Ci -Fu<abs>/core -Fu<abs>/tests -FE<dir> tests/punct_test.pas
- *   <dir>/punct_test
- *!*)
+ !*)
 {$mode objfpc}{$H+}
 program punct_test;
 
@@ -87,12 +76,8 @@ begin
   cp := $2FFFF;Report('U+2FFFF (Cn, unassigned)',         False, IsPunctOrSymbolCP(cp));
   cp := $10FFFF;Report('U+10FFFF last code point (Cn)',   False, IsPunctOrSymbolCP(cp));
 
-  { 3. The table's own invariants (sorted, disjoint, non-adjacent, every range
-     inside a LongInt and a Word length) are asserted by the generator, which
-     refuses to write the file if any of them fails. They are not re-checked
-     here because PSSymCount/PSSymStart/PSSymLen are declared in cmarkutil's
-     implementation section and are deliberately NOT part of its interface - the
-     app has no reason to look at the table's shape. }
+  { 3. The table's own invariants (sorted, disjoint, non-adjacent, ranges inside a
+    LongInt and a Word length) are asserted by the generator, not re-checked here. }
 
   WriteLn('checks=', checks,
           ' punct_true=', trueTotal,
@@ -103,10 +88,8 @@ begin
     WriteLn('PUNCT FAIL first_offending_cp=', firstBad);
     Halt(1);
   end;
-  { The fix is load-bearing: more than half the P/S code points this function
-    answers TRUE for live above 32,767, and every one of them was dead code on
-    the target before the table. If this ever prints 0, the parameter type has
-    silently narrowed again. }
+  { Load-bearing: over half the P/S code points answered TRUE live above 32,767,
+    all dead code on the target before the table. If this prints 0, it narrowed. }
   if trueAbove = 0 then
   begin
     WriteLn('PUNCT FAIL: no P/S answers above 32,767 - the table is not live');

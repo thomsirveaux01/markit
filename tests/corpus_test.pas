@@ -1,47 +1,27 @@
 (*!
  * Differential corpus - the no-behaviour-change gate (native build only).
  *
- * WHY THIS EXISTS. The 652-example conformance suite proves spec conformance,
- * which is a subset of identical behaviour (rules.md gotcha 101). Two
- * independent copies of a grammar can disagree everywhere the spec has no
- * example and 652/652 stays green - that is exactly how the two
- * link-reference-definition parsers drifted apart on bare-destination
- * parentheses, and it is why this harness was written. It is the gate that
- * priced and then checked the merges of the two HTML grammars and the two
- * reference-definition parsers.
- *
- * WHAT IT DOES. Renders 187 inputs through the engine - each one aimed at a
- * branch the spec does not exercise - plus the project's own sample document,
- * and writes the whole thing as one stream. Output must be byte-identical
- * before and after a refactor that claims to preserve behaviour. If it is not,
- * the refactor changed behaviour and must not be committed on the strength of
- * 652/652 alone.
- *
- * RUN IT (from the repo root; a fresh dir avoids a stale .ppu - gotcha on the
- * conformance suite applies here too):
- *
+ * WHY: the 652-example conformance suite proves spec conformance, which is a
+ * subset of identical behaviour -- two independent copies of a grammar can
+ * disagree everywhere the spec has no example and stay 652/652 green. This is
+ * the gate that priced and checked the merges of the two HTML grammars and the
+ * two link-reference-definition parsers.
+ * WHAT: renders 187 inputs (each aimed at a branch the spec does not exercise)
+ * plus sample.md as one stream; the output must be byte-identical before and
+ * after a refactor that claims to preserve behaviour.
+ * RUN (from the repo root; fresh output dir, a stale .ppu is a trap):
  *   D=$(mktemp -d); fpc -Cr -Co -Ci -Fu"$PWD/core" -FE"$D" tests/corpus_test.pas \
  *     && "$D/corpus_test" sample.md > /tmp/corpus.out
  *   cmp /tmp/corpus.out tests/corpus_golden.txt && echo IDENTICAL
- *
- * ⚠ `sample.md` is ARGUMENT 1 and case 156 renders it, so the golden is only
- * reproducible with the same sample document. Pass it, always.
- *
- * CHANGING THE GOLDEN. Only when a deliberate behaviour change was approved,
- * and then regenerate and read every diff: `"$D/corpus_test" sample.md >
- * tests/corpus_golden.txt`. A golden change with unexamined diffs is not a
- * pass. When a golden legitimately moves, record the case numbers and why in
- * the commit message.
- *
- * ADDING CASES. Extend the corpus BEFORE refactoring a shared scanner, not
- * after - adding the CDATA-in-link-label cases before the HTML-grammar merge
- * is what made that merge checkable at all. Any input that distinguishes two
- * code paths which are about to be unified belongs here first.
- *
- * All inputs are built with #10 / #9 / #$27 concatenation - FPC forbids a
- * literal newline inside a string literal (rules.md gotcha 66), and single
- * quotes are written as #$27 to keep the file free of shell-quoting hazards.
- *!*)
+ * ⚠ sample.md is ARGUMENT 1 and case 156 renders it: the golden is only
+ * reproducible with the same document. Pass it, always.
+ * CHANGING THE GOLDEN: only for an approved behaviour change; regenerate and
+ * read every diff, and put the case numbers and why in the commit message.
+ * ADDING CASES: extend the corpus BEFORE refactoring a shared scanner -- any
+ * input that separates two paths about to be unified belongs here first.
+ * Inputs are built with #10 / #9 / #$27 concatenation: FPC forbids a literal
+ * newline inside a string literal, and #$27 keeps the file shell-quoting safe.
+ !*)
 {$mode objfpc}{$H+}
 program corpus_test;
 
@@ -87,7 +67,7 @@ var
   f: file;
 
 begin
-  { ---- inline HTML: every branch of the grammar ------------------------- }
+  { inline HTML: every branch of the grammar --------------------- }
   T(1, 'a <!-- c --> b');
   T(2, 'a <!--> b');
   T(3, 'a <!---> b');
@@ -146,7 +126,7 @@ begin
   T(55, '<HTTP://EXAMPLE.COM/>');
   T(56, '<http://example.com?foo=bar>');
   T(57, '<foo@bar>');
-  { ---- HTML blocks: every type, and the block/inline grammar split ------ }
+  { HTML blocks: every type, and the block/inline grammar split -- }
   T(58, '<div>' + #10 + 'a' + #10 + '</div>');
   T(59, '<div>' + #10 + 'a' + #10);
   T(60, '<pre><code>x</code></pre>');
@@ -181,7 +161,7 @@ begin
   T(89, '<textarea>' + #10 + '  x' + #10 + '</textarea>');
   T(90, '<PRE>' + #10 + '  x' + #10 + '</PRE>');
   T(91, '<x>' + #10 + #10 + '</x>');
-  { ---- link reference definitions, single-line and multi-line ----------- }
+  { link reference definitions, single-line and multi-line ------- }
   T(92, '[foo]: /url' + #10 + #10 + '[foo]');
   T(93, '[foo]: /url "title"' + #10 + #10 + '[foo]');
   T(94, '[foo]: /url ' + #10 + '  "title"' + #10 + #10 + '[foo]');
@@ -226,7 +206,7 @@ begin
   T(132, '[foo]:' + #10 + '/url' + #10 + '# head' + #10 + #10 + '[foo]');
   T(133, '[foo]: /url' + #10 + '- a' + #10 + #10 + '[foo]');
   T(134, '[foo]: /url "t"' + #10 + 'para' + #10 + #10 + '[foo]');
-  { ---- heading levels / list starts: the IntToStrLocal concat sites ----- }
+  { heading levels / list starts: the IntToStrLocal concat sites - }
   T(135, '# h1' + #10 + '## h2' + #10 + '###### h6' + #10 + '####### h7');
   T(136, '3. a' + #10 + '4. b');
   T(137, '10. a' + #10 + '11. b');
@@ -237,7 +217,7 @@ begin
   T(142, '1) a' + #10 + '10) b');
   T(143, '1000000. a');
   T(144, '* a' + #10 + '* 10. b');
-  { ---- block-tag blob: IsBlockTagName concat site ---------------------- }
+  { block-tag blob: IsBlockTagName concat site ------------------ }
   T(145, '<search>x</search>');
   T(146, '<searchinput>x');
   T(147, '<hgroup>x');
@@ -246,10 +226,9 @@ begin
   T(150, '<param x="1">y');
   T(151, '<track>x');
   T(152, '<search>x' + #10 + #10 + 'para');
-  { ---- mixed documents that hit several sites at once ------------------ }
-  { ---- inline HTML skipped inside link labels: exercises ScanHtmlEnd's
-    per-branch return offsets (i+1 / i / i+2), which is exactly where a naive
-    grammar unification would silently change behaviour ------------------- }
+  { mixed documents that hit several sites at once -------------- }
+  { inline HTML skipped inside link labels: exercises ScanHtmlEnd's per-branch
+    return offsets (i+1 / i / i+2), where a naive grammar merge would drift. }
   T(157, '[<![CDATA[x]]>]');
   T(158, '[a <![CDATA[b]]> c]' + #10 + #10 + '[a]');
   T(159, '[<![CDATA[x]]>]' + #10 + #10 + '[x]');
@@ -266,14 +245,14 @@ begin
   T(170, '[`<![CDATA[x]]>`]');
   T(171, '[<![CDATA[x]]>`t`]');
   T(172, '[x]' + #10 + #10 + '[x]: /u "t<![CDATA[y]]>u"');
-  { ---- ref def destination paren rules --------------------------------- }
+  { ref def destination paren rules ----------------------------- }
   T(173, '[a]: b)c' + #10 + #10 + '[a]');
   T(174, '[a]: (b)c' + #10 + #10 + '[a]');
   T(175, '[a]: b(c)d' + #10 + #10 + '[a]');
   T(176, '[a]: b((c))d' + #10 + #10 + '[a]');
   T(177, '[a]: b(c' + #10 + '"t"' + #10 + #10 + '[a]');
   T(178, '[a]:' + #10 + 'b)c' + #10 + #10 + '[a]');
-  { ---- HTML block vs inline HTML boundary ----------------------------- }
+  { HTML block vs inline HTML boundary ------------------------- }
   T(179, '<!-- x -->' + #10 + '*a*');
   T(180, '<!-- x -->*a*');
   T(181, '<![CDATA[x]]>*a*');
@@ -283,11 +262,11 @@ begin
   T(185, '<!DOCTYPE html>*a*');
   T(186, '<?php ?>*a*');
   T(187, '<!-- x --><b>t</b>');
-  { ---- mixed documents that hit several sites at once ------------------ }
+  { mixed documents that hit several sites at once -------------- }
   T(153, #10 + '<div>' + #10 + '<!-- c -->' + #10 + '<![CDATA[x]]>' + #10 + '<?y?>' + #10 + '<!z>' + #10 + '</div>' + #10 + #10 + '## Head' + #10 + #10 + '5. [a][r]' + #10 + #10 + '[r]: /u "t"');
   T(154, StringOfChar('x', 3000) + ' <b>bold</b> ' + StringOfChar('y', 3000));
   T(155, '<div>' + #10 + StringOfChar('z', 4000) + #10 + '</div>');
-  { ---- the project's own sample document ------------------------------- }
+  { the project's own sample document --------------------------- }
   s := '';
   if ParamCount >= 1 then
   begin

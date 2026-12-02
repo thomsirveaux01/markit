@@ -1,42 +1,16 @@
 { KEYRATE.COM - keystroke injection ceiling probe (Batch 9 VM phase).
-
-  WHY THIS EXISTS
-  rules.md records a "reliable injection ceiling" of 0.25 s / 4 cps for typing
-  into an 86Box VM from macOS System Events. That number came from comparing
-  exactly two points (0.25 s spacing, and ONE zero-delay whole string) and from
-  conflating two different failures: digits/`.` arriving as keypad keys (a macOS
-  key-TRANSLATION fault, fixed by explicit key codes) and characters vanishing
-  with no beep (a DELIVERY loss). Everything between 0 and 0.25 s was never
-  measured. This probe measures it.
-
-  WHY IT IS RESIDENT (v2)
-  A one-shot probe costs a fresh 14 s floppy launch per data point, so a
-  10-point rate sweep would spend most of its time loading. KEYRATE therefore
-  stays resident and takes an unlimited series of BURSTS:
-      Ctrl-Z  ($1A) ends the current burst, reports it, starts the next
-      Ctrl-]  ($1D) ends the current burst, prints the SUMMARY, writes files, quits
-  The whole sweep is then ONE launch. The SUM line at the end is the result of
-  the entire sweep and fits on one screen.
-
-  WHAT IT MEASURES
-  It consumes keys the way MARKIT does - INT 16h AH=00h, blocking, no echo, no
-  other work in the loop - so it is the FASTEST possible consumer. If a
-  character is lost while this runs, it was lost before the guest BIOS queue,
-  i.e. host-side, and no amount of app-side speed can fix it. Per key it records
-    AL        the ASCII byte            -> A:\KR.TXT   (bursts separated by $00)
-    AH        the SCAN code             -> A:\KRSCAN.BIN
-    tick      0040:006C low word        -> A:\KRTIME.BIN
-    backlog   1 if another key queued   -> A:\KRBLK.BIN
-  The scan code distinguishes a main-row '1' ($02) from a keypad '1' ($4F) - the
-  substitution that made `mk16p sample.md` land as `mkrp samplemd`. The backlog
-  flag distinguishes "the consumer fell behind and the 16-deep BIOS ring
-  overflowed" (backlog > 0, and it BEEPS) from "the host never delivered"
-  (backlog = 0, silent) - opposite fixes. Bytes arriving after a burst ends are
-  drained and counted separately: DELAYED is not the same as LOST.
-
-  SCORING IS A BYTE-DIFF OF A:\KR.TXT AGAINST THE INTENDED STRINGS - no OCR.
-  The SUM line gives every burst's count on one screen if the files are lost.
-}
+  Resident by design: a one-shot probe costs a 14 s floppy launch per data point,
+  so KEYRATE takes an unlimited series of bursts instead --
+    Ctrl-Z ($1A) ends the current burst, reports it, starts the next
+    Ctrl-] ($1D) ends it, prints the SUMMARY, writes the files, quits.
+  It consumes keys exactly as MARKIT does (INT 16h AH=00h, blocking, no echo), so
+  it is the fastest possible consumer: a character lost here was lost host-side.
+  Per key it records AL -> A:\KR.TXT (bursts separated by $00), AH (scan code) ->
+  A:\KRSCAN.BIN, the 0040:006C tick -> A:\KRTIME.BIN, and a backlog flag ->
+  A:\KRBLK.BIN. The scan code tells a main-row '1' ($02) from a keypad '1' ($4F);
+  backlog>0 means the consumer fell behind and the 16-deep BIOS ring overflowed
+  (it beeps), backlog=0 and silence means the host never delivered -- opposite
+  fixes. Scoring is a byte-diff of A:\KR.TXT, not OCR. }
 program keyrate;
 {$mode objfpc}{$H+}
 
@@ -214,7 +188,7 @@ begin
   Dump('A:\KRSCAN.BIN', SLogArr, sN);
   Dump('A:\KRBLK.BIN',  BLogArr, bN);
 
-  { ---- SUMMARY: the whole sweep on one screen -------------------------- }
+  { SUMMARY: the whole sweep on one screen }
   ClrScr;
   PutS('KRSUM n='); PutDec(nBurst);
   PutS(' bytes='); PutDec(logN);

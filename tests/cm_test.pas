@@ -1,10 +1,7 @@
 (*!
- * cm_test.pas — CommonMark compliance harness (native build only).
- *
- * Runs all spec examples through the parser + HTML renderer and reports
- * pass/fail. Compile natively (x86_64) — this is a dev/test tool, not
- * shipped to DOS.
- *!*)
+ * cm_test.pas - CommonMark compliance harness (native build only): runs all spec
+ * examples through the parser + renderer and reports pass/fail. Not a DOS binary.
+ !*)
 {$mode objfpc}{$H+}
 program cm_test;
 
