@@ -1,12 +1,6 @@
 (*!
- * cmark.pas — CommonMark 0.31.2 parser (platform-independent core).
- *
- * "Time to Mark It!" — one shared FPC engine for DOS + Windows.
- * Intentionally free of SysUtils so the DOS (i8086, small model) build
- * stays small. Only RTL/system string + char functions are used.
- *
- * Produces a block tree; leaf blocks carry parsed inline children.
- *!*)
+ * cmark.pas - clean-room CommonMark 0.31.2 core (https://spec.commonmark.org/0.31.2/),
+ * shared by the DOS and Windows builds. No SysUtils: it bloats the i8086 build. !*)
 {$mode objfpc}{$H+}
 unit cmark;
 
@@ -149,20 +143,8 @@ type
 
   procedure RenderBlockToStream(B: PBlock; W: TWriteProc);
 
-  { True once ANY allocation inside the engine has failed, for the whole of the
-    parse that failed (Parse clears it, so it always describes the current or
-    most recent parse). The engine deliberately does NOT raise on a failed
-    allocation: a raise would have to be caught by every caller, and an
-    uncaught one is the runtime-error-217 family this project keeps dying of.
-    Instead the allocation helpers mark the failure and the structures stay
-    internally consistent - a grow that failed leaves the old array in place and
-    its entry is simply not appended, a pooled slice comes back empty - so the
-    tree is incomplete but always safe to free and never reads or writes outside
-    a block it owns. The caller that asked for the parse checks this flag,
-    discards the result, reports the failure and deletes the file it made.
-    Why this is not a nicety: in the large model an unchecked nil from GetMem is
-    a write to 0000:0000, i.e. the interrupt vector table, which is exactly why
-    the 2,050-line export wedge looked like a hung machine instead of an error. } 
+  { A failed allocation marks this flag instead of raising: the tree is left
+    incomplete but safe to free, and an unchecked nil GetMem would write the IVT. }
   function CmarkOutOfMemory: Boolean;
 
 implementation
@@ -225,16 +207,8 @@ begin
   Result := DecodeUrlOrTitle(t);
 end;
 
-{ ===================== document byte pool =====================
-  Every byte of document text the engine KEEPS lives here: bump-allocated out of
-  chunks, freed in one go when the tree goes away (TParser.FreeTree). Records
-  hold TSlice values, so nothing in between is reference counted, finalised or
-  tracked - which is the point: on the i8086 target the compiler's automatic
-  managed-field bookkeeping is the T1 fault family, and a pooled slice also drops
-  the ~16-20 byte header each `string` per line costs (T14, the RAM ceiling).
-  CONTRACT: a tree belongs to the parser that built it. Slices are only valid
-  until that parser's tree is freed; nothing may keep a slice past that point.
-  Alignment is not needed - slices are text and the 8086 reads unaligned. }
+{ Kept document bytes are bump-allocated from chunks, freed with the tree: slices
+  have no managed fields (i8086 code+RAM) and are valid until that FreeTree. }
 const
   PoolChunkSize = 4096;
 type
@@ -413,15 +387,8 @@ begin
   PSlice(PChar(base) + LongInt(i) * SizeOf(TSlice))^ := s;
 end;
 
-{ Growth policy for the hand-grown arrays: needed + 25 %, never doubling.
-  Doubling is the reflex, and on this target it is the wrong one: it guarantees
-  that the single largest request the program ever makes is TWICE the memory it
-  actually needs, on a heap with only a few kilobytes left. 25 % slack keeps the
-  realloc count logarithmic (about 23 for 2,050 entries, ~60 KB of copying in
-  total - nothing) while cutting the worst-case request to a quarter over the
-  need, and unlike a fixed step size it never over-allocates a small array by a
-  large factor (a 17-line paragraph gets 28 slots, not 272). Defined before
-  every caller: PtrArrGrow, SliceArrAppend and RefArrAppend all use it. }
+{ Growth policy for the hand-grown arrays: needed + 25 %, never doubling, because
+  doubling makes the largest request ever made twice what the heap can give. }
 function GrowCap(n, cap: Integer): Integer;
 begin
   if n < 16 then n := 16;
@@ -478,15 +445,8 @@ begin
   end;
 end;
 
-{ Join content slices with #10 between them, in ONE pass: the total length is
-  summed first so the result string is allocated exactly once. The loop this
-  replaces built the same string as `txt := txt + SliceToStr(...)` per line,
-  which reallocates and copies the whole accumulator for every line - O(n^2).
-  On the ladder document (one paragraph of 2,050 soft-wrapped lines) that was
-  ~23 MB of copying on a machine with no memory to spare, and the repeated
-  realloc churn was itself a peak-memory hazard: the copy exists BEFORE the old
-  string is freed, so the transient need was twice the final length. A nil or
-  empty slice contributes nothing, exactly as SliceToStr returned ''. }
+{ Joins content slices with #10 in one pass, allocating the result exactly once;
+  `txt := txt + slice` per line is O(n^2) and needs 2x at the worst moment. }
 function JoinSlicesNL(arr: PSlice; count: Integer): string;
 var
   total, pos: LongInt;
@@ -620,8 +580,6 @@ begin
   cap := 0;
 end;
 
-{ ===================== block helpers ===================== }
-
 function NewBlock(AType: TBlockType; ALine: LongInt): PBlock;
 begin
   New(Result);
@@ -693,16 +651,8 @@ begin
   SliceArrAppend(B^.content, B^.contentCount, B^.contentCap, PoolAddStr(ALine));
 end;
 
-{ The same, but taking bytes that are ALREADY in the pool: the block content
-  slice points straight at them instead of copying them a second time. Used for
-  a paragraph-continuation line that container matching left untouched, which is
-  the common case - and the one that matters, because it is every line of a long
-  plain document. Without it the document text is held twice: once as the
-  DoSplit pool copy and again as the per-block content copy (22.5 KB each for the
-  2,050-line ladder document, on a heap that has no 22.5 KB to spare).
-  Lifetime is safe: the pool is append-only, no pool bytes are ever rewritten,
-  and PoolReset - which runs from FreeTree, before the next parse - frees the
-  chunks that BOTH the FLines slices and these borrowed slices point into. }
+  { Same, borrowing bytes already in the pool instead of copying: without it a
+    long document's text is held twice. Safe: the pool is append-only. }
 procedure AddLineSlice(B: PBlock; const SL: TSlice);
 begin
   SliceArrAppend(B^.content, B^.contentCount, B^.contentCap, SL);
@@ -716,8 +666,6 @@ function StartsBlank(const S: string): Boolean;
 begin
   Result := (Length(S) > 0) and IsBlankChar(S[1]);
 end;
-
-{ ===================== inline helpers ===================== }
 
 function NewInline(AType: TInlineType; const AData: string = ''): PInline;
 begin
@@ -820,8 +768,6 @@ begin
     AppendInline(dst, c);
   end;
 end;
-
-{ ===================== line classification ===================== }
 
 function AtxHeading(const ALine: string; out Level: Integer; out ContentStart: Integer): Integer;
 var
@@ -961,9 +907,8 @@ begin
   Result := Pos(t, Blob) > 0;
 end;
 
-{ Validate a complete open or close HTML tag in t (t[1] = '<').
-  Returns the 1-based index of the terminating '>', or 0 if t is not a valid
-  complete tag. Mirrors cmark's opentag/closetag/attribute scanners:
+{ Tag grammar, mirroring cmark's opentag/closetag/attribute scanners. ValidTag
+  returns the 1-based index of the closing '>' of a complete tag in t (t[1]='<'), 0:
     tagname        = [A-Za-z][A-Za-z0-9-]*
     attributename  = [a-zA-Z_:][a-zA-Z0-9:._-]*
     unquotedvalue  = [^ \t\r\n\v\f"'=<>`]+   (non-empty)
@@ -971,7 +916,7 @@ end;
     attrvaluespec  = spacechar* [=] spacechar* attrvalue
     attribute      = spacechar+ attributename attributevaluespec?
     opentag        = tagname attribute* spacechar* [/]? [>]
-    closetag       = [/] tagname spacechar* [>] } 
+    closetag       = [/] tagname spacechar* [>] }
 function ScanCompleteHtmlTag(const t: string): Integer;
 var
   i, n: Integer;
@@ -1178,18 +1123,9 @@ begin
   end;
 end;
 
-{ ===================== link reference definitions ===================== }
 
-
-{ The only link reference definition parser. There used to be a second,
-  single-line copy here for the OpenNewBlocks path; it had drifted from this one
-  on bare-destination parentheses - it accepted unbalanced ones, which the spec
-  forbids (spec.txt 7655-7670) - so the same definition parsed differently
-  depending on whether its author happened to wrap the line. One parser, one
-  rule. firstLine is the (container-stripped) current line; firstLineIdx is its
-  1-based position in FLines and is only used to fetch continuation lines, so
-  singleLine callers may pass any value. Returns the number of lines the
-  definition spans (>= 1) if valid, else 0. }
+{ The only link reference definition parser: a second drifted copy once accepted
+  unbalanced bare destinations (spec.txt 7655-7670). Returns lines spanned, or 0. }
 function TParser.TryRefDefAt(firstLine: string; firstLineIdx: Integer;
                              singleLine: Boolean): Integer;
 var
@@ -1199,15 +1135,8 @@ var
   c: Char;
   parenDepth, k: Integer;
 
-  { Reading the line under the cursor. This used to be ONE function,
-    `LineAt(l): string`, called at 50 sites - so every character test in this
-    routine allocated a heap string, copied a whole line into it, and freed it on
-    the next test. A link-reference hunt over a long document spent most of its
-    allocations on nothing. What the callers actually need is a length and a
-    byte, and both are already in the pool, so they are read in place now.
-    `o` is an OFFSET FROM curPos, not a 1-based index: CurCh(0) is the byte under
-    the cursor, CurCh(1) the one after it - which is exactly the shape of the 26
-    former `LineAt(curLine)[curPos]` / `[curPos + 1]` sites. }
+  { Reading the line under the cursor in place: `o` is an offset from CurPos
+    (CurCh(0) = the byte under it), so no per-test heap string like LineAt had. }
   function LineBase(l: Integer): PChar;
   begin
     if l = 0 then Result := PChar(firstLine)
@@ -1508,8 +1437,6 @@ begin
     PoolAddStr(norm), PoolAddStr(AUrl), PoolAddStr(ATitle));
 end;
 
-{ ===================== container matching ===================== }
-
 function TParser.IsContainer(B: PBlock): Boolean;
 begin
   Result := (B^.bt = btBlockQuote) or (B^.bt = btList) or (B^.bt = btListItem);
@@ -1591,8 +1518,6 @@ begin
   if (ht > 0) and (ht <> 7) then Exit(True);
   Result := False;
 end;
-
-{ ===================== list marker ===================== }
 
 { Parses a list marker at the start of ALine (after up to 3 spaces).
   ContentStart = 1-based position of the first non-blank char after the
@@ -1694,8 +1619,6 @@ begin
   end;
   Result := False;
 end;
-
-{ ===================== the parser ===================== }
 
 constructor TParser.Create;
 begin
@@ -2084,7 +2007,7 @@ begin
       Continue;
     end;
 
-    { ---- container matching (top-down): strip markers, track column ---- }
+    { Container matching (top-down): strip markers, track column. }
     pn := 0;
     p := FCurrent;
     while p <> Nil do begin Inc(pn); p := p^.parent; end;
@@ -2135,8 +2058,7 @@ begin
       end;
     end;
 
-    { ---- blank line (a blank line has no container markers; the open
-      containers simply stay open) ---- }
+    { A blank line has no container markers, so open containers stay open. }
     if IsBlankLine(s) then
     begin
       { code blocks keep blank lines as content (and stay open) — but only
@@ -2213,8 +2135,8 @@ begin
       Continue;
     end;
 
-    { ---- link reference definition? (only at a container's top level;
-      it cannot interrupt an open paragraph). May span multiple lines. ---- }
+    { Link reference definition: only at a container's top level, it cannot
+      interrupt an open paragraph, and it may span multiple lines. }
     { a link reference definition may be indented up to 3 spaces; 4+ spaces
       makes it an indented code block, so guard on the indentation } 
     if (k = last) and (IsContainer(FCurrent) or (FCurrent = doc)) and
@@ -2228,8 +2150,8 @@ begin
       end;
     end;
 
-    { ---- setext heading (the underline must be inside the same containers
-      as the paragraph, so all containers must have matched) ---- }
+    { Setext heading: the underline must be inside the same containers as the
+      paragraph, so all containers must have matched. }
     if (k = last) and (FCurrent <> Nil) and (FCurrent^.bt = btParagraph) and
        (FCurrent^.contentCount > 0) then
     begin
@@ -2243,8 +2165,8 @@ begin
       end;
     end;
 
-    { ---- fenced code content / close (only when all containers matched;
-      a container mismatch ends the block — code cannot lazy-continue) ---- }
+    { Fenced code content / close: a container mismatch ends the block -- code
+      cannot lazy-continue. }
     if (k = last) and (FCurrent <> Nil) and (FCurrent^.bt = btCodeBlock) and FCurrent^.isFenced then
     begin
       if FencedClose(FCurrent, s) then
@@ -2260,8 +2182,7 @@ begin
       end;
     end;
 
-    { ---- indented (non-fenced) code block continuation (all containers
-      must have matched) ---- }
+    { Indented code continuation: all containers must have matched. }
     if (k = last) and (FCurrent <> Nil) and (FCurrent^.bt = btCodeBlock) and not FCurrent^.isFenced then
     begin
       if IndentFrom(s, sc) >= 4 then
@@ -2273,7 +2194,7 @@ begin
         FCurrent := FCurrent^.parent; { code block ends; fall through }
     end;
 
-    { ---- html block content / close (all containers must have matched) ---- }
+    { HTML block content / close: all containers must have matched. }
     if (k = last) and (FCurrent <> Nil) and (FCurrent^.bt = btHtmlBlock) then
     begin
       if HtmlBlockEnds(FCurrent^.htmlType, s) then
@@ -2298,7 +2219,6 @@ begin
       end;
     end;
 
-    { ---- new block or paragraph continuation ---- }
     if k = last then
     begin
       { all containers matched }
@@ -2476,32 +2396,18 @@ begin
   end;
 end;
 
-{ ===================== HTML5 named entity table ===================== }
-{ The 2125 HTML5 named character references (ENT_DATA, see entities.inc) are
-  searched IN PLACE in the packed blob: nothing is parsed into strings and
-  nothing is allocated, so the table costs exactly the bytes it is stored in.
-  (The previous version built 4,250 heap strings here — ~101 KB — on the first
-  lookup in any document.)
-
-  Blob layout (v3): a run of  HEADER REPLBYTES NAMESUFFIX  entries in byte-wise
-  sorted name order. HEADER is ONE byte with the high bit set, packing
-  0x80 + (prefix << 3) + (len - 1): prefix is how many leading bytes the name
-  shares with the previous name (0..15) and len is the replacement length (1..8)
-  - the two fields v2 spent a whole punctuation character each on. The high bit
-  is what makes one byte enough: name bytes are [A-Za-z0-9], always < 0x80, so a
-  byte >= 0x80 can only be a header. That is why the name needs no terminator and
-  the replacement needs no separator, and why v3 needs no decode table at all
-  (v2 shipped a 256-byte ENT_PREFIX_OF array for exactly that job).
-  The replacement sits BETWEEN the header and the name, so its length is read
-  from the header and it is skipped without scanning - nothing ever scans
-  through a replacement, so it may contain any byte at all, and several do
-  (';' in &semi;, and bytes >= 0x80). Every ENT_BLOCK_SIZE-th entry is forced to
-  store its name in full and its offset is listed in ENT_BLOCK_OF; both are
-  emitted by tools/gen_entities.awk, so the data and its index cannot drift
-  apart. That is what makes the blob searchable with nothing built up
-  front: binary search the block starts, then walk at most one block of
-  delta-coded names. Worst case is ~7 block probes plus 16 entries, and a miss
-  stops as soon as it passes the target in sort order. }
+{ The 2125 HTML5 named character references (entities.inc) are searched IN PLACE in
+  the packed blob: nothing parsed into strings, nothing allocated, so the table
+  costs exactly the bytes it is stored in.
+  Blob (v3), byte-wise sorted, entries of  HEADER REPLBYTES NAMESUFFIX :
+  HEADER = 0x80 + (prefix << 3) + (len - 1); prefix = leading bytes shared with the
+  previous name (0..15), len = replacement length (1..8). Name bytes are
+  [A-Za-z0-9] (< 0x80), so a byte >= 0x80 can only be a header: no name terminator
+  and no replacement separator. The replacement sits between header and name, so
+  it is skipped by length, never scanned, and may hold any byte. Every
+  ENT_BLOCK_SIZE-th entry stores its full name and is indexed in ENT_BLOCK_OF; both
+  come from tools/gen_entities.awk, so data and index cannot drift. Search = binary
+  search the block starts, then walk one block; a miss stops at the sort pass. }
 
 const
   ENT_NAME_MAX = 31;   { longest entity name; the generator asserts the same }
@@ -2718,19 +2624,8 @@ begin
   Result := TryDecodeEntityP(PChar(S), Length(S), pos, Value);
 end;
 
-{ Decode backslash escapes and character entities in a link URL or title.
-  (cmark runs the inline text post-processor over these; here we only need
-  backslash-escapes + entities, since URLs/titles carry no other inlines.
-  Resolved in ONE pass into a
-  buffer that is sized up front to Length(S) + 8. Every branch here can only
-  ever produce at most one byte per input byte except an entity reference, which
-  consumes at least 2 characters and emits at most 8 bytes, so Length(S) + 8 is
-  an upper bound for every input but a pathological run of the shortest possible
-  expanding reference - and Put() grows if that bound is ever crossed, so the
-  bound is an optimisation, never a limit.
-  The previous version did `res := res + <one byte>` per character: one heap
-  reallocation and one full re-copy of everything produced so far, per character
-  of every link destination and every title. }
+{ Decodes backslash escapes and entities in a link URL/title in one pass into a
+  buffer sized Length(S)+8; Put() grows if that bound is ever crossed. }
 function DecodeUrlOrTitle(const S: string): string;
 var
   i, n, len, cap: Integer;
@@ -2808,7 +2703,6 @@ begin
   Result := res;
 end;
 
-{ ===================== URL / autolink helpers ===================== }
 
 function HexNibble(v: Byte): Char;
 begin
@@ -2892,8 +2786,6 @@ begin
     end
   end;
 end;
-
-{ ===================== HTML rendering ===================== }
 
 procedure WriteEscaped(W: TWriteProc; const S: string);
 var
@@ -3192,8 +3084,6 @@ begin
   GTargetW := W;
   RenderBlock(B, @GW);
 end;
-
-{ ===================== inline parser ===================== }
 
 type
   PStr = ^string; { pointer to a (long) string, for out-params }
@@ -3623,29 +3513,8 @@ begin
     Result := i;
 end;
 
-{ ===================== raw inline HTML: ONE grammar =====================
-  Comment, CDATA, declaration, processing instruction, open/close tag.
-
-  This grammar used to exist TWICE, verbatim: once inside ParseRawHtml (which
-  emits the inline) and once inside ScanHtmlEnd (which only measures it) -
-  ~2.0 KB and ~1.6 KB of duplicate scanner. There is now one copy and both
-  callers call it. rules.md T11.
-
-  ⚠ THE ONE THING TO GET RIGHT (rules.md warns about the i+1 / i / i+2
-  branches): the two copies did NOT agree. ParseRawHtml used "i = the index OF
-  the terminating '>'" in every branch and returned i+1; ScanHtmlEnd returned
-  "one past the element" in every branch EXCEPT CDATA, where it returned the
-  index OF the '>'. The unified scanner uses ParseRawHtml's convention
-  everywhere (index OF the '>'), and ScanHtmlEnd adds the 1.
-
-  That is safe in ScanHtmlEnd's only caller, ScanLabelEnd: it advances with
-  `if h > 0 then q := h else Inc(q)`, and '>' is not one of the characters it
-  reacts to (only \ ` [ ] ! and '<'), so re-reading the '>' as ordinary text
-  cannot change what it finds. The differential corpus covers CDATA inside
-  link labels to prove it.
-
-  j = the index just after '<'. Returns the 1-based index of the element's
-  terminating '>' (its last character), or 0 if there is no complete element. }
+{ Raw inline HTML grammar (comment/CDATA/declaration/PI/tag): one scanner for
+  both emitting and measuring; returns the index OF the closing '>', or 0. }
 function TInlineParser.ScanRawHtmlEnd(j: Integer): Integer;
 var
   i: Integer;
