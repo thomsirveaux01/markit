@@ -169,17 +169,22 @@ Edit ▸ Undo/Redo, which are the first two live menu items; undo restores the c
 `Modified` flag**, and does not cross `New`/`Open`); and **Phase 3b — replace-on-type and
 delete-with-selection** (`EditSelection` turns typing, `Enter`, `Tab`, `Backspace` and `Del` over a live
 selection into **one** patch whose `Removed` is the whole `SpanText` of the range, so one `Ctrl+Z` brings the
-selection back exactly; a refused splice records nothing and the caller runs its ordinary primitive).
+selection back exactly; a refused splice records nothing and the caller runs its ordinary primitive);
+and **the T36–T42 dialog / browser / menu batch** (`GuardUnsaved` puts the `Exit` guard on `New` and
+`Open`; `ConfirmExit` becomes `AskYesNoCancel`, whose buttons take focus and whose Esc works;
+`RenderAll` dirties on a menu-popdown footprint change; the browser draws its lists **inside** the boxes
+with a per-list scroll window; the Drives list comes from BIOS configuration instead of `A:`–`D:`).
 `AT_DIM` was dead code and
 is now **`$78` on both paths** — dim on the `AT_INV` field, the only surface it is drawn on. Current test
-binary **167,450 B**, DGROUP `0x9712` = **38,674 B** (25 KB headroom under the 64 KB segment limit)
+binary **168,666 B**, DGROUP `0x973A` = **38,714 B** (25 KB headroom under the 64 KB segment limit)
 (the byte figure once printed here as 38,002 was a bad hex→decimal conversion of the same `0x946A`),
 against the 512 KB ceiling (T34 cost +146 B / +2 B; T35 cost **+16 B / DGROUP unchanged**; Phase 1
 **+640 B / +432 B DGROUP**, almost all RODATA for the new labels and descriptions; **T30+T31 +16 B / DGROUP
 unchanged**; **Phase 2 +1,140 B / +16 B DGROUP**; **Phase 3a +4,968 B / +222 B DGROUP** — the tape
 itself is heap, 2 rings × 200 records × 14 B + a 16,384 B arena = **21,984 B allocated at startup**
 against Phase 0's measured `MaxAvail` 410,124, so ~5 % of the free heap; **Phase 3b +2,154 B / +10 B
-DGROUP**); comparison warnings 0, the 3 deliberate NEW/DISPOSE hints, 9,118 lines compiled).
+DGROUP**; **T36–T42 +1,216 B / +40 B DGROUP**); comparison warnings 0, the 3 deliberate NEW/DISPOSE
+hints, 9,247 lines compiled).
 **Verified on target (container, DOS 3.30):** four captions at cols 1/8/15/right; `Alt+E` opens Edit;
 attribute readback of video memory confirms `Redo/Cut/Copy/Paste` = `$78` while the selected `Undo` = `$07`
 and the armed caption = `$07`; Enter on a disabled item runs nothing, keeps the menu open and shows
@@ -228,6 +233,33 @@ at 264 B with the TAB byte and CRLF intact and the **dir-entry timestamp advance
 stale cluster — and `File|Exit` then exited to `C>` with **no** prompt, the `Modified` restore holding across
 a full replace cycle.
 
+**T36–T42 verified on target (container DOS 3.30, attribute readback):** browser entries now render
+**inside** the boxes (items rows 10–16, borders 9 and 17, captions row 8, buttons row 18) and the Files
+window scrolls — 10× Down puts index 10 (`COMP.COM`) on the last visible row at `top=4`, 12× Up brings
+`IO.SYS` back to first; the Drives list reads `~A~ ~C~` with **no INT 24h** and the phantom `D:` gone;
+`Yes` starts focused and Tab→No, Right→Cancel, Left→No, Shift+Tab→Yes, Enter on the focused Cancel
+cancels, and **Esc cancels** with the app alive; walking `File→Edit→Options` leaves only the current
+popdown's `$70` runs and Esc leaves the text area **clean**, with **no File-menu ghost under a dialog**;
+`File|New` on a modified doc prompts, **Cancel leaves the document intact**, `N` discards correctly;
+Backspace + Del no-ops then `File|Exit` goes **straight to `C>` with no prompt**; closing the dialog leaves
+**no leftover box** (`sel.py` clean after Esc; positive control while open = rows 9–13 cols 24–54); About
+has a blank line above and below the credit and closes clean.
+
+**T39 drive enumeration — measured negatives, expensive to relearn.** **INT 21h/36h is NOT a safe
+presence probe:** on an empty/missing diskette it raised **INT 24h** ("General Failure error reading drive A
+/ Abort, Retry, Fail?") and wedged the browser. This **contradicts the `msdos-programming` skill**; the
+`FFFF`-invalid-drive return is correct and multi-sourced (MS-DOS PRM 2.0, `SYSCALL.txt`, RBIL) but its
+"with no INT 24h prompt" claim is not, and is corrected at source. **INT 21h/32h rejected** (RBIL: it reads
+the disk to update the DPB, and returns `FFh` for **network** drives, so it would hide them). **INT 21h/0Eh
+rejected** (DOS 3.0+ returns the greatest of 5 / `LASTDRIVE` / drives present — it invents letters).
+What works: **INT 11h** diskette count (bits 7–6 = count−1, only when bit 0 is set — the AT-era encoding
+uses bits 1–0; **both agree on all four VMs**, measured `447D` mono / `446D` colour ⇒ A:, B:, HDD takes
+C:, which is exactly the reported machine and confirms `D:` was a phantom) + **INT 13h/08h** on `80h`/`81h`
+through `DrivePresent` (reset + params, the proven-safe probe) + always the current drive. **The container
+is NOT representative here:** DOSBox's equipment word reads `0xD426` (bit 0 clear = "no diskettes") with
+`0040:0075` = 2, so its list comes out right for the wrong reason — **one eyeball on a real VM's Drives box
+closes this.**
+
 ### Batch 9 — the VM / hardware pass — **PARKED 2026-12-02: agent host control withdrawn**
 **Start cold:** read `docs/harness-86box.md` first — loop, capture trap, injection rules, **image budget**
 and disk workflow are there; nothing below repeats them. **Ask which VMs are up** (no VM names live in the
@@ -236,7 +268,9 @@ repo). **`mktest-A.DSK` carries the Phase 2 WIP *test* build** (`MARKIT.EXE` 160
 its **`File Edit Options Help`** menu bar, which build 22 lacks). Its `README.TXT` says all this at the point
 of use, and it gained `SEL.MD` (26 lines, line 1 starts with a TAB) for hand-checking selection.
 **B/C/D still carry build 22** (`MARKIT.EXE` 155,708 B, md5 `093b439d…` identical on all three) — boot and
-test without restaging. All four were cleaned 2026-12-02 to the same 10-file set
+test without restaging. **No floppy has the T36–T42 build** (168,666 B, md5 `2e2e2f45…`; it exists only as
+the container's `C:\MARKIT.EXE` and `/root/p4d/markit-large.exe`) — refreshing `mktest-A` was offered and not
+ordered, so a hand-test on a VM today still shows the Phase 2 build. All four were cleaned 2026-12-02 to the same 10-file set
 (`mktest-D`'s guest writes `SAMPLE.HTM`/`U2049.HTM`/`SAVED1.MD` deleted); D keeps its own serial while A/B/C
 share one, i.e. they were copied from a single image. **Verify what is actually in a VM's A: before assuming**
 — the mono VM was hand-testing from `markit35.DSK`, not a mktest disk; `lsof -c 86Box` names the image each
@@ -280,7 +314,7 @@ as a usable dim for grayed menu items, which is what `AT_DIM` now assumes. Shift
 starting drive were settled by hand at the keyboard on 2026-12-02, filed as **T31** and **T30**, and **both
 are now FIXED and container-verified**; Ctrl-C was settled as reserved-for-Copy (T32, closed).
 
-### Open bugs — confirmed on target (2026-12-02, hand-test on the mono VM)
+### Bugs found on target (2026-12-02, hand-test on the mono VM) — all fixed except T43
 * **T30 — Save As ignored the document's drive and directory. FIXED 2026-12-02, verified on target.**
   Was: with a document open from another drive, Save As opened the browser on the DOS current disk. The
   File|Save As item called `BeginBrowser(2)` with **no seed**, and `BeginBrowser` then defaulted to
@@ -357,13 +391,25 @@ are now FIXED and container-verified**; Ctrl-C was settled as reserved-for-Copy 
   (`a2 n=7`). Native gates re-run: conformance **652/652**, differential corpus
   **IDENTICAL** to golden.
 
-* **T36 — `File|New` silently destroys an unsaved document. FOUND 2026-12-02, confirmed on target.**
-  `ExecuteMenuItem` calls `NewDoc` with no confirmation while `Modified` is set. Measured in the container:
-  modified document, `Alt+F` then `N` → title `Untitled`, empty document, **no prompt of any kind**, and the
-  text is unrecoverable — worse now that `New` also calls `TapeReset`, so the undo tape cannot bring it back.
-  `File|Exit` has the `Save changes?` guard and `New` does not. The fix is the same guard on `New` (and
-  almost certainly on `Open`, which has the same shape); deliberately **not** bundled into Phase 3 because it
-  changes a primary key path and needs its own verification pass. Needs the user's word.
+* **T36 — `File|New` silently destroyed an unsaved document. FIXED 2026-12-02, verified on target.**
+  `New` and `Open` now go through `GuardUnsaved`, the guard `Exit` already had. The rule that survives:
+  **every path that replaces the document asks first** — and an untitled document cannot be saved inline
+  (the browser is main-loop driven), so there `Yes` opens Save As and **abandons** the New/Open rather than
+  discarding; a Cancel, or a `Yes` whose save failed, aborts.
+* **T37–T42 — six more from the same hand-test, all FIXED 2026-12-02 and container-verified** (results in
+  the batch paragraph above, mechanisms in the commit): a **no-op** Backspace/Del set `Modified`, so an
+  untouched file asked to be saved (**T37**) · the browser drew its entries **on** the box borders, neither
+  list could scroll, and long names overflowed their frames (**T38**) · the Drives box was hardcoded
+  `A:`–`D:` and **invented drives the machine does not have** (**T39**) · the `Yes/No/Cancel` buttons took no
+  focus, ignored Tab and ignored Esc — the Esc test read scan code `$01`, but Esc is never an extended key
+  (**T40**) · walking the menu bar ghosted every menu passed, and a dialog opened from a menu appeared over
+  the still-painted popdown (**T41**) · closing a dialog left its box on screen (**T42**).
+  **The family lesson, third occurrence after T34:** anything painted outside the dirty/overlay model — menu
+  popdowns and dialogs — has to dirty what it covered on **both** open and close.
+* **T43 — `File|Exit` → `Yes` on an *untitled* modified document saves through the browser but never
+  exits. FOUND 2026-12-02, unfixed, needs the user's word.** `HandleEsc`'s `CurFile = ''` branch opens the
+  browser and returns; the main loop's mode-2 handler saves and does not quit. Same family as T36, and
+  `GuardUnsaved` does not reach it — this is `Exit`'s own path, not `New`/`Open`'s.
 
 ### T21 — full-feature pre-deploy checklist (REDEFINED 2026-12-02; blocked only on VM control)
 The old wording ("the user's two physical machines", "64 MB DOS 6.22 box whose reported hang has never been
