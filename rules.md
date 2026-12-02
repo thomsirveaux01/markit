@@ -152,20 +152,37 @@ border row, no right border column, text area 21 rows × 78 cols instead of 20 �
 shell** (`MenuDefs` + flat `MenuTxt`/`MenuDescs`/`MenuHot` tables replace every `MenuSel` selector chain;
 bar order **File Edit Options Help**; `Alt+E` opens Edit, which costs Export HTML its `Alt+` shortcut by
 design; Edit = `Undo U · Redo R · Cut X · Copy C · Paste V`, all **disabled** and drawn `AT_DIM`, navigable
-but executing nothing; a disabled item's status row reads `Not available yet`). `AT_DIM` was dead code and
+but executing nothing; a disabled item's status row reads `Not available yet`); and **Phase 2 — the
+selection model** (an anchor `SelLine/SelCol` plus the cursor, never a copy of the text; `SelSpanFor` hands
+`DrawTextArea` a per-row byte span, rendered `AT_INV`; Shift+↑↓←→/Home/End/PgUp/PgDn extend, plain motion
+drops, a cursor returning onto the anchor collapses, and `Esc` — inert in the editor ever since the Esc-quit
+fix — now clears a selection. **Typing only clears it: replacing the selection is Phase 3**).
+`AT_DIM` was dead code and
 is now **`$78` on both paths** — dim on the `AT_INV` field, the only surface it is drawn on. Current test
-binary **159,188 B**, DGROUP `0x961A` = **38,426 B** (27 KB headroom under the 64 KB segment limit)
+binary **160,328 B**, DGROUP `0x962A` = **38,442 B** (27 KB headroom under the 64 KB segment limit)
 (the byte figure once printed here as 38,002 was a bad hex→decimal conversion of the same `0x946A`),
 against the 512 KB ceiling (T34 cost +146 B / +2 B; T35 cost **+16 B / DGROUP unchanged**; Phase 1
 **+640 B / +432 B DGROUP**, almost all RODATA for the new labels and descriptions; **T30+T31 +16 B / DGROUP
-unchanged**; comparison warnings 0,
-the 3 deliberate NEW/DISPOSE hints, 8,584 lines compiled).
+unchanged**; **Phase 2 +1,140 B / +16 B DGROUP**; comparison warnings 0,
+the 3 deliberate NEW/DISPOSE hints, 8,739 lines compiled).
 **Verified on target (container, DOS 3.30):** four captions at cols 1/8/15/right; `Alt+E` opens Edit;
 attribute readback of video memory confirms `Redo/Cut/Copy/Paste` = `$78` while the selected `Undo` = `$07`
 and the armed caption = `$07`; Enter on a disabled item runs nothing, keeps the menu open and shows
 `Not available yet`; ←/→ wraps across all four; `Alt+F`/`Alt+O`/`Alt+H`, the Tabs flyout (commit shows
 `Tab stop: 2`, label `Tabs (2)`), F10 arm/toggle and `Alt+F`→`X` clean exit all still work; native gates
 **652/652** and the corpus **IDENTICAL**.
+
+**Phase 2 verified on target (container DOS 3.30, by scanning `0xB800` for `$70` runs — not screenshots):**
+forward extend across a TAB shades **every cell the TAB expands into** (4 `Shift+Right` = 11 cells = the 8
+stop cells + 3 glyphs); a 3-row selection shades head-to-EOL / whole middle rows / 0-to-cursor, and
+shrinking back across a row boundary un-shades the row it left; `Shift+End`/`Home`/`PgDn`/`PgUp` all correct,
+`PgDn` scrolling a whole page with the selection live and leaving no stale cell; collapse-onto-anchor, plain
+motion and `Esc` each clear the area **completely**; a **reversed** selection (anchor below the cursor)
+normalises; a live selection survives an `Alt+E` dropdown drawn over the same rows and repaints intact after
+`Esc`; `Alt+F`→`X`→`N` exits to a clean prompt. **One bug found and fixed here:** `SelRepaint` guarded its
+dirty loop on the *new* span being non-empty, so clearing (empty new span) dirtied nothing and left the whole
+first row inverse — the T34 shape again, caught by readback; the guard is on the **union** of painted and
+new, and that rule now lives in the comment.
 
 ### Batch 9 — the VM / hardware pass — **PARKED 2026-12-02: agent host control withdrawn**
 **Start cold:** read `docs/harness-86box.md` first — loop, capture trap, injection rules, **image budget**
@@ -309,14 +326,15 @@ contract (bare Alt, arrows, `Alt+F`/`Alt+H`, F10) · Shift+Tab walk · clean exi
   EDIT.COM / typed characters never arrive" note was wrong. A keystroke-rate comparison still needs a VM.
 
 ### Deferred — needs a fresh decision before any work
-* **T33 — no clipboard: no selection model, no Cut/Copy/Paste.** **The Edit menu itself shipped as a shell
-  in Phase 1 (2026-12-02)** — five disabled, dimmed, navigable items with `U R X C V` hints; `MenuIsEnabled`
-  is the single gate to flip as each capability lands. What is still missing: selection in the shared
-  engine (Shift+arrows / Shift+Home-End, mouse drag) · clipboard store (in-memory, optionally a
-  `CLIPBOARD.TXT` for interop) · the keys **Ctrl-C / Ctrl-X / Ctrl-V** (free — see T32) and/or the classic
-  DOS aliases Shift+Del / Ctrl+Ins / Shift+Ins. The selection model is engine work testable natively and in
-  the container; the modifier bindings are **container-testable** (see *Harnesses*), so only the BIOS-level
-  re-confirmation needs a VM.
+* **T33 — no clipboard: no Cut/Copy/Paste.** **The selection model landed in Phase 2 (2026-12-02)** —
+  anchor+cursor range, Shift+motion bindings, `AT_INV` rendering, all container-verified — and **the Edit
+  menu shipped as a shell in Phase 1**: five disabled, dimmed, navigable items with `U R X C V` hints, with
+  `MenuIsEnabled` the single gate to flip as each capability lands. What is still missing: **replace-on-type
+  and delete-with-selection** (Phase 3 — today a keystroke merely clears the selection) · clipboard store
+  (in-memory, optionally a `CLIPBOARD.TXT` for interop) · the keys **Ctrl-C / Ctrl-X / Ctrl-V** (free — see
+  T32) and/or the classic DOS aliases Shift+Del / Ctrl+Ins / Shift+Ins · **mouse drag** (no mouse support at
+  all yet) · a selection size on the status line. Only the BIOS-level re-confirmation of the Shift+motion
+  encodings needs a VM; everything else is native- and container-testable (see *Harnesses*).
 * **T22 remaining options** — the Options menu itself **shipped** 2026-12-02 with `Tabs` as its first
   setting. What is left of T22: colour schemes, WYSIWYG view, undo/redo, find/replace.
   **The per-step RAM/perf measurement that gated undo is DONE (Phase 0, 2026-12-02).** With a document

@@ -88,6 +88,13 @@ shutdown procedure is in `rules.md`.
 - Better than vision: read 4000 B from `0xB800` (colour) or `0xB000` (mono) over the memory API, take every
   even byte — no GPU, no vision calls. Frame pulls via `container exec … cat f.png > local` get banner junk
   prepended: strip to the magic bytes.
+- **For an attribute question, scan for runs of one attribute rather than reading text.** A ~15-line script
+  over `GET /memory/0xB800/0/4000` that prints every maximal run of a given attr inside a cell range —
+  `aread.py` prints `char:attr` for a rectangle; the run variant prints
+  `row N cols a-b (n cells) 'text'` and prints `clean` when there are none — names the exact cells, catches
+  stale shading that a screenshot hides, and works while the app runs. This is how selection rendering
+  (`$70` = `AT_INV` inside the text area only, so chrome's own `$70` cannot fake a result) was verified.
+  `[MEAS 2026-12-02]`
 - **This DOSBox does not reproduce adapter rendering** (see `rules.md`). Mode 3 renders attribute nibbles
   swapped vs the standard convention on the default machine type (swapped and unswapped identically under
   `machine=cga`); mode-7 reverse video renders on `svga_s3`, not `machine=hercules`. Adapter switching:
@@ -128,6 +135,12 @@ shutdown procedure is in `rules.md`.
   and produced **no visible effect**, while `f1` opened `HELP: Survival Guide`. Function keys therefore do
   reach the guest, and a silent function key is a real outcome rather than a dropped key. Discriminate
   with rendered text, never with the delivery line. `[MEAS 2026-12-02]`
+- **⚠ The converse bites: when the expected result is ABSENCE, a dropped key looks exactly like a pass.**
+  Measured 2026-12-02 driving MARKIT's selection keys — a `doskey.py` pair of `shift+up` delivered one of
+  two, and the screen still showed a selection, which read as a bug until the readback showed the second key
+  never arrived. So: for an assertion of the form *"the highlight is gone"*, send with `ks.py` (delivery-
+  checked) and read the screen anyway; for *"N cells are highlighted"*, a `doskey.py` batch is safe and
+  fast, because the observed span length proves how many keys landed. `[MEAS 2026-12-02]`
 - **Menu navigation without Alt** has been driven in MARKIT in-container (prior agent, **not re-verified
   here**): `f10` → `right` → `enter` → `down` → `enter` reached Help → About. `vread.py` reads characters
   only, so menu *focus* is an attribute and invisible in the readback — confirm from what appears next.
