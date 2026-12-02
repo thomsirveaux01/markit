@@ -142,7 +142,8 @@ running VM holds, which is also the check that an image is closed before anythin
   fine. This is the case that once came back with an empty `CurFile`, so the browser bare-name `X:`-strip fix
   is now verified on target, and a non-default-drive document loads correctly.
 * **Browser path** — Save As opens on `A:\` with Files + Dirs/Drives + OK/Cancel/Help. First time ever
-  exercised: every earlier guest run was File→Save on a named document.
+  exercised: every earlier guest run was File→Save on a named document. **Starting drive is wrong for a
+  document on another drive → T30.**
 * **Save As end-to-end** — file written to A:, status `Saved`, title bar updated, file on the image.
   **Byte-exactness NOT established:** the buffer carried one stray leading `\n` from an injected Enter, so
   the saved bytes legitimately differed from the source. One clean re-run closes it.
@@ -157,22 +158,42 @@ mono/CGA/EGA the call comes back echoed (IRET stub). **Still unmeasured:** the `
 `F000:AA55` signature `EgaVgaRom` depends on — `HWPROBE` never tests it. `/M` `/C` stay the escape hatch;
 do not rewrite either test before that last measurement exists.
 
-**Parked — the remainder, in the old order:** Shift+Tab reverse-walk verdict (eight attempts captured; focus
-is an *attribute*, so the verdict needs a pixel read, not OCR) · Ctrl-C: implement a path or fix the comment
-calling it an escape hatch · **browser opens on the document's own drive** — the export contract says the
-browser opens on the document's drive and directory with the derived name pre-filled; never verified for a
-document opened from a *different* drive than the app (now cheap: the B: document above is already open) ·
-clean Save As byte-check · rebuild + re-stage `HWPROBE` (the binaries on the floppies predate `0859401`:
-blank `Hz=`, mislabeled `BDA_10_kbdlen`) · the `40:84` rows−1 reading is unresolved and must be re-measured,
-not guessed.
-* **T21 — REDEFINED 2026-12-02.** The old wording ("the user's two physical machines", "64 MB DOS 6.22 box
-  whose reported hang has never been reproduced") was **fabricated**: there are no physical machines, the
-  claim and the phantom hang are deleted, and that hang is not a bug — do not re-open it. The four
-  cycle-accurate 86Box VMs (MDA/CGA/EGA/VGA; DOS 3.30 ×2, DOS 6.22 ×2) are the accepted stand-in for hardware.
-  **T21 = the full-feature pre-deploy checklist on all four VMs:** open from a cold prompt per drive letter ·
-  plain Save and Save As, each byte-compared against the native reference · HTML export byte-compared · mode
-  set and restore · the menu contract (bare Alt, arrows, `Alt+F`/`Alt+H`, F10) · Shift+Tab walk · clean exit
-  restoring a normal prompt. Only VM control blocks it.
+**Parked — the remainder:** clean Save As byte-check · rebuild + re-stage `HWPROBE` (the binaries on the
+floppies predate `0859401`: blank `Hz=`, mislabeled `BDA_10_kbdlen`) · the `40:84` rows−1 reading is
+unresolved and must be re-measured, not guessed. Shift+Tab, the browser's starting drive and Ctrl-C were all
+settled by hand at the keyboard on 2026-12-02 -- they are bugs now, not open questions: see below.
+
+### Open bugs — confirmed on target (2026-12-02, hand-test on the mono VM)
+* **T30 — Save As ignores the document's drive and directory.** With a document open from `B:`, Save As opens
+  the browser on `A:\`. Root cause is visible in the code: the Save As paths call `BeginBrowser(2)` with **no
+  seed** ([dos/markit.pas:2852](<dos/markit.pas:2852>), also :2160, :2920), and `BeginBrowser` then defaults to
+  `BDrive := GetDrive` (the DOS current disk) with `BPath` reset to the drive root
+  ([dos/markit.pas:2015](<dos/markit.pas:2015>)). Export does it right -- it seeds with
+  `ChangeExt(CurFile, '.htm')` (:2177) -- so the contract is honoured for export and broken for Save As.
+  Fix direction: seed Save As from `CurFile` the way export does. Violates the export contract, not a taste call.
+* **T31 — Shift+Tab does not walk focus backwards.** Confirmed by hand in the Save As dialog (forward Tab
+  works). The handler exists (`#9` + `KeyFlags and $03` → `BrowserPrevFocus`, :3072) but almost certainly never
+  fires: **Shift+Tab is expected to arrive as `AL=$00`, scan `$0F`** -- an extended key with null ASCII, the
+  same class as the keypad-key trap already documented in the harness doc -- so `case KeyCh of #9` never sees
+  it; the shift-flag test cannot help because the ASCII never was `#9`. **Verify before changing the test**:
+  dump `KeyCh`/`KeyScan` for Shift+Tab on a VM (house law -- never change a key test blind), then match on
+  scan `$0F` with null ASCII rather than on `#9`.
+* **T32 — Ctrl-C is inert, and the comment claiming otherwise is wrong.** Measured: no exit, no message,
+  editing unaffected. Mechanism (inference, consistent with the design, not measured): the app blocks in
+  INT 16h AH=00h and writes video memory directly, so it never reaches a DOS call that checks for Ctrl-C and
+  INT 23h never fires. The comment "Ctrl-C stays the raw escape hatch"
+  ([dos/markit.pas:777](<dos/markit.pas:777)) therefore overstates reality. Needs a decision, not a fix:
+  give Ctrl-C a real path, or correct the comment to say the INT 1Bh hook is the only interrupt-time exit.
+
+### T21 — full-feature pre-deploy checklist (REDEFINED 2026-12-02; blocked only on VM control)
+The old wording ("the user's two physical machines", "64 MB DOS 6.22 box whose reported hang has never been
+reproduced") was **fabricated**: there are no physical machines, the claim and the phantom hang are deleted,
+and that hang is not a bug — do not re-open it. The four cycle-accurate 86Box VMs (MDA/CGA/EGA/VGA;
+DOS 3.30 ×2, DOS 6.22 ×2) are the accepted stand-in for hardware.
+**The checklist, per VM:** open from a cold prompt on each drive letter · plain Save and Save As, each
+byte-compared against the native reference · HTML export byte-compared · mode set and restore · the menu
+contract (bare Alt, arrows, `Alt+F`/`Alt+H`, F10) · Shift+Tab walk · clean exit restoring a normal prompt.
+T30/T31/T32 are items inside it — a full pass closes them.
 
 ### Parked — ready, no work without an order
 * **MARKIT-vs-`EDIT.COM` snappiness** — ready, not blocked: injection is reliable at ~54 cps per character
