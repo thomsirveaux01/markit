@@ -108,6 +108,9 @@
   Enter takes. `No`/`Cancel` leave the existing file byte-intact and the document still dirty. **Saving over
   the document's own name is exempt** (case-insensitive, as DOS resolves names), so plain Save and Save As to
   the same name never nag. A directory is not an overwrite target.
+  **Export HTML is not exempt** (2026-12-02): export writes HTML, so landing on the document's own `.md`
+  name would destroy the source rather than update it -- `ConfirmOverwrite` takes `OwnNameOk` and export
+  passes `False`.
 - **Tabs:** a TAB is a real `$09` byte in the document, never soft tabs, so files from other apps round-
   trip. Display width is a run-time setting, **default 8** (EDIT/terminal convention, measured on EDIT.COM);
   CommonMark 0.31.2 §2.2 measures 4 and CSS `tab-size` defaults to 8, so there is no single right answer —
@@ -183,10 +186,12 @@ and **the T36–T42 dialog / browser / menu batch** (`GuardUnsaved` puts the `Ex
 with a per-list scroll window; the Drives list comes from BIOS configuration instead of `A:`–`D:`);
 and **T43** (`File|Exit` → `Yes` on an untitled doc now quits once the save lands); and **T45 + T46** (the
 `Overwrite <NAME>?` confirmation with **No** focused, and `Right` no longer dead-ending the menu bar at
-Options).
+Options); and the **export overwrite guard** (Export HTML went straight through `ExportHtml`, silently
+replacing any existing file -- it now runs the same `Overwrite <NAME>?` confirmation, **No** focused, with the
+own-name exemption off).
 `AT_DIM` was dead code and
 is now **`$78` on both paths** — dim on the `AT_INV` field, the only surface it is drawn on. Current test
-binary **171,014 B**, DGROUP `0x9850` = **38,992 B** (26,544 B headroom under the 64 KB segment limit)
+binary **171,046 B**, DGROUP `0x9850` = **38,992 B** (26,544 B headroom under the 64 KB segment limit)
 (the byte figure once printed here as 38,002 was a bad hex→decimal conversion of the same `0x946A`),
 against the 512 KB ceiling (T34 cost +146 B / +2 B; T35 cost **+16 B / DGROUP unchanged**; Phase 1
 **+640 B / +432 B DGROUP**, almost all RODATA for the new labels and descriptions; **T30+T31 +16 B / DGROUP
@@ -195,7 +200,8 @@ itself is heap, 2 rings × 200 records × 14 B + a 16,384 B arena = **21,984 B a
 against Phase 0's measured `MaxAvail` 410,124, so ~5 % of the free heap; **Phase 3b +2,154 B / +10 B
 DGROUP**; **T36–T42 +1,216 B / +40 B DGROUP**; **T43 +2 B DGROUP** (its binary delta was never
 recorded, so **T43 + Phase 4 together = +1,646 B / +248 B DGROUP** from the 168,666 B / `0x973A` build);
-**Phase 4 (clipboard) +246 B DGROUP**; **T45+T46 +702 B / +30 B DGROUP**); comparison warnings 0,
+**Phase 4 (clipboard) +246 B DGROUP**; **T45+T46 +702 B / +30 B DGROUP**; **export overwrite guard +32 B /
+DGROUP unchanged**); comparison warnings 0,
 the 3 deliberate NEW/DISPOSE hints, 9,415 lines compiled).
 **Verified on target (container, DOS 3.30):** four captions at cols 1/8/15/right; `Alt+E` opens Edit;
 attribute readback of video memory confirms `Redo/Cut/Copy/Paste` = `$78` while the selected `Undo` = `$07`
@@ -306,6 +312,17 @@ and the app alive, and **Yes** wrote it to 264 B with the document's content; Sa
 name (`SEL.MD`) saved with **no prompt**, and the dialog closes with no leftover box (T42 family).
 The 0-byte read of `KEEP.NEW` immediately after `Yes` was the documented DOSBox flush trap, not a failed
 write — it re-read complete after a graceful shutdown.
+
+**Export overwrite guard verified on target (container DOS 3.30, 2026-12-02):** File ▸ Export HTML onto an
+existing `EXPNO.HTM` raises `Overwrite EXPNO.HTM?` with **`< No >` at `$07` and Yes/Cancel at `$70`** — the
+same focus convention as T45 (`AT_TEXT` = active). **No** returned to the editor with no `Exported` message
+and left the 31 B sentinel **byte-identical with its directory stamp unmoved** (the staging time), so nothing
+was written rather than merely nothing visible; `Enter` on the default is likewise No. **Yes** exported
+(`Exported EXPTEST.HTM`) and the guest's export of `SAMPLE.MD` is **5,993 B, byte-identical to
+`sample-export.htm`** — gate 3 of the validation bar — with the guest's `SAMPLE.MD` md5-identical to the
+repo's. **Not target-tested, by omission:** the no-collision case (export to a name that does not exist must
+not nag) and the own-name case (export onto the document's own `.md`, where the exemption is now deliberately
+off). Both are single-branch reads of `PathIsExistingFile`, upstream of the prompt that is tested.
 
 ### Batch 9 — the VM / hardware pass — **PARKED 2026-12-02: agent host control withdrawn**
 **Start cold:** read `docs/harness-86box.md` first — loop, capture trap, injection rules, **image budget**
@@ -534,9 +551,16 @@ line storage — **rejected on target: a 63× keystroke regression** (11.0 → 6
 O(document bytes) and undo/redo gets no cheaper (inverse edit O(line) with `Lines[]`, O(document) flat).
 `core/linestore.pas` is dormant, tested, unused, on branch `bionic/linestore-switch` — do not land as-is.
 
-### Housekeeping (T23)
-Bind `dosbox-test`'s port 8386 to `127.0.0.1` only · in-repo Dockerfile baseline (the container is an ad-hoc
-COW checkpoint) · copy the size-rig scripts out of the container if the size programme continues.
+### Housekeeping (T23) — **CLOSED 2026-12-02**
+The harness and size-rig scripts are copied out of the container to **`tools/container/`** (21 files,
+md5-verified against the container; the only copy of the boot/stack/key-injection/readback tooling was
+inside it). The other two items — binding `dosbox-test`'s port 8386 to `127.0.0.1`, and an in-repo Dockerfile
+baseline — were **dropped by user order, do not re-open**: nothing depends on either, and the port fix could
+only be done by recreating the container that holds the compiler, DOSBox and every harness script, which is
+not what housekeeping is for. Facts recorded so they stay settled: 8386 **is** published on `0.0.0.0`
+(reachable only while DOSBox is up; VNC 5900 is not published), and the container is an ad-hoc COW checkpoint
+with no rebuild path — `container commit` fails on it (`could not read block`), and there is no container
+builder on this host.
 
 ## Fault families: do not re-litigate (all measured, all negative)
 
