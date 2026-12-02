@@ -127,7 +127,14 @@
   ~256 KB (DOS) / ~4–8 MB (Win) are expectations, not caps.
 - **License: MIT;** bundled components keep their own licences (ESDB MIT-like, attribution). DOS TUI is
   **clean-room** — FreeDOS EDIT (GPL-2.0) reference only; TDE 5.1v is **Public Domain**, a legitimate
-  reference for the allocator/DGROUP work.
+  reference for the allocator/DGROUP work. **TDE = the Thomson-Davis Editor** (Frank Davis / Jason Hood, PD
+  2007; C, line-based) — *not* Borland's Text Development Environment: the PD status stands, the identity was
+  wrong. Its `UNDO` record `(line,col,op,len,text,dirty,mod,group)`, `MAX_UNDOS 200` and
+  `UndoGroup`/`UndoMove` options independently corroborate a patch-tape undo design, and being line-based it
+  transfers to our `Lines[]` model. Do **not** copy its malloc'd doubly-linked node list — that is the T1
+  fault shape, and it costs two far pointers plus ~13 B of allocator overhead per node. Turbo Vision's
+  buffer-gap `TEditor` is the unusable one: one level of undo only, and the clipboard is a whole editor
+  object.
 
 ## 🧭 Current state & MASTER TO-DO (2026-12-02)
 
@@ -195,11 +202,11 @@ settled by hand at the keyboard on 2026-12-02 -- they are bugs now, not open que
   Fix direction: seed Save As from `CurFile` the way export does. Violates the export contract, not a taste call.
 * **T31 — Shift+Tab does not walk focus backwards.** Confirmed by hand in the Save As dialog (forward Tab
   works). The handler exists (`#9` + `KeyFlags and $03` → `BrowserPrevFocus`, :3306) but almost certainly never
-  fires: **Shift+Tab is expected to arrive as `AL=$00`, scan `$0F`** -- an extended key with null ASCII, the
-  same class as the keypad-key trap already documented in the harness doc -- so `case KeyCh of #9` never sees
-  it; the shift-flag test cannot help because the ASCII never was `#9`. **Verify before changing the test**:
-  dump `KeyCh`/`KeyScan` for Shift+Tab on a VM (house law -- never change a key test blind), then match on
-  scan `$0F` with null ASCII rather than on `#9`.
+  fires: **Shift+Tab arrives as `AL=$00`, scan `$0F`, `0040:17=$02` — MEASURED 2026-12-02, no longer an
+  expectation** (`tools/vmprobes/keydump.pas`, in-container). An extended key with null ASCII, the same class
+  as the keypad-key trap documented in the harness doc, so `case KeyCh of #9` never sees it and the
+  shift-flag test cannot help because the ASCII never was `#9`. **Fix: match scan `$0F` with null ASCII, not
+  `#9`** — the house-law measurement that gates this change now exists, and it needed no VM.
 * **T32 — Ctrl-C: never was an escape hatch, and nothing uses it — reserved for Copy.** Measured on
   target: inert (no exit, no message, editing unaffected). Code-level reason, read directly: the editor
   dispatch handles Esc/Enter/Backspace/Tab/printables only and drops every control character at the
@@ -208,12 +215,29 @@ settled by hand at the keyboard on 2026-12-02 -- they are bugs now, not open que
   :838) is wrong twice — the app never yields to DOS while editing, and the interrupt-time exit is the hooked
   INT 1Bh (Ctrl-Break), which does the video teardown. **Decision 2026-12-02 (user): reserve Ctrl-C for
   Copy** when the clipboard lands (T33); **Ctrl-Break is the documented abort**. Left: correct that comment
-  (one line, no VM), and before binding anything confirm on a VM that Ctrl-C arrives as `AL=$03` through INT
-  16h AH=00h (house law: never change a key test blind). **Unverified hazard — do not code around it blind:**
-  DOS flags Ctrl-C at keypress and dispatches INT 23h on certain later DOS calls (default action terminates
-  without our teardown); whether Save/Export file I/O can trigger that is an INT 21h break-check question —
-  resolve it against a primary source or measure it before deciding to clear the flag or hook INT 23h (new
-  hooks need approval).
+  (one line, no VM). **Ctrl-C arrives as `AL=$03`, scan `$2E`, `0040:17=$04` — MEASURED 2026-12-02.**
+  **THE INT 23h QUESTION IS CLOSED, and the earlier warning about it was wrong.** Measured with `keydump` on
+  DOS 3.30: the INT 23h vector was the **DOS default** `0C5B:013C` (so a fired INT 23h genuinely would have
+  terminated the probe — the test was real), the break-check flag defaults **`$00`, OFF**, and after
+  consuming Ctrl-C via INT 16h an `INT 21h AH=40h` write **survived — and survived again with break-check
+  forced ON** (`AH=33h AL=01 DL=01`), twice. `0040:26` is **unchanged** by Ctrl-C, so the "BIOS latches
+  Ctrl-C there" premise is false; Ctrl-C sets `0040:18` to `$01` (bit 0), while bit 7 (`$80`) is the
+  Ctrl-**Break** bit that plain Ctrl-C does not set. Mechanism, matching the MS-DOS Encyclopedia: INT 23h
+  fires when `03h` is the character read **by a DOS character-I/O function**, and on other calls only with
+  Break ON — we read via INT 16h, so `03h` never passes through DOS and nothing latches. **⇒ Ctrl-C is safe
+  to bind to Copy: no INT 23h hook and no flag poking needed.** Ctrl-Break stays the abort (INT 1Bh, hooked).
+  Caveat: DOS 3.30 under DOSBox — mechanism understood *and* measured, not yet re-run on the 86Box VMs.
+
+* **T34 — closed overlays leave dead pixels that are never repainted.** Found 2026-12-02 in-container on the
+  current test build (158,370 B), reproducible: open Export HTML, Esc out, and the browser's and the File
+  popdown's cells stay on screen indefinitely — typing and opening Help draw *over* them but never clear
+  them. **Root cause, read directly:** `DrawTextArea` clears a viewport row only when
+  `j < Length(LineDirty)`, and `LineDirty` is sized to `Length(Lines)`, so whenever the document is shorter
+  than the 21-row window **every row below the last line is never rebuilt** — and `MarkAllDirty` cannot
+  reach those rows either, since it only marks `0..High(LineDirty)`. So `RenderAll`'s
+  `Overlay <> PrevOverlay → MarkAllDirty` insurance is a no-op for exactly the rows overlays dirty.
+  Fix direction: clear and dirty the whole viewport, not just rows that have a line. The app was alive
+  throughout (`n=` kept counting, `aaa` typed correctly), so this is a repaint bug, not a wedge.
 
 ### T21 — full-feature pre-deploy checklist (REDEFINED 2026-12-02; blocked only on VM control)
 The old wording ("the user's two physical machines", "64 MB DOS 6.22 box whose reported hang has never been
@@ -335,9 +359,25 @@ DNS but no outbound HTTPS** (`curl` → `000`), so `apt` cannot be used: downloa
   input, real memory map) and for validation immediately before a deploy. **Neither** when possible: a native
   Mac `fpc -Cr -Co -Ci` build is the fastest engine check. VM cost: ~30 s to a prompt, ~14 s to launch from
   floppy, and it holds the user's keyboard for the whole burst.
-- **The container cannot inject modifier keys** (`/input/key` is 404; only literal `/input/type` works), so
-  Shift+Tab, every `Alt+<letter>`, F10 and Ctrl-C **cannot be verified there at all** — a container test that
-  appears to do nothing proves nothing. Anything needing a modifier is a hardware-pass item (Batch 9).
+- **Modifier keys CAN be injected in the container — the old "cannot" claim was wrong.** It reasoned from
+  `/input/key` being 404, but `/input/sequence` takes raw press/release events for **106 `KBD_` names**
+  including `KBD_leftshift/leftctrl/leftalt`, and `/root/doskey.py` has composed `shift+tab`/`ctrl+c`/`alt+x`
+  since Nov 27 and nobody used it. **Measured 2026-12-02** in `dosbox-test` (DOS 3.30) with
+  `tools/vmprobes/keydump.pas`, 21 sent / 20 logged (95%), all `[MEAS]`:
+  `Shift+Tab` = AL `$00`, scan `$0F`, `f17 $02` · Shift+Up/Dn/Lf/Rt/Home/End = AL `$00`, scan
+  `48/50/4B/4D/47/4F`, `f17 $02` · Ctrl+Z/Y/X/C/V = `$1A/$19/$18/$03/$16`, scan `2C/15/2D/2E/2F`, `f17 $04`
+  · Alt+letter = AL `$00` + letter scan, `f17 $08` (**7/7**; bare Alt moves MARKIT's `AltSeen`, and
+  `Alt+F`/`Alt+O` were seen opening their menus on screen). **The documented "alt+letter reliably wedges
+  into 409" did not reproduce**: 13 Alt sends, every one HTTP 200, MARKIT alive throughout (`n=` kept
+  counting). ⇒ **Selection keys, the five clipboard/undo bindings and the whole menu contract are
+  container-testable.** VM-only now: re-confirm these encodings on the real BIOS, plus performance.
+- **⚠ Sample `0040:17` at the right moment.** `Ctrl+Ins` read `$84` *before* `Intr()` and `$02` *after*;
+  `NextKey` samples **after**, so for an extended key carrying a modifier the AFTER sample can lose it.
+  Harmless for Ctrl+letter (AL carries it) and Shift+arrows (`$02` in all six) — but keep
+  `Ctrl+Ins`/`Shift+Del` as secondary aliases, not primary bindings.
+- **Fallback if injection ever does wedge: stuff the keyboard from inside the guest.** Poke `0040:17` for the
+  modifier state and write `(AL,scan)` pairs into the BIOS ring at `0040:1E`, bumping the tail at `0040:1C`
+  — INT 16h then returns exactly the chosen record, with no HTTP, no drops, no wedge.
 - **Never call something a hang without a control build in the same boot**, and never believe a 0-byte
   guest-written file: DOSBox flushes guest writes only on a graceful exit (**SIGTERM, never SIGKILL first**).
 - **Never "fix" display attributes to look right in DOSBox** — it does not reproduce adapter rendering and
