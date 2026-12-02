@@ -257,19 +257,8 @@ end;
 procedure WaitTick;
 var t0, t: Byte; i: Integer;
 begin
-  { Wait for the timer-0 counter low byte (port $40) to change once = one
-    8254 tick / 214 us, bounded so a stuck counter can never hang startup.
-
-    THE BOUND IS 30000, NOT 60000, and that is not a rounding choice. `i` is an
-    Integer, which on i8086 is 16-bit SIGNED (max 32,767), so the previous
-    `i > 60000` was ALWAYS FALSE - the compiler said so ("Comparison might be
-    always false due to range of constant and expression") and the promise in
-    the sentence above was simply untrue: a stuck timer-0 counter spun here
-    forever. This is the same 16-bit-signed-comparison family as the punctsym.inc
-    bug, found the same way - by reading the i8086 build log. 30,000 iterations
-    of a port read is already vastly longer than the one 214 us tick this waits
-    for, so the bound is generous and now actually reachable. If it ever has to
-    exceed 32,767, widen `i` to LongInt instead of just raising the constant. }
+  { The bound is 30000, not 60000: `i` is a 16-bit signed Integer on i8086, so `i > 60000` was
+  always false and the bound never existed. If it must exceed 32767, widen `i` to LongInt. }
   t0 := Port[$40];
   i := 0;
   repeat
@@ -632,38 +621,11 @@ begin
   Result := (reg.Flags and fCARRY) = 0;
 end;
 
-{ ============================ BIOS data area ============================
-  EVERY read of the BIOS data area goes through an explicit far pointer built
-  by Ptr(), never through the Mem[]/MemW[]/MemL[] intrinsics.
+{ Every BIOS data area read goes through an explicit far pointer from Ptr(), never the
+  Mem[]/MemW[]/MemL[] intrinsics. (The idle `q=1` telemetry was the 001E/001C offset error.) }
 
-  Why: on the real 86Box 8088/CGA VM the /P telemetry read `q=1` ("a key is
-  queued") continuously while the app sat idle in NextKey - which cannot happen
-  if 0040:1C/0040:1E are being read correctly (an empty ring has equal
-  head/tail) - and `alt=00/00` even when a bare Alt was pressed, while the
-  SMALL-model diagnostic program watching the same bytes saw $00 -> $08. Both
-  symptoms are exactly "the intrinsic is not reading the address we asked for".
-  Ptr(seg,ofs)^ is the documented, unambiguous form and is proven correct in
-  this codebase (the video shadow uses the same addressing). MEMPROBE.COM
-  (memprobe.pas) is the control test: 0040:0049 must read $03 on this machine.
-
-  Head/tail semantics do not matter for the empty test - equal = empty either
-  way - but for the record the BIOS convention is 0040:1A = tail (INT 16h
-  AH=00 reads there), 0040:1C = head (INT 9 writes there), and 0040:1E is the
-  video rows/columns word, NOT part of the ring. }
-
-{ A key is sitting in the BIOS typeahead ring.
-  ⚠ THE PAIR IS 0040:1A (tail = next slot INT 16h AH=00 reads) and 0040:1C
-  (head = next slot INT 9 writes). Equal = empty.
-  Build 9-13 compared 001E against 001C and that is NOT the tail: on the real
-  86Box genxt/XT BIOS 0040:1E holds $3062 and never changes, so KeyQueued was
-  PERMANENTLY TRUE. Consequences, all measured on the VM: NextKey skipped its
-  whole wait loop (so the bare-Alt polling inside it never ran) and blocked
-  inside INT 16h AH=00 instead - and a bare Alt press never wakes INT 16h, so
-  Alt looked dead. The /P overlay showed the same thing as `q=1` while idle.
-  MEMPROBE.COM proved it: 0040:1C moved $0034 -> $0038 as two keys arrived
-  while 0040:1E sat unchanged at $3062, and 0040:0049 (video mode) read $03
-  through both Mem[] and Ptr(), which also cleared the intrinsics of suspicion.
-  Two far word reads - far cheaper than an INT 16h AH=01h poll. }
+{ The ring pair is 0040:1A (tail) and 0040:1C (head); equal = empty. NOT 001E/001C - 001E is not
+  the tail, so comparing it left KeyQueued permanently true and NextKey never waited. }
 function KeyQueued: Boolean;
 begin
   KeyQueued := PWord(Ptr($0040, $001A))^ <> PWord(Ptr($0040, $001C))^;
@@ -1044,17 +1006,8 @@ begin
   Result := Result + Chr(48 + (t10 mod 10));
 end;
 
-{ Longest line in the document, in bytes. Drives the horizontal scrollbar
-  thumb.
-  8088: the cache used to be invalidated by DocRev, which every keystroke
-  bumps - so a plain character insertion paid a full O(document) scan of every
-  line. Now the mutator reports which line it edited and how long that line was
-  beforehand (EditIdx/EditOldLen), which is enough to update the maximum
-  exactly:
-    new length > cached max  -> the max IS the new length
-    old length < cached max  -> this line was not the longest, max unchanged
-    otherwise                -> cannot tell, rescan
-  Structural changes (add/delete/split line) set EditIdx := -1 and rescan. }
+{ Longest line in bytes; drives the horizontal scrollbar thumb. Updated incrementally from
+  EditIdx/EditOldLen instead of rescanning per keystroke; EditIdx = -1 forces a full rescan. }
 function MaxLineLen: Integer;
 var j, n: Integer;
 begin
@@ -1645,17 +1598,8 @@ begin
   end;
   EditIdx := -1;
   MaxLenCache := -1;
-  { Count the lines FIRST, then size both arrays once. The loop below always
-    produces exactly (line breaks + 1) lines - the segment after the last break
-    becomes a line even when it is empty - so nlines is exact, not a guess, and
-    it is always >= 1, which is why the old "if Length(Lines) = 0 then make one
-    empty line" repair is gone: it had become unreachable.
-    Growing with SetLength(+1) per line asked the heap for a new array and
-    copied every pointer already in it, once PER LINE: O(n^2) pointer traffic,
-    and each growth held the old and the new array at the same time. On a
-    2,050-line document that churn was part of what pushed the export path over
-    the cliff. AddLine itself also bumped DocRev and EditIdx per line; the
-    equivalent is done once below. }
+  { Count the lines first and size both arrays once: nlines is exact (breaks + 1, always >= 1).
+  SetLength(+1) per line was O(n^2) pointer traffic holding the old and new arrays at once. }
   nlines := 1;
   i := 1;
   while i <= Length(data) do
@@ -2010,26 +1954,8 @@ begin
     Exit;               { nothing was created, so nothing to clean up }
   end;
 
-  { ---- 1. PARSE. The output file does not exist yet, and that is deliberate.
-
-    Rewrite is what CREATES the file and truncates any earlier version of it, and
-    on a big document it is the PARSE that fails. Worse, on this target an
-    out-of-memory RAISE CANNOT BE DELIVERED: raising allocates the exception
-    object and its message, and on an exhausted heap that allocation fails too -
-    so no except, no finally and no cleanup of ours ever runs, and the process
-    simply ends. That is not fixable from inside the process. What CAN be fixed is
-    what it leaves behind: parse before creating and a failure at that point
-    touches no file at all, and the document the user already had survives
-    untouched instead of being replaced by a 0-byte "export".
-    Measured on MS-DOS 3.3 with a 2,050-line document: create-first gave a dead
-    process AND a 0-byte file; parse-first gives a dead process and no file at
-    all. The dead process is the 2,050-line bug itself, and its cure is lowering
-    the export's memory peak, which is the next batch. What this batch fixes is
-    the machine-wedging - the engine no longer writes through a failed
-    allocation - and the garbage it used to leave behind.
-    The cost of this order: a bad output path or a write-protected disk is now
-    reported after the parse instead of before it. The free-space pre-flight
-    above still catches the common disk-full case early. } 
+  { 1. PARSE before the file exists: an OOM raise cannot be delivered here (raising allocates, and
+  that fails too), so no except/finally ever runs - parse-first leaves no 0-byte file behind. } 
   New(p, Create);
   try
     try
@@ -2722,26 +2648,8 @@ begin
     left := 'F1=Help  Alt=Menu';
   if PerfOn then
   begin
-    { Left-aligned and SHORT: the status row is 80 columns and the line:col
-      field lives at column 72, so the whole readout must fit in ~68 chars.
-      (Build 15's version printed each byte twice - far-pointer value and the
-      Mem[] value in brackets - plus 0040:1E, which were the diagnostic that
-      proved Mem[] == Ptr()^ and that 1E is not the ring tail. Both questions
-      are answered, so those fields are gone; Bda17Mem/Bda18Mem/Bda49*/Bda1E
-      are kept as the controls if this ever needs re-proving.)
-      bt  = boot: first instruction to first full paint, ms
-      tp  = typing path (one dirty row + flush + chrome checks), ms
-      ch  = full chrome redraw, ms        fs = full-screen video write, ms
-      cpu = 50k-add loop, ms. MODELLED from the disassembly of this very loop
-            (objdump -b binary -mi8086 of the built EXE: 21 instructions /
-            60 bytes, fetch-bound at 60 x 4 = 240 clocks/iteration, so
-            ~2,514 ms at 4.77 MHz). MEASURED 3,789.8 ms on the 8088 @
-            4.77 MHz VM = 362 clocks/iter; the 1.5x excess over the model is
-            DRAM-refresh DMA steals. An earlier "~190 ms on a real 8 MHz
-            8088" note here was wrong by ~20x - do not reintroduce a
-            baseline that has not been derived or measured.
-      k17 = BIOS keyboard flags, q = key queued, a = Alt presses seen,
-      n   = keys consumed by NextKey }
+    { Left-aligned and SHORT: the status row is 80 cols with line:col at col 72, so the whole readout
+  must fit ~68 chars. Never put an unmeasured CPU baseline here; tick timings are machine-relative. }
     { Sequential appends throughout. A 22-operand `+` chain compiled to one
       _fpc_ansistr_concat_multi_ call; that helper is 1,167 B and unlinks only
       when NO multi-way concat is left anywhere in the program (rules.md T9). } 
