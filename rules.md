@@ -137,9 +137,10 @@ do not add up linearly:** re-measure whole, never sum deltas. One item at a time
 
 **Built and container-verified since build 22, NOT deployed** (`APP_BUILD` still 22 — a deploy needs the
 user's explicit word): Esc no longer quits; TAB is a real `$09` byte; `Yes/No/Cancel` labels; the About
-credits; column-exact horizontal scrolling; the corrected h-scrollbar arrow glyphs; and **Options ▸ Tabs**
-(tab stop 0/2/4/6/8, default 8, per-run, not persisted). Current test binary **158,466 B**, DGROUP
-`0x9468` = 38,000 B, against the 512 KB ceiling.
+credits; column-exact horizontal scrolling; the corrected h-scrollbar arrow glyphs; **Options ▸ Tabs**
+(tab stop 0/2/4/6/8, default 8, per-run, not persisted); and the EDIT-style **open frame** — no bottom
+border row, no right border column, text area 21 rows × 78 cols instead of 20 × 77. Current test binary
+**158,370 B**, DGROUP `0x9468` = 38,000 B, against the 512 KB ceiling.
 
 ### Batch 9 — the VM / hardware pass — **PARKED 2026-12-02: agent host control withdrawn**
 **Start cold:** read `docs/harness-86box.md` first — loop, capture trap, injection rules, **image budget**
@@ -243,6 +244,13 @@ T30/T31/T32 are items inside it — a full pass closes them.
 * **T22 remaining options** — the Options menu itself **shipped** 2026-12-02 with `Tabs` as its first
   setting. What is left of T22: colour schemes, WYSIWYG view, undo/redo, find/replace; undo/redo depth needs
   a per-step RAM/perf measurement first. `Save options` (persisting settings to disk) waits on the `.ini`.
+* **Scrollbars on/off option** (user, 2026-12-02 — stated intent, not yet ordered as work). EDIT shows the
+  right-hand vertical border **only when the scrollbars are switched off**; with them on, the text runs into
+  the scrollbar column and there is no right border at all. Our frame now matches EDIT's scrollbar-ON case,
+  so this option is the missing other half: turning scrollbars off has to bring the right vertical back at
+  `FRAME_RCOL` and give the text area its own right edge. Both cases need a target check — the frame
+  geometry was measured off EDIT with scrollbars on, and the scrollbar-off screenshot has not been
+  cell-measured.
 * **T20 export progress** — one pass over a document that already fits conventional RAM, no measured slow
   phase: a progress bar is not justified.
 * **T16 unmeasured engine ideas** — fixed buffers for the remaining per-char appends, table-driving
