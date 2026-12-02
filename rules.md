@@ -258,22 +258,32 @@ rejected** (DOS 3.0+ returns the greatest of 5 / `LASTDRIVE` / drives present �
 What works: **INT 11h** diskette count (bits 7–6 = count−1, only when bit 0 is set — the AT-era encoding
 uses bits 1–0; **both agree on all four VMs**, measured `447D` mono / `446D` colour ⇒ A:, B:, HDD takes
 C:, which is exactly the reported machine and confirms `D:` was a phantom) + **INT 13h/08h** on `80h`/`81h`
-through `DrivePresent` (reset + params, the proven-safe probe) + always the current drive. **The container
-is NOT representative here:** DOSBox's equipment word reads `0xD426` (bit 0 clear = "no diskettes") with
-`0040:0075` = 2, so its list comes out right for the wrong reason — **one eyeball on a real VM's Drives box
-closes this.**
+through `DrivePresent` (reset + params, the proven-safe probe) + always the current drive.
+**DOSBox's equipment word depends on whether a floppy is mounted** — `0xD426` (bit 0 clear = "no
+diskettes") with A: unmounted, which is how the container was first probed and why its list came out
+`A: C:` for the wrong reason, but **`0xD467`** (AL bits 7–6 = 1 ⇒ 2 diskettes) with a floppy mounted, and
+then the container's list is right **for the right reason**: `~A~ ~B~ ~C~`, exactly what the four VMs'
+BIOSes report. The earlier "the container cannot test this" note was wrong; a VM still has to confirm it on
+a real BIOS, but the mechanism is container-checkable.
 
 ### Batch 9 — the VM / hardware pass — **PARKED 2026-12-02: agent host control withdrawn**
 **Start cold:** read `docs/harness-86box.md` first — loop, capture trap, injection rules, **image budget**
 and disk workflow are there; nothing below repeats them. **Ask which VMs are up** (no VM names live in the
-repo). **`mktest-A.DSK` carries the Phase 2 WIP *test* build** (`MARKIT.EXE` 160,328 B, md5 `3f1e6b44…`,
-`APP_BUILD` still **22** — a deploy was never ordered, so Help→About reads `build 22`; tell the WIP build by
-its **`File Edit Options Help`** menu bar, which build 22 lacks). Its `README.TXT` says all this at the point
-of use, and it gained `SEL.MD` (26 lines, line 1 starts with a TAB) for hand-checking selection.
+repo). **`mktest-A.DSK` carries the current WIP *test* build** (`MARKIT.EXE` 168,666 B, md5 `2e2e2f45…` =
+the T36–T42 build, `APP_BUILD` still **22** — a deploy was never ordered, so Help→About reads `build 22`;
+tell the WIP build by its **`File Edit Options Help`** menu bar, which build 22 lacks, and by the size).
+Its `README.TXT` says all this at the point of use **and carries a numbered hand-check list for the seven
+fixes** (Drives box · box geometry and scrolling · the `Save changes?` dialog · dialog and menu ghosts ·
+the New/Open guard · the no-op-key exit · About spacing) plus the known-unfixed **T43**; `SEL.MD` (264 B,
+line 1 starts with a TAB) is there for selection.
+**Boot-verified off A:, not just mtools-verified** (DOS 3.30, `A:\MARKIT.EXE A:\SEL.MD` from the floppy):
+loads `264B`, Save As opens on **`A:\`** with the name pre-filled, entries sit inside the boxes, Drives =
+**`~A~ ~B~ ~C~`** with no `D:`, closing the browser leaves the text area clean, and Exit goes straight to
+`C>` with no prompt. Image md5 `a99e37e8…` — it **drifts** from the mtools-written value because DOS
+updates FAT/dir access records while reading, so compare the **files**, never the image hash; the previous
+image is backed up locally in `~/markit-floppy-backup/` (never in Dropbox).
 **B/C/D still carry build 22** (`MARKIT.EXE` 155,708 B, md5 `093b439d…` identical on all three) — boot and
-test without restaging. **No floppy has the T36–T42 build** (168,666 B, md5 `2e2e2f45…`; it exists only as
-the container's `C:\MARKIT.EXE` and `/root/p4d/markit-large.exe`) — refreshing `mktest-A` was offered and not
-ordered, so a hand-test on a VM today still shows the Phase 2 build. All four were cleaned 2026-12-02 to the same 10-file set
+test without restaging. All four were cleaned 2026-12-02 to the same 10-file set
 (`mktest-D`'s guest writes `SAMPLE.HTM`/`U2049.HTM`/`SAVED1.MD` deleted); D keeps its own serial while A/B/C
 share one, i.e. they were copied from a single image. **Verify what is actually in a VM's A: before assuming**
 — the mono VM was hand-testing from `markit35.DSK`, not a mktest disk; `lsof -c 86Box` names the image each

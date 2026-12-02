@@ -186,6 +186,13 @@ shutdown procedure is in `rules.md`.
   overwrite without `-o` — pass `-o` **and verify the byte count** with `mdir`. `mdel` prompts and reads
   answers from the piped script, swallowing every later line: `mdel … </dev/null`. `mdir` separates name
   and extension with **spaces**, so `grep '\.LOG'` finds nothing — grep `" LOG "`.
+- **Stage into a FRESH filename and check the byte count before `mcopy`:** a `/tmp/ae2.bat` left over from
+  another agent's session (20 B of an old probe batch) silently beat a `|| printf "\r\n"` fallback, so the
+  "restored" `AUTOEXEC.BAT` was 20 B and looked fine in `mdir` until its size was read. The container's
+  `/tmp` is shared and full of other agents' files. `[MEAS 2026-12-02]`
+- **Pull an image with `base64` as the ONLY output of its own `container exec`** — piping `mdir`/`od` lines
+  down the same stream produced a decode 27 bytes short that still "worked"; verify the decoded **byte
+  count** and **md5** against the container's `md5sum` before writing anything back. `[MEAS 2026-12-02]`
 - **`C:`'s FAT16 root directory fills up**: mtools says `No directory slots` while `mcopy` keeps printing
   `Copying …` for what fit — a half-staged batch that looks staged. `mdel -i /tmp/cpart.img "::*.LOG"
   "::*.HTM" "::PEX*.EXE"` before staging, and **write the cleaned `cpart.img` back to `322-raw.img`** (a run
