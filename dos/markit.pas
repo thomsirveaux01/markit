@@ -125,6 +125,7 @@ var
   BName:     string;
   BResult:   string;
   BResultOk: Boolean;
+  PendingExit: Boolean;  { Exit -> Yes on an untitled doc: finish quitting after Save As }
 
   InHelp:  Boolean;
   InAbout: Boolean;
@@ -2400,6 +2401,7 @@ var
   dir: string;
 begin
   InBrowser   := True;
+  PendingExit := False;   { a browser opened for its own reason never quits afterwards }
   BrowserMode := mode;
   BDrive      := GetDrive;
   BPath       := '\';
@@ -3575,7 +3577,12 @@ begin
   if answer = 'Y' then
   begin
     if CurFile = '' then
-      BeginBrowser(2)
+    begin
+      { T43: the browser is main-loop driven, so it cannot finish the exit itself --
+        it is told to, and the loop quits when the save lands. }
+      BeginBrowser(2);
+      PendingExit := True;
+    end
     else
     begin
       { A failed save must not quit: "save then exit" that exits anyway is
@@ -3871,13 +3878,24 @@ begin
     if InBrowser then
     begin
       HandleBrowserKey;
-      if not InBrowser and BResultOk then
+      if not InBrowser then
       begin
+        if not BResultOk then
+          PendingExit := False   { cancelled: the exit it was waiting on is off }
+        else
         case BrowserMode of
           1: LoadFile(BResult);
           2: begin
-               if SaveFile(BResult) then StatusMsg := 'Saved'
-               else StatusMsg := FileFailMsg('Save failed');
+               if SaveFile(BResult) then
+               begin
+                 StatusMsg := 'Saved';
+                 if PendingExit then ExitApp;   { T43: Exit -> Yes on an untitled doc }
+               end
+               else
+               begin
+                 PendingExit := False;
+                 StatusMsg := FileFailMsg('Save failed');
+               end;
              end;
           3: begin
                if ExportHtml(BResult) then
