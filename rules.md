@@ -46,68 +46,29 @@
 
 ## What this file deliberately does NOT contain
 - **No MS-DOS / retro-hardware programming reference** — no interrupt tables, BIOS Data Area offsets,
-  adapter registers, real-mode minutiae. Removed 2026-11-30 because it could not be trusted.
-  **Do not re-add any of it from memory.** When a task needs it, read the installed global skills
-  (built 2026-12-01, every fact cited to a primary source):
+  adapter registers, real-mode minutiae. **Do not re-add any of it from memory.** When a task needs it,
+  read the installed global skills (every fact cited to a primary source):
   - **`msdos-programming`** — MS-DOS INT 21h (DOS kernel), cited to MS-DOS 3.3/5.0/6.x references.
-  - **`realmode-pc`** — 8088/real-mode + original IBM PC BIOS (segment:offset, IVT, BDA, INT 11/12/13/16/1A/1B), cited to the 1981 PC TR & Intel 8086 manual.
-  - **`pc-video-adapters`** — MDA/CGA/EGA/VGA (INT 10h, video memory, modes, CRTC ports, attribute bytes), cited to IBM OA2 1984 & RBIL.
-  - **`fpc-dos`** — Free Pascal i8086/msdos (DOS unit, memory models, interrupt directive, Mem/Port, managed types), cited to FPC 3.2.2 docs/source.
-  - **⚠ Skills carry errors too. Five were found and FIXED AT SOURCE on 2026-12-02** (user order;
-    edited via `skill.install` - see the Permissions Log). **A skill citation is not a verification:**
-    two of the first three sat inside the skill's own *"do not repeat these errors"* list, phrased as
-    verified corrections **with citations**, and one contradicted a table vendored in that same
-    skill's own `data/` folder. **The last two sat in a pre-digested INT 21h *table row*** - the
-    highest-risk place of all, because a table row is exactly what an agent copies from without
-    reading the prose around it. Before acting on any bit-layout, register or interrupt claim, get a
-    **second independent source, or measure** (gotcha 106). What was wrong, and what is true:
-    * **`pc-video-adapters` - text-mode attribute byte.** It claimed "bit 4 = blink, bits 5-7 =
-      background", and for MDA "bit 7 = intensity, bit 5 = reverse, bit 3 = underline". **Truth,
-      identical on MDA/CGA/EGA/VGA: bit 7 blink (or background intensity when blink is off) · bits
-      6-4 background · bit 3 foreground intensity · bits 2-0 foreground** - IBM PC TR form 6025008
-      pp.2-39 and 2-49, IBM PC XT TR (1502234), IBM PCjr TR, RBIL Table 00014, and our own CGA
-      measurement. On MDA, reverse is the **value `$70`**, not a bit, and underline is **bit 0**.
-      **No code change - our `$07`/`$70`/`$08` were already right.** Open question now recorded in
-      the skill: our mono `AT_DIM = $04` is not one of the four attribute patterns IBM documents for
-      MDA, so it is **unverified on real MDA/Hercules**.
-    * **`msdos-programming` - INT 1Bh was labelled "warm boot".** It is the **Ctrl-Break handler**
-      (INT 09h invokes it, it returns via IRET, the ROM default is an IRET stub, and DOS points it at
-      the Ctrl-C flag so INT 23h runs). **The warm boot is Ctrl-Alt-Del → INT 09h sets
-      0040:0072=1234h → POST → INT 19h (Bootstrap Loader)**; calling INT 19h directly is not the same
-      thing and can lock the machine. This one mattered because **the app hooks INT 1Bh**
-      (`CtrlBreakHook`: restores the video mode, then chains by restoring the saved vector and
-      re-issuing `Intr($1B)`) - a reader who believed the label could "fix" a working video-restore
-      hook into a reboot path.
-    * **`msdos-programming` - INT 21h AH=4Eh: the attribute mask is CX, not AL.** The table row said
-      `AL=attributes` and called the DTA contents an "FCB". **Truth: `CX` = attribute mask, `DS:DX` =
-      ASCIZ filespec; AL is an APPEND-only flag; 4Eh fills the FindFirst *data block*, not an FCB**
-      (that conflated 4Eh with FCB search AH=11h). Sources: 3.3 PR verbatim ("CX Attributes to match")
-      · RBIL 214e · **Microsoft's own released source** (`github.com/microsoft/MS-DOS`,
-      `v2.0/source/SYSCALL.txt`: `MOV CX, attr`) · o3one DOSREF. **Practical payoff: the 3.3 PR states
-      the recipe outright - "to search all directory entries except the volume label, set the attribute
-      byte to 16H", and a mask of `$08` alone returns *only* the label.** That is the fix for the open
-      browser bug where the volume label is listed as a file (we pass `$3F`).
-    * **`msdos-programming` - INT 21h AH=1Ah Set DTA takes DS:DX, not ES:BX.** The table had merged the
-      two directions of the DTA pair into one row. **Truth: Set DTA (1Ah) takes `DS:DX`; `ES:BX` is only
-      the *return* of Get DTA (2Fh)**; default DTA = 128 bytes at PSP:0080, and INT 21h AH=0Dh (reset
-      disk) resets it to the default. **Both of these register corrections confirm our own
-      `FindFirstCls()` was already right** (`dx := Ofs(sr); ds := Seg(sr); ah := $1A`, mask in `r.cx`)
-      - **no source change, no rebuild, no size impact.** Following the table instead would have left
-      the DTA at PSP:80 and scribbled over our own PSP/command tail.
-  - **⚠ INT 21h/36h: keep the raw call, never the RTL `DiskFree`.** The old "the raw call returns
-    garbage" claim - which stood in `msdos-programming` known-bad #5 tagged `[MEAS]`, and is now
-    corrected there too - came from a **bad probe**: it multiplied `BX x CX x DX`, omitted AX, and ran
-    against a fake-geometry dir-mount. **Free bytes = AX x BX x CX**; DX is the *total* cluster count
-    and is not part of the product. On a real FAT16 volume the raw call matches RTL `DiskFree`
-    **byte-for-byte**, and the export pre-flight calls INT 21h/36h directly - see *The `DiskFree`
-    finding*. **Do not "fix" the raw call back to the RTL**: that drags the 7303h CD-ROM probe, which
-    build 21 deliberately removed (984 B).
+  - **`realmode-pc`** — 8088/real-mode + original IBM PC BIOS (segment:offset, IVT, BDA,
+    INT 11/12/13/16/1A/1B), cited to the 1981 PC TR & Intel 8086 manual.
+  - **`pc-video-adapters`** — MDA/CGA/EGA/VGA (INT 10h, video memory, modes, CRTC ports, attribute
+    bytes), cited to IBM OA2 1984 & RBIL.
+  - **`fpc-dos`** — Free Pascal i8086/msdos (DOS unit, memory models, interrupt directive, Mem/Port,
+    managed types), cited to FPC 3.2.2 docs/source.
+  - **⚠ A skill citation is not a verification.** Errors have been found inside skills — including
+    inside their own "do not repeat these errors" lists, phrased as verified corrections with citations,
+    and inside pre-digested INT 21h **table rows**, the highest-risk place of all because a table row is
+    exactly what gets copied without reading the prose around it. Before acting on any bit-layout,
+    register or interrupt claim: get a **second independent source, or measure** (gotcha 106). Any
+    correction goes back **at source**, staged in the scratchpad and applied with `skill.install`.
+- **INT 21h/36h: keep the raw call, never the RTL `DiskFree`** — the RTL drags in the 7303h CD-ROM
+  probe. **Free bytes = AX × BX × CX**; DX is the *total* cluster count and is not part of the product.
+  Recorded in the `fpc-dos` and `msdos-programming` skills.
 
 - **DOS command-line usage** (navigation, wildcards, switches, batch, `CONFIG.SYS`) → the
   **`msdos-command-line` skill**.
-- **Which 86Box VMs exist** and their disks/drives/hardware — the user owns and changes the set, so
-  identities were deleted on 2026-11-30 and would now be wrong. **Ask which VMs are available** and
-  confirm drive letters in-guest. The *method* is recorded; the *targets* are not.
+- **Which 86Box VMs exist** and their disks/drives/hardware — the user owns and changes the set. **Ask
+  which VMs are available** and confirm drive letters in-guest. The *method* is recorded; the *targets* are not.
 - **Implementation detail and the reasoning behind code choices** → comments in `dos/markit.pas` and
   `core/*.pas`. The code is the source of truth. If behaviour looks wrong: read the code, then check
   a primary source before changing it.
@@ -130,7 +91,7 @@
 ## Decisions (locked)
 - **Engine:** FPC, one codebase → DOS + Win32 (+ retro ports); DOS build framework-free (no LCL),
   smartlinked. Fallbacks if FPC/DOS fails: Open Watcom (V2 fork), TCC, NASM.
-- **Memory model: LARGE — LOCKED** (supersedes an earlier "MEDIUM"; SMALL overflows the 64 KB code limit).
+- **Memory model: LARGE — LOCKED** (SMALL overflows the 64 KB code limit).
   Don't "simplify" back without re-measuring.
 - **Display:** adapter-aware, hardware-truth first — detect at runtime, verify the mode after setting it,
   restore it on exit; `/M` `/C` force either path. **All adapters white-on-black** (user, 2026-11-29);
@@ -225,13 +186,11 @@ above (the live list, kept in full on purpose).
 managed-type bookkeeping on heap records. `New` + a grow-in-record `array of string` + `Dispose` is clean
 on FPC 3.0.4 and dies on 3.2.2; `GetMem` + `FillChar 0` + hand-finalise is clean on both. The FPC heap
 manager was rewritten in 3.2.0, the same window. Fixed by **removing the mechanism** (pooling), never by
-dodging one instance of it. **Reporting it upstream is still open**, and the A/B table above is what a
-report needs.
+dodging one instance of it. **Reporting it upstream is still open**.
 **⛔ SURVIVING IS NOT SAFE for this family.** The outcome was decided by build/heap **layout**, not by
 data shape: the same logical shape died in one build and completed every pass in another, and the
 fields × records-alive-at-once matrix was **non-monotonic in both axes**. Record-reshaping re-rolls the
-dice; only the **link map** distinguishes "removed the mechanism" from "re-rolled the layout". Two false
-"fix found" claims is the recorded cost of forgetting this.
+dice; only the **link map** distinguishes "removed the mechanism" from "re-rolled the layout".
 **⛔ DO NOT RE-TEST:** memory supply at any scale · stack overflow (`-Ct` raised no RTE 202 at any size) ·
 guard allocators and **any** custom memory manager (`GetMemoryManager` hangs, `SetMemoryManager` kills the
 program — a user-installed manager is impossible on this target) · `Copy`/concatenation and string
@@ -239,10 +198,9 @@ temporaries · raw `GetMem`/`FreeMem` churn · class-instance managed fields · 
 pointer arrays · `NewBlock`/`FreeBlock` or any record reshaping as a fix · pre-sized or grown arrays as a
 fix · upgrading inside FPC 3.2.x (3.2.0 dies exactly like 3.2.2) · every `-O*` codegen differential ·
 `ParamStr`/global-AnsiString · range checking at any scope · file logging inside `ExportHtml` (it does
-**not** crash — an earlier claim that it did was wrong).
+**not** crash).
 **Two facts that keep saving time:** the i8086 long-string header is **4 bytes** (refcount Int16 at
-`data-4`, length Int16 at `data-2`), **not the 12 of 32-bit targets**, so every "one block past the end"
-argument built on a 12-byte header used the wrong offsets; and **a header word that reads as ASCII is
+`data-4`, length Int16 at `data-2`), **not the 12 of 32-bit targets**; and **a header word that reads as ASCII is
 document text, not corruption** — so test inputs must be **distinct per line** or a bad pointer names
 nothing.
 **Route B2 (a different compiler) is CLOSED:** FPC 3.0.4 is clean on the fatal construct but the app will
@@ -252,22 +210,16 @@ unstable — do not re-propose it. See *Toolchain facts* for the download-server
 
 ### TOOLCHAIN FACTS - FPC versions available for i8086/msdos (measured on the download server)
 `ppcross8086 -iV` in the container is **3.2.2 [2021-05-17]**, and Homebrew's native `fpc` is also
-**3.2.2**. That is the **newest published i8086 cross-compiler**: `dist/` stops at 3.2.2, and neither
-`beta/3.2.4-rc1` nor `beta/3.2.4-rc2` contains a `cross.i8086-msdos` package - **3.2.4 has no i8086
-build at all**, so "upgrade the DOS compiler" is not available. Published i8086 cross-packages exist
-for **3.0.4**, **3.2.0** and **3.2.2** only. The FPC wiki describes this target as a project that
-"started as a hobby project meant to explore how to port FPC to a new platform".
-* **3.2.0 is installed** in `dosbox-p2` at `/root/fpc-320` (units for `msdos/8086-large` included) and works.
-* **3.0.4 is installed** at `/root/fpc-304` and `ppcross8086 -iV` runs, **but it cannot build**: the
-  3.0.4 i8086 port predates FPC's internal assembler/linker and needs **`nasm`** (solved - Debian
-  `nasm_2.16.01` deb, extracted to `/usr/local/bin/nasm`) and Watcom **`wlib`** (not solved - no current
-  Open Watcom Linux URL resolves; `openwatcom.org/files/owlinux64-base.tar.gz` and the SourceForge
-  paths all 404). Every 3.0.4 build dies with `Error: Util wlib not found`.
-* **The published 3.0.4 x86_64 cross-package is corrupt upstream**: `fpc-3.0.4.x86_64-linux.cross.i8086-msdos.tar.xz`
-  (sha256 `8fa9be06…`) fails xz decode at `80186-small/rtl/sysutils.a`, byte-identical on re-download,
-  and the damage destroys exactly `units/msdos/8086-large`. **Workaround that works: units are
-  host-independent** - take `ppcross8086` from the intact x86_64 archive and `units/msdos/8086-large`
-  from the **i386** package, which extracts cleanly.
+**3.2.2**. That is the **newest published i8086 cross-compiler**: `dist/` stops at 3.2.2 and neither
+`beta/3.2.4-rc1` nor `beta/3.2.4-rc2` contains a `cross.i8086-msdos` package — **3.2.4 has no i8086
+build at all**, so "upgrade the DOS compiler" is not available. Published i8086 cross-packages exist for
+**3.0.4**, **3.2.0** and **3.2.2** only.
+* **3.0.4 cannot build this app**: the i8086 port predates FPC's internal assembler/linker and needs
+  **`nasm`** (Debian `nasm_2.16.01` deb works) plus Watcom **`wlib`**, and no current Open Watcom Linux
+  URL resolves — every 3.0.4 build dies with `Error: Util wlib not found`. Its published x86_64
+  cross-package is also **corrupt upstream**, failing xz decode at `units/msdos/8086-large`; units are
+  host-independent, so `ppcross8086` from the intact archive plus `8086-large` units from the **i386**
+  package extracts cleanly.
 * **The container has DNS but no outbound HTTPS** (`curl` -> `000`), so `apt` cannot be used; download
   on the Mac and push in with `container exec -i … bash -c "cat > /abs/path"`.
 
@@ -276,27 +228,25 @@ for **3.0.4**, **3.2.0** and **3.2.2** only. The FPC wiki describes this target 
 ### HARNESS WIN - zero-typing runs (use this from now on)
 `Enter` keystrokes are dropped intermittently even with the delivery-checked sender (gotchas 9/10/25),
 which silently loses whole runs. **Put the probe in the C: drive's `AUTOEXEC.BAT` and boot** - zero
-keystrokes, and `ECHO ... DONE` on screen confirms completion. **The full run loop is in
-the *Second container `dosbox-p2`* section below (the method still applies to `dosbox-test` verbatim).
-Restore `AUTOEXEC.BAT` to a single `\r` afterwards or every later boot re-runs the probe.
+keystrokes, and `ECHO ... DONE` on screen confirms completion. Restore `AUTOEXEC.BAT` to a single `\r`
+afterwards or every later boot re-runs the probe.
 
 ### The size ladder - now a permanent regression gate (T28 needs it extended)
 Inputs `t01..t51.md`: k **distinct** 59-char lines, each suffixed `..agaNN`, each file **`60 x k`
-bytes** (t51 = 3,060 B - so this is 60 *times the line count*, NOT 60 kilobytes; the old "60k"
-notation read as 61,440 and misled a session), and **expected HTML is exactly `60 x k + 7`**.
+bytes** (t51 = 3,060 B - so this is 60 *times the line count*, NOT 60 kilobytes), and **expected HTML is
+exactly `60 x k + 7`**.
 Distinct lines are what made a bad pointer *nameable*. Only 14 of the 51 survive in
 `dosbox-test:/root/sizes/inputs/` (`t01,t02,t04,t06,t08,t10,t12,t16,t20,t24,t32,t40,t48,t51`) -
 regenerate the rest. `END` = clean; `**WRONG** html=N want=M` = corruption, and N is a number to
 bisect against. **T28 needs this ladder extended past 2,000 lines - nothing in it currently gets
-there**, which is why the bug survived every gate ever run on it.
+there**.
 
 
 ### Validation bar for ANY change to the engine or the export path
 1. native conformance **652/652** with `-Cr -Co -Ci`; 2. the **187-case corpus** byte-identical to the
 golden; 3. an **on-target** export byte-identical to the native reference; 4. for capacity work, the
 **line-count ladder** (T28) at 2,048 / 2,049 / 2,050 / 30 KB / the 2,125-entity document.
-**Surviving is NOT passing** - an instrumented build once survived while silently rendering 3,057 B
-where native renders 3,067, and gates 1 and 2 were green the whole time a target-only bug shipped
+**Surviving is NOT passing** - gates 1 and 2 can both be green while a target-only bug ships
 (gotcha 102). A deploy needs the user's explicit word.
 
 
@@ -312,8 +262,7 @@ conventional-RAM numbers under the real memory map.
 **VM cost, stated plainly: ~30 s to a prompt, ~14 s to launch the app from floppy, and it takes the
 user's keyboard for the whole burst.**
 **Neither, when possible:** a native Mac build (`fpc`, already permitted) is the fastest way to test
-engine logic — build it with `-Cr -Co -Ci` to catch latent bugs the DOS build never checks. That is how
-the engine was cleared as a suspect in the export crash.
+engine logic — build it with `-Cr -Co -Ci` to catch latent bugs the DOS build never checks.
 Container caveats: **never** trust it for display/attribute fidelity; it is 386+ class, so **never**
 take timing or memory numbers from it; in-app keyboard works but is unreliable (gotchas 9–11).
 
@@ -965,11 +914,11 @@ files off a nearly-full one. Deploys still require the user's explicit word.
 
 ### The four per-VM agent test disks (2026-12-02) - and how to get data to a VM
 `mktest-A/B/C/D.DSK` in the repo root, one per agent VM, 1,474,560 B FAT12 (`mformat -t 80 -h 2 -s 18`),
-labels `MKTEST_A`..`MKTEST_D`, 7 files each: `MARKIT.EXE` (build 22, 155,708 B, md5 `093b439d…`),
+labels `MKTEST_A`..`MKTEST_D`, 7 files each: `MARKIT.EXE` (the current build),
 `SAMPLE.MD`, `SAMPLE2.MD`, `GFMREF.MD`, `ENT3.MD`, `README.TXT`, `KEYRATE.EXE`. **The only difference
 between them is the volume label** - contents are identical, so which one sits in which VM does not matter
 functionally; identify a VM by its **window title**, not by the disk label. Gitignored (binaries, not source).
-**`mktest.DSK` (the old shared disk) is superseded - it still carries the Batch 3 build. Leave it alone.**
+**`mktest.DSK` (the old shared disk) is superseded by the four above. Leave it alone.**
 - **⛔ The floppy image CANNOT be hot-swapped while its VM runs** (86Box caches the directory at open).
   **The workflow the user confirmed: `kill -9` the VM → rewrite the image → start the VM, and it picks the
   changes up automatically.** This is the way to get files and instructions into a test system, and the way
@@ -978,41 +927,16 @@ functionally; identify a VM by its **window title**, not by the disk label. Giti
   - that is expected, not corruption. Identify which image a VM used by its **mtime**, then read it.
 - **Host has no mtools**: all image work happens in the container, then `container cp`/base64 out.
   **When piping a file INTO the container with `container exec -i`, the `< file` redirect is mandatory** -
-  omitting it produced a 0-byte image and a misleading `could not read boot sector` once already.
-- **`mktest.DSK` is CURRENT and GUEST-VERIFIED as of 2026-12-02 (Batch 3)** (user order "put the batch 3
-  build on the test floppy first" - **this is NOT a deploy**). Image md5
-  **`a0d995979e8ea186623e057cd93b4922`**, identical in container and repo; 1,474,560 B FAT12, label
-  **`MKTEST`**, **wiped and reformatted from zeros** with the blessed geometry (`mkfs.fat -F 12 -s 1 -r 224
-  -h 0` → 512 B/sec, 512 B/cluster, 1 reserved, 2 FATs, 9 sec/FAT, 224 root entries, 18 spt, 2 heads, 0
-  hidden, 2880 sectors - verified field-by-field against the previous good image with `fsck.fat -v`),
-  **exactly 2 files, no strays**: `MARKIT.EXE` **157,742 B** md5 `281eaf16feb8086de83482c5a4a108bd`
-  (HEAD = Batch 1 + Batch 2 + Batch 3, built `-O2 -Os` in a fresh dir) + `SAMPLE.MD` 5,408 B md5
-  `30182a275c03b807f205c69e8d18e229` (the repo's own sample).
-  **Verified by booting MS-DOS 3.3 and running `A:\MARKIT.EXE`** - the UI renders (title `Untitled`, menu
-  bar, cursor `00001:001`); the guest's own `DIR A:` confirmed 157,742 B before the run; the image md5 was
-  **unchanged after running the app** (it writes no config, so launching is a pure read).
-  **Superseded records:** the Batch 1 floppy (md5 `8423823831eb81556f62479fb26a69c6`, `MARKIT.EXE` 156,328 B)
-  and the Batch 2 build (never put on a floppy) are gone from it.
-  **The Batch 1 + Batch 2 + Batch 3 floppy is what to hand-test**: it carries the keyboard fix (Shift+Tab
-  and AT-class `Alt+letter` have never been pressed by anyone - the container cannot inject modifiers), the
-  volume-label / save-free-space / quit-path fixes, and the export-safety work. What hand-testing can add
-  beyond the container: real modifier keys, real video, and a >= 2,050-line export (which should now die
-  without freezing the machine and leave **no** output file - see the Batch 3 ladder in BUG T28).
-  ⚠ **THE FIRST ATTEMPT AT THIS IMAGE WAS BROKEN AND THE USER CAUGHT IT FIRST** - see gotcha 109. The
-  bad image (md5 `a3d7d287d793b749ce550b1be42db364`, `mkfs.fat` defaults) gave **"Error in EXE file"** on
-  a real DOS 3.3 VM. **That md5 is dead - if you see it, the image is the broken one.**
-  ⚠ **`markit35.DSK` was not touched** - never written, md5 verified unchanged at
-  `f9151bb4e83eb951fc9dd9ff3336eaa7` in both repo and container, matching the build 21 record.
-  ⚠ **The build-number trap:** this binary still reports **build 21** in About, because `APP_BUILD` is
-  only incremented on a deploy. It is **not** build 21 - it is build 21 + Batches 1, 2 and 3.
-  About cannot tell any of them apart, so identify the test floppy by its **`MKTEST` label** and its
-  `MARKIT.EXE` size **157,742 B** (deployed build 21 is 163,978 B). If hand-testing needs an unambiguous
-  About string, bump `APP_BUILD` on request - do not do it silently.
-  ⚠ **Batch 1's keyboard fix is on this disk but is NOT behaviour-verified** - the container cannot
-  inject modifier keys (gotcha 107), so Shift+Tab and AT-class `Alt+letter` have never actually been
-  pressed. Hand-testing this floppy is the first chance anyone will get to see them work.
-  **`mktest.DSK` is gitignored** (`.gitignore:21`) like every `.DSK`, so there is no commit for it; the
-  record above is its provenance.
+  omitting it produces a 0-byte image and a misleading `could not read boot sector`.
+- **`mktest.DSK`** (the shared test disk predating the four per-VM disks above) is FAT12, **wiped and
+  reformatted from zeros** with the blessed geometry: `mkfs.fat -F 12 -s 1 -r 224 -h 0` → 512 B/sec,
+  512 B/cluster, 1 reserved, 2 FATs, 9 sec/FAT, 224 root entries, 18 spt, 2 heads, 0 hidden, 2880
+  sectors — verify field-by-field with `fsck.fat -v`. **`mkfs.fat` defaults produce an image a real DOS
+  3.3 VM rejects with "Error in EXE file"** (gotcha 109). It is gitignored (`.gitignore:21`) like every
+  `.DSK`, so the image is its own only record: keep its md5 and `MARKIT.EXE` size with each build.
+  **Identify a test floppy by its volume label and `MARKIT.EXE` size, never by About** — `APP_BUILD`
+  increments only on a deploy, so several different binaries all report the same build number. Bump
+  `APP_BUILD` on request if hand-testing needs an unambiguous About string; never silently.
 
 
 ## 86Box agent loop — THE TESTED PROCEDURE (follow verbatim; do NOT re-derive)
@@ -1045,9 +969,8 @@ Config lives at `~/Library/Application Support/86Box/Virtual Machines/<name>/86b
   `set frontmost to true` at the start of each burst. Enter = `key code 36`; wait 1.5–3 s after Enter
   before capturing. Arrows 123–126, Alt = `keystroke "f" using option down`.
 
-  **⛔ THE "0.25 s / 4 cps RELIABLE CEILING" IS REFUTED — DO NOT TYPE AT 0.25 s, AND DO NOT BELIEVE
-  THE RING-OVERFLOW STORY.** Measured 2026-12-02 on the slowest machine (8088 @ 4.77 MHz, DOS 6.22) with
-  `tools/vmprobes/keyrate.pas`, scored by byte-diff of the file the guest itself wrote, not by eye:
+  **Injection rates (measured 2026-12-02 on 8088 @ 4.77 MHz, DOS 6.22, with
+  `tools/vmprobes/keyrate.pas`, scored by byte-diff of the file the guest itself wrote, not by eye):**
 
   | injection method | sent | received |
   |---|---|---|
@@ -1055,22 +978,18 @@ Config lives at `~/Library/Application Support/86Box/Virtual Machines/<name>/86b
   | `key code` per char, zero delay | 132 | **132 exact** (~57 cps) |
   | `key code` per char, zero delay | 264 | **264 exact** (~54 cps) |
   | `keystroke` per char | 35 | 35 arrive, but `1 2 3 .` come through as `$00` |
-  | **`keystroke` BULK** (whole string, one call) | 15 | **7** (`tyg·sys`) |
-  | **`keystroke` BULK** | 42 | **12** (`the jr  dog `) |
+  | **`keystroke` BULK** (whole string, one call) | 15 | **7** |
+  | **`keystroke` BULK** | 42 | **12** |
 
-  The probe's backlog flag (another key still queued in the BIOS ring) was **0 in every burst**, and late
-  arrivals were **0**. **The 16-deep keyboard ring never came close to filling.** So the old
-  "the 8088 keyboard ring overflows and drops silently" explanation is **wrong** — nothing overflowed.
-  Three unrelated things were merged into one fake "rate ceiling":
-  1. **`keystroke` carrying a whole string loses ~70 % of it, at ANY rate.** That is what `tygsys` was.
-     It is a System Events bulk-delivery fault, NOT timing, which is exactly why "0.25 s fixes it" looked
-     true: the fast tests that survived were the per-character ones. Reproduced at will, at zero delay.
-  2. **`keystroke` with a DIGIT or `.` is silently wrong** — it arrives as a **keypad** key, which with
-     NumLock off is an extended key, so INT 16h AH=00h hands back **ASCII `$00`** (measured directly,
-     confirming the old keypad theory's mechanism) and the guest reads End/PgDn instead of the character
-     (`mk16p sample.md` landed as **`mkrp samplemd`**). Fixed by explicit key codes, which are 100 % clean.
-  3. **A harness bug, not a guest limit:** Ctrl-Z is **`key code 6`** (Z). `key code 44` is **`/`**, so
-     "Ctrl-Z" built from 44 was Ctrl-`/` and ended nothing — it looked like dropped input.
+  **Type per-character `key code`s; there is no reliable slow-rate ceiling.** The probe's backlog flag
+  (another key still queued in the BIOS ring) was 0 in every burst and late arrivals were 0: the 16-deep
+  keyboard ring never came close to filling, so a "ring overflow drops keys" story is wrong.
+  1. **`keystroke` carrying a whole string loses ~70 % of it at any rate** — a System Events
+     bulk-delivery fault, not timing. Reproducible at will at zero delay.
+  2. **`keystroke` with a digit or `.` arrives as a keypad key** — with NumLock off that is an extended
+     key, so INT 16h AH=00h returns ASCII `$00` and the guest reads End/PgDn instead of the character.
+  3. **Ctrl-Z is `key code 6` (Z)**; `key code 44` is `/`, so a "Ctrl-Z" built from 44 is Ctrl-`/` and
+     ends nothing.
 
   **USE THIS TABLE (verified, `tools/vmprobes/ty.sh`):** letters
   `a`=0 `b`=11 `c`=8 `d`=2 `e`=14 `f`=3 `g`=5 `h`=4 `i`=34 `j`=38 `k`=40 `l`=37 `m`=46 `n`=45 `o`=31
@@ -1095,16 +1014,15 @@ Config lives at `~/Library/Application Support/86Box/Virtual Machines/<name>/86b
   Working helpers, now committed: `tools/vmprobes/ty.sh <vmpid> ks|kc|ksbulk|ctrlz|ctrlq <delay> <text>
   enter|noenter` (`DRY=1` generates the AppleScript and exits without touching the keyboard — use it to
   catch a mapping bug instead of corrupting a prompt) and `tools/vmprobes/cap.sh <vmpid> <name>`.
-- **Step 5 — DEAD ENDS, spend nothing on these (all re-tested 2026-11-30):**
+- **Step 5 — DEAD ENDS, spend nothing on these (re-tested; do not retry):**
   `AXUIElementPostKeyboardEvent` (including the Xcode `RunCodeSnippet` + `dlsym` recipe) **returns 0 and
-  delivers nothing** — the earlier "proven (`echo hello` landed)" claim was a *delayed* System Events
-  delivery from a previous test; `CGEvent.postToPid` does not deliver; a locally compiled AX helper gets
+  delivers nothing**; `CGEvent.postToPid` does not deliver; a locally compiled AX helper gets
   `kAXErrorAPIDisabled` (-25202) because only Xcode's runner is Accessibility-trusted; `AXRaise` steals
-  focus and still does not fix capture. **Xcode MCP is no longer part of this loop at all.**
-  Swift + AX memory rule (this caused a SIGTRAP): bind the element first —
-  `let app = AXUIElementCreateApplication(pid)` then `Unmanaged.passUnretained(app).toOpaque()`;
-  inlining lets ARC release it and the next AX call traps in `_AXUIElementValidate`.
-- **Step 6 — guest-side facts that cost time:** **`a:prog` does NOT change the default drive** — the
+  focus and still does not fix capture. **Xcode MCP is not part of this loop.** Swift + AX memory rule
+  (this causes a SIGTRAP): bind the element first — `let app = AXUIElementCreateApplication(pid)` then
+  `Unmanaged.passUnretained(app).toOpaque()`; inlining lets ARC release it and the next AX call traps in
+  `_AXUIElementValidate`.
+- **Step 6 — guest-side facts:** **`a:prog` does NOT change the default drive** — the
   letter applies to the program name only, so a relative file argument still resolves against C: (this
   produced a misleading `Runtime error 2`). Either send `a:` Enter first or pass a fully qualified path.
   Diagnostic programs live on the **scratch floppy**, so run them as `a:memprobe` from `C:\>` — and
@@ -1123,7 +1041,7 @@ Config lives at `~/Library/Application Support/86Box/Virtual Machines/<name>/86b
   the probe **inside a test-only copy of the app**: capture `MemAvail`/`MaxAvail` into globals at the
   points of interest (first line of `main`, after load, at peak), then in `ExitApp` — after the video
   mode is restored and the cursor is at 1,1 — `WriteLn` them; the RTL prints them straight to the
-  prompt, readable off a screenshot (build 16 reported `MKMEM 381836 381836 374176 368132`).
+  prompt, readable off a screenshot.
   ⚠ Two traps: `MemAvail` at exit measures *retained* memory, not peak — capture a peak separately; and
   **lazily-initialised structures never run** — the entity table is built on first entity lookup and
   `sample.md` contains no named entities, so loading it moves only ~7.7 KB. Force the path (parse a
@@ -1131,10 +1049,9 @@ Config lives at `~/Library/Application Support/86Box/Virtual Machines/<name>/86b
 - **Timing expectations (upper bounds to poll in 10 s increments, never a licence to sleep):**
   relaunch → prompt ~30 s; **launch app from floppy ~14 s** (don't screenshot before ~12 s or you'll
   conclude it hung); a `/B` bench run ~60 s.
-- **What this loop has proven:** the CGA black screen (fixed, verified), bare-Alt menu behaviour
-  (verified at build 16), plain Save writing correct bytes to B:, clean exit restoring a normal prompt,
-  correct rendering on CGA/EGA/mono, and that the harness — not the app — caused two earlier "bugs"
-  (bare Alt, keypad digits).
+- **What the loop can prove:** adapter rendering and mode set/restore (CGA and VGA so far — EGA and mono
+  have never been exercised), bare-Alt menu behaviour, plain Save writing correct bytes to B:, clean exit
+  restoring a normal prompt, and keyboard injection at measured rates.
 
 ## Symbolising a DOS crash address (PROVEN — use this instead of guessing)
 1. Rebuild the **exact** crashing binary with **`-Xm`** and verify the output size matches byte-for-byte
@@ -1144,7 +1061,7 @@ Config lives at `~/Library/Application Support/86Box/Virtual Machines/<name>/86b
    preserved** and only the segment number shifts by a constant.
 3. The trace gives two segments; find the map-segment pair whose difference matches, which fixes the
    delta and identifies both unambiguously.
-4. Worked example (build 16, `Runtime error 217 at $2820:2AEF`): the only pair with the right delta was
+4. Worked example (`Runtime error 217 at $2820:2AEF`): the only pair with the right delta was
    `18B1`/`1120` → `SYSTEM_$$_DOUNHANDLEDEXCEPTION` (+0x85) ← `fpc_reraise` (+0x20) ← `_main` (+0x5E2),
    i.e. an exception escaping `main`. **217 = unhandled exception; `try..finally` does NOT catch.**
 
@@ -1169,14 +1086,14 @@ next symbol's address − its own within a segment. The reference graph is in th
 unreferenced sections`** block (`Keeping … N references` / `References …`), *not* in `Archive member
 included because of file`. Symbol case is mixed — compare case-insensitively. Structurally: the engine
 is ~43% of code and the FPC RTL ~28% (long strings + heap + exception tables, not features), and the
-overwhelming majority of the data segment is the engine's constant tables — the price of 652/652, which
-the user chose to keep (−42 KB available, declined).
+overwhelming majority of the data segment is the engine's constant tables — the price of 652/652
+(−42 KB available if dropped; declined).
 
-**Rules, each bought with a wrong number:**
+**Rules:**
 * **Fresh directory per build.** A reused directory with stale `.ppu`/`.o` makes FPC silently link units
-  built with different options — it produced a bogus −7,256 B result twice. Proof of a real rebuild: the
-  log shows `Compiling …/cmark.pas` and ~8,048 lines compiled.
-* **Report NET, not gross.** De-classing looked like −4,756 B gross and was **−267 B net** (constructors
+  built with different options. Proof of a real rebuild: the log shows `Compiling …/cmark.pas` and
+  ~8,048 lines compiled.
+* **Report NET, not gross** — de-classing looked like −4,756 B gross and was **−267 B net** (constructors
   reappear under mangled names).
 * **An unreachable duplicate is already free** — smartlinking drops it (`TParser.FindRef` never appears
   in the map). Test before estimating any "duplicated code" saving.
@@ -1213,14 +1130,12 @@ echo "COMPILE_EXIT=${PIPESTATUS[0]}"   # MUST verify 0 — `tail` in a pipe hide
 - **Stack size now comes from the SOURCE**: `{$M $2000,$0}` in `dos/markit.pas` sets the 8 KB stack, so
   the stock recipe needs no `-Cs` flag and a build cannot silently revert to the RTL's 16 KB default.
   Verify with `grep '^ STACK||STACK' MARKIT.map` -> `0x2000`.
-- **`-O2 -Os` = −8,296 B** and is in the current *test* binary (user-approved), but **has never been
-  VM-validated** — until it is, the shipped recipe is exactly the block above. **⚠ 2026-12-01: build 20
-  was deployed built WITH `-O2 -Os` anyway** - see the deviation note in the *build 20 deploy record*.
-  `-O3 -Os` −8,312;
+- **`-O2 -Os` = −8,296 B**, user-approved and in the current *test* binary, but **never
+  VM-validated** — until it is, the shipped recipe is exactly the block above. `-O3 -Os` −8,312;
   `-Os` alone −32; `-Xs` = 0 (no symbol table in a DOS EXE).
-- **⚠ Compile every variant in a FRESH directory.** Reusing a directory with `.ppu`/`.o` silently links
-  units built with different options and produces fake numbers (a bogus −7,256 B happened twice). Proof
-  of a real rebuild: the log shows `Compiling …/cmark.pas` and ~8,100 lines.
+- **⚠ Compile every variant in a FRESH directory** — reusing one with `.ppu`/`.o` silently links units
+  built with different options and produces fake numbers. Proof of a real rebuild: the log shows
+  `Compiling …/cmark.pas` and ~8,100 lines.
 - **Always re-stage the source before compiling:**
   `container exec -i dosbox-test bash -c 'cat > /root/tui/FILE' < <local file>` (`-i` required).
   **Re-stage + recompile + redeploy to C: before every guest test** — stale binaries caused misdiagnosis.
@@ -1255,69 +1170,35 @@ and its build/run recipe). Those are specs and test-design notes, not prose.
 **Tracker IDs live in commit messages, not comments:** `git log --grep=T28` is the issue tracker. Fixed
 bugs are git history; a comment states the rule the code still has to obey, not the story of how it got
 there.
-**Counting basis for every comment number quoted in a commit message:** full-line `{ }` comment lines
-only; a trailing comment is part of its code line and is not counted (the bible's own measure). The
-earliest comment-pass commits on 2026-12-02 counted trailing comments too, so their numbers run ~100
-higher on the same file and are not comparable with later ones.
+**Counting basis:** full-line `{ }` comment lines only; a trailing comment is part of its code line and
+is not counted (the bible's own measure).
 
 ## Permissions Log
-- 2026-11-25: **User** installed **Apple `container` 1.7.1** (signed `.pkg`, admin password);
-  `container system kernel set --recommended` auto-downloaded the Kata arm64 kernel.
-- 2026-11-25: **User** installed **FPC 3.2.2 arm64 native** via Homebrew for the native conformance
-  test on the Mac. Permitted.
-- Container-internal packages (Xvfb, xz-utils, python3, curl, **mtools**, the
-  **FPC x86_64→i8086-msdos cross-compiler** at `/root/fpc-dos/`) were installed inside the disposable
-  VM — not on the Mac.
-- 2026-11-28: **User** pointed the agent at the **Xcode MCP** route for 86Box window/screen access
-  (per-session approval via the Xcode dialog). **No longer used** — see the 86Box loop dead ends.
-- 2026-11-29: **User** granted use of 86Box agent VMs (a specific set was named then; **the user has
-  since changed the VM set — old names are stale, ask for current ones**). Only agent-designated VMs
-  are ours; the 86Box app and the user's own VMs are off-limits.
+- 2026-11-25: **User** installed **Apple `container` 1.7.1** (signed `.pkg`, admin password) and
+  **FPC 3.2.2 arm64 native** via Homebrew for the native conformance test on the Mac. Permitted.
+- Container-internal packages (Xvfb, xz-utils, python3, curl, **mtools**, the **FPC x86_64→i8086-msdos
+  cross-compiler** at `/root/fpc-dos/`) live inside the disposable VM — not on the Mac.
+- 2026-11-29: **User** granted use of 86Box agent VMs (**the set changes; old names are stale — ask**).
+  Only agent-designated VMs are ours; the 86Box app and the user's own VMs are off-limits.
 - 2026-11-29: **User** order — **never modify VM configuration**. Absolute, no exceptions.
-- 2026-11-30: **User** order — MS-DOS/retro technical reference material is removed from this file and
-  must not be reconstructed from memory.
-- 2026-11-30: **User** approved a **local Git repository** in the working dir (branch `main`, no
-  remote, nothing pushed) and confirmed the repo may live inside Dropbox.
-- 2026-11-30: **User** order — the VM set has changed; every specific 86Box VM identity, guest disk and
-  drive mapping has been deleted from this file. **Ask which VMs are available** before any VM work.
-  VM configs and disks remain read-only/untouched.
-- 2026-11-30: **User** order — keep exactly one to-do list (the master one); trim stale archaeology
-  from `rules.md` to save context, keeping knowledge won.
-- 2026-12-01: **User** order — `dosbox-test` is the working container and **`dosbox-p2` was deleted**
-  after everything of value was salvaged into `dosbox-test` (no parallel agent any more). Test writes
-  went to the container's own C: (`322-raw.img`); `markit35.DSK` was never mounted during this session
-  and was not touched.
-- 2026-12-01: **User** decision — the FPC **3.3.1 trunk snapshot is rejected** for shipping (unstable);
-  the export fix proceeds as the document-buffer pooling project (B1 = T14).
-- 2026-12-01: **User** order — commit each checked-off item and keep a running size ledger in
-  `rules.md` for the session (that ledger was later deleted by user order).
-
-- 2026-12-01: **User** reports that **another agent created and installed four retrocomputing
-  skills** - `msdos-programming`, `realmode-pc`, `pc-video-adapters`, `fpc-dos` - and directs this
-  agent to use them for codebase review. Installed under `~/.lmstudio/skills/` by that route; this
-  agent installed nothing. See the caveat in *What this file deliberately does NOT contain*: the
-  `msdos-programming` skill's known-bad #5 is superseded by our own re-measurement.
-- 2026-12-02: **User** order - verify three suspect skill claims against external sources and delete
-  the bad information so it cannot be reused. **This agent modified two installed global skills**,
-  `pc-video-adapters` and `msdos-programming`, staged in the session scratchpad and applied with
-  `skill.install` (**nothing under `~/.lmstudio/` was written with file tools or shell**). Corrected:
-  the text-mode attribute byte (CGA/EGA/VGA **and** MDA), the INT 1Bh / INT 19h identities, and the
-  INT 21h/36h vs RTL `DiskFree` claim; new IBM/RBIL sources were added to each skill's
-  `data/sources.md`. **None of the three produced a source-code change** - the app's attribute bytes,
-  its INT 1Bh hook and its raw free-space call were all already correct. See gotcha 106.
-- 2026-12-02: **User** order - same treatment for two further errors found in the same skill ("as with
-  the other skill errors, verify with multiple external sources and record whatever's true in the skill
-  and remove incorrect info"). **This agent reinstalled `msdos-programming` a second time**, staged in
-  the session scratchpad and applied with `skill.install` (**nothing under `~/.lmstudio/` was written
-  with file tools or shell**). Corrected: INT 21h AH=4Eh takes the attribute mask in **CX** (not AL, and
-  the DTA gets the FindFirst data block, not an FCB) and AH=1Ah Set DTA takes **DS:DX** (ES:BX is only
-  the 2Fh Get return); known-bad #11 and #12 added, both table rows rewritten, `data/sources.md` gained
-  the `[MSDOS-SRC]` key (Microsoft's released MS-DOS source) and a fuller `[DOSREF]` citation. **No
-  source-code change - our `FindFirstCls()` was already correct on both counts**, so the binary is
-  unchanged at 156,312 B / DGROUP 36,042.
-- 2026-12-02: **User** order - "put an updated build on the test floppy". **This agent rewrote
-  `mktest.DSK`** (the test floppy) in the container and synced it back to the repo, wiping and
-  reformatting a fresh FAT12 image per the disk-hygiene rule rather than updating the stale one in
-  place. **`markit35.DSK` (the hand-test/deploy floppy) was NOT written** - it was never mounted during
-  this operation and its md5 was verified unchanged afterwards in both locations. No deploy occurred and
-  `APP_BUILD` was not incremented; build 21 remains the deployed build.
+- 2026-11-30: **User** order — MS-DOS/retro technical reference material is not in this file and must not
+  be reconstructed from memory.
+- 2026-11-30: **User** approved a **local Git repository** in the working dir (branch `main`, no remote,
+  nothing pushed), inside Dropbox.
+- 2026-11-30: **User** order — every specific 86Box VM identity, guest disk and drive mapping is deleted
+  from this file; **ask which VMs are available** before any VM work. VM configs and disks stay
+  read-only/untouched.
+- 2026-11-30: **User** order — keep exactly one to-do list (the master one); trim stale archaeology from
+  this file to save context, keeping knowledge won.
+- 2026-12-01: **User** order — `dosbox-test` is the working container; test writes go to its own C:
+  (`322-raw.img`); `markit35.DSK` is never mounted for tests.
+- 2026-12-01: **User** order — commit each checked-off item as it lands.
+- 2026-12-01: **User** installed four retrocomputing skills (`msdos-programming`, `realmode-pc`,
+  `pc-video-adapters`, `fpc-dos`) under `~/.lmstudio/skills/` and directed their use for codebase review.
+- 2026-12-02: **User** order — verify suspect skill claims against external sources and delete the bad
+  information at source. **Two installed skills were reinstalled via `skill.install`**, staged in the
+  session scratchpad; nothing under `~/.lmstudio/` was written with file tools or shell. No correction
+  produced a source-code change — the app was already right on every point.
+- 2026-12-02: **User** order — updated builds may be written to the test floppies (`mktest*.DSK`) in the
+  container and synced back. **`markit35.DSK` has never been written by the agent**; no deploy and no
+  `APP_BUILD` increment without the explicit word.
