@@ -34,23 +34,31 @@ program memprobe;
 
   ⛔ THESE ARE NOT MARKIT'S NUMBERS - THE REPLICA IS THE WRONG INSTRUMENT FOR RAM.
   MARKIT's own heap was measured in the SAME boot on the SAME box with the /J rig
-  (tools/vmprobes/p0journal.patch) and its figures are of a completely different order
-  to the 546 KB below: MARKITD reported rtl MaxAvail 17,500 with SAMPLE.MD loaded and
-  18,724 with BIG.MD, and a MemAvail that PRINTED NEGATIVE (-14,432). The shape and the
-  per-line overhead from this probe are still good; the free-RAM figure is not. Use the
-  /J rig for anything that sizes a buffer.
+  (tools/vmprobes/p0journal.patch), with a document loaded:
+      SAMPLE.MD  MemAvail=415,448   MaxAvail=410,124
+      BIG.MD     MemAvail=378,192   MaxAvail=345,812
+  so the replica overstates free RAM by ~131 KB (SAMPLE) to ~168 KB (BIG) - the gap is
+  the 158 KB EXE plus ~38 KB DGROUP that this 32 KB probe does not carry. The load SHAPE
+  and the per-line overhead below are still good; the free-RAM figure is not. Use the /J
+  rig for anything that sizes a buffer.
 
-  ⚠ AND THE /J FIGURES ARE THEMSELVES AMBIGUOUS, which is the finding to carry forward:
-  on this port a LongInt above 32,767 renders through a 16-bit signed path, so a value
-  printed as -14432 is indistinguishable from 51,144 and 17,500 from 83,036 - the probe
-  cannot tell which, and neither can the app. Two readings therefore remain open: a heap
-  with ~17 KB free, or one with ~83 KB free. What IS unambiguous, because those labels
-  printed correctly, is the design-relevant test: with a document loaded, a SINGLE
-  GetMem of 8,192 / 16,384 / 24,576 bytes each returned non-Nil. 32,768 and 49,152 also
-  returned non-Nil but their size labels were already corrupted, so treat those two as
-  unverified. Chaining GetMem to exhaustion is NOT a way to settle it: that loop killed
-  the probe mid-run (no further line, no GOODBYE) in both documents, exactly the
-  "an OOM raise cannot be delivered" family in rules.md. }
+  ⚠ WHY THE FIRST TWO /J RUNS LOOKED 30x SMALLER, AND WERE WRONG: IntToStr on this port
+  renders a LongInt through a SIGNED 16-BIT path. Same variable, same line, both
+  renderings: MemAvail 415,448 printed as 22,232 and 378,192 printed as -15,024; each is
+  exactly (value mod 65,536) read as signed, and the arithmetic checks out on all four
+  figures. The RTL's MemAvail/MaxAvail were CORRECT throughout - only the printing was
+  broken. It raises NO warning, so the comparison-warning gate does not catch it. Any
+  number above 32,767 must be printed with a hand-rolled decimal routine (JNum in the
+  patch, putdec here), never IntToStr.
+
+  Other settled facts from the /J rig: the heap is NOT one 64 KB segment - 12 x 16 KB
+  (196,608 B) were held at once with no failure, and a single GetMem of 8,192 / 16,384 /
+  24,576 / 32,767 / 49,152 each succeeded with a document loaded. Chaining GetMem to
+  exhaustion is NOT a way to measure the ceiling: that loop killed the probe mid-run with
+  no further line at all, exactly the "an OOM raise cannot be delivered" family - keep
+  such loops BOUNDED and log every block as it is taken. `dos largest` reads 2,048 B
+  constantly because MARKIT keeps all conventional memory in its own DOS block and the
+  heap lives inside it, so that probe says nothing useful here. }
 {$M $2000,$0}
 { H+ is NOT optional: without it `string` is a 255-byte ShortString, SetLength on
   a real document's byte count aborts, and every figure this probe prints is

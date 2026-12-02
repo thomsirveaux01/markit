@@ -3,9 +3,13 @@
   dos/markit.pas, build the result in a PRIVATE container directory as MARKITD.EXE,
   run `MARKITD /J <file>` from AUTOEXEC.BAT: it logs C:\P0LOG.TXT and exits.
   Build flags identical to the test binary (-WmLarge -CX -XX -O2 -Os -Xm).
-  DO NOT re-add the chain-GetMem-until-exhaustion loop: it killed the probe (see below).
-  Status: measured 2026-12-02 against build-22 sources; re-derive the patch whenever
-  dos/markit.pas moves, it is a context diff and will not apply cleanly for long. }
+  Two rules this rig exists because of: print every number above 32,767 with JNum and
+  never IntToStr (IntToStr truncates through a signed 16-bit path on this port), and
+  keep any allocation loop BOUNDED with a log line per block - chaining to exhaustion
+  killed an earlier version of this rig mid-run.
+  Status: measured 2026-12-02 against build-22 sources; re-derive whenever
+  dos/markit.pas moves, it is a context diff and will not apply cleanly for long.
+  The numbers it produced are recorded in the header of memprobe.pas, same directory. }
 --- a/dos/markit.pas
 +++ b/dos/markit.pas
 @@ -161,6 +161,8 @@
@@ -17,12 +21,10 @@
    KeyCount: LongInt;      { keystrokes consumed by NextKey }
    TelTick: LongInt;       { last BIOS tick the /P telemetry line was redrawn on }
    LastKeyCh: Byte;        { last INT 16h record, for the telemetry line }
-@@ -2901,7 +2903,167 @@
-     PerfFlush  := TicksBetween(t3, t4);   { video diff + writes           }
-     PerfFrame  := TicksBetween(t0, t4);   { whole RenderAll               }
+@@ -2903,7 +2905,180 @@
      PerfPit    := TicksBetween(p0, t4);   { same span: must equal PerfFrame }
-+  end;
-+end;
+   end;
+ end;
 +
 +{ ================= Phase 0 diagnostic rig (/J) =================
 +  NOT part of the shipped binary: a private build that logs the app's OWN free RAM
@@ -33,7 +35,7 @@
 +  undo tape needs. Files only: headless CON dies after a dozen WriteLn. }
 +
 +procedure ExitApp; forward;
-+
+ 
 +procedure JLine(const s: string);
 +var jf: Text;
 +begin
@@ -46,11 +48,29 @@
 +  JFirst := False;
 +end;
 +
++{ IntToStr on this port renders a LongInt through a SIGNED 16-BIT path: 88,408 came out
++  as 22,872 and 51,144 as -14,392, which is why the first two runs of this rig could not
++  tell ~17 KB free from ~83 KB. Decimal built by hand, the way tools/vmprobes/memprobe.pas
++  does it (that probe prints 546,080 correctly). EVERY memory figure goes through here,
++  including the paragraph products below, which reach 640,000. }
++function JNum(v: LongInt): string;
++var s: string; neg: Boolean;
++begin
++  if v = 0 then Exit('0');
++  neg := v < 0;
++  if neg then v := -v;
++  s := '';
++  while v > 0 do begin s := Chr(48 + (v mod 10)) + s; v := v div 10; end;
++  if neg then s := '-' + s;
++  JNum := s;
++end;
++
 +{ DOS's OWN answers, in bytes, independent of the RTL heap manager, so they
 +  cross-check MemAvail/MaxAvail. AX=4800 BX=0 asks for nothing and returns the largest
 +  free block in AX (paragraphs) WITH CARRY SET - that is the success path here, so the
-+  carry is reported rather than treated as a failure. AX=4A00 BX=FFFF reports our own
-+  block size without changing it. /cf1 means carry set. }
++  carry is reported rather than treated as a failure. AX=4A00 BX=FFFF asks for a resize
++  too big to grant, so DOS answers with the largest size our own block could take and
++  sets carry. /cf1 means carry set. }
 +function JParaStr(fn: Word): string;
 +var r: Registers;
 +begin
@@ -58,37 +78,34 @@
 +  r.AX := fn;
 +  if fn = $4A00 then r.BX := $FFFF else r.BX := 0;
 +  MsDos(r);
-+  JParaStr := IntToStr(LongInt(r.AX) * 16) + '/cf' + IntToStr(Ord((r.Flags and fCARRY) <> 0));
++  JParaStr := JNum(LongInt(r.AX) * 16) + '/cf' + IntToStr(Ord((r.Flags and fCARRY) <> 0));
 +end;
 +
 +procedure JSnap(const tag: string);
 +var mv, xv: LongInt;
 +begin
-+  { MemAvail/MaxAvail printed TWO ways: the RTL value as IntToStr gives it, and the
-+    low 16 bits read as UNSIGNED. BIG.MD made MemAvail print -12744, which is only
-+    explainable as a 16-bit signed overflow of 52792 - the same "Integer above 32767"
-+    family as the rest of this port. Until that is settled neither figure can be
-+    quoted, so the DOS-level probes below are the numbers of record. }
++  { BOTH renderings on one line: JNum is the figure of record, IntToStr is kept beside it
++    so the truncation stays visible and nobody "simplifies" JNum back to IntToStr. }
 +  mv := MemAvail; xv := MaxAvail;
-+  JLine(tag + ' rtl MemAvail=' + IntToStr(mv) + '/' + IntToStr(LongInt(Word(mv)))
-+    + '  MaxAvail=' + IntToStr(xv) + '/' + IntToStr(LongInt(Word(xv))));
++  JLine(tag + ' MemAvail=' + JNum(mv) + '  MaxAvail=' + JNum(xv)
++    + '   [inttostr ' + IntToStr(mv) + '/' + IntToStr(xv) + ']');
 +  JLine(tag + ' dos largest=' + JParaStr($4800)
 +    + '  own_block=' + JParaStr($4A00));
 +end;
 +
 +procedure RunJournal;
-+const NITER = 100; { perf loops }
-+      CHMAX = 400; { ceiling on the 4 KB chain, so a runaway cannot loop forever }
-+      CHUNK = 4096;
++const NITER = 100;  { perf loops }
++      BMAX  = 12;   { BOUNDED on purpose - see the big-block test below }
++      BSIZE = 16384;
 +var i, midl, t0, dt, got: Integer;
-+  sz: LongInt;   { NOT Integer: 49152 overflows a 16-bit signed Integer }
++  sz: Word;      { GetMem's size parameter IS a Word here; do not widen it }
 +  s: string;
-+  blk: array[0..CHMAX-1] of Pointer;
++  blk: array[0..BMAX-1] of Pointer;
 +  q: Pointer;
 +  total: LongInt;
 +begin
 +  JFirst := True;
-+  JLine('P0LOG dos build ' + IntToStr(APP_BUILD));
++  JLine('P0LOG dos build ' + JNum(APP_BUILD));
 +  JSnap('J start     ');
 +  JLine('J lines=' + IntToStr(Length(Lines)) + '  curfile=' + CurFile);
 +  JSnap('J loaded    ');
@@ -99,40 +116,38 @@
 +    raise cannot be delivered on an exhausted heap (rules.md), so a raising probe would
 +    die here and take the log with it. Scoped to the probe only. }
 +  {$M-}
-+  for i := 1 to 5 do
-+  begin
-+    case i of
-+      1: sz :=  8192;
-+      2: sz := 16384;
-+      3: sz := 24576;
-+      4: sz := 32768;
-+      5: sz := 49152;
-+    end;
-+    q := Nil;
-+    GetMem(q, sz);
-+    if q = Nil then JLine('J single ' + IntToStr(sz) + ' FAILED')
-+    else begin FreeMem(q, sz); JLine('J single ' + IntToStr(sz) + ' OK'); end;
-+  end;
++  { Size labels are LITERALS, never JNum(sz): the previous run printed the 32,768 and
++    49,152 rows as blank and -16384, so those two verdicts were unreadable. }
++  q := Nil; GetMem(q,  8192); sz := 8192;
++  if q = Nil then JLine('J single  8192 FAILED') else begin FreeMem(q, sz);  JLine('J single  8192 OK'); end;
++  q := Nil; GetMem(q, 16384); sz := 16384;
++  if q = Nil then JLine('J single 16384 FAILED') else begin FreeMem(q, sz);  JLine('J single 16384 OK'); end;
++  q := Nil; GetMem(q, 24576); sz := 24576;
++  if q = Nil then JLine('J single 24576 FAILED') else begin FreeMem(q, sz);  JLine('J single 24576 OK'); end;
++  q := Nil; GetMem(q, 32767); sz := 32767;
++  if q = Nil then JLine('J single 32767 FAILED') else begin FreeMem(q, sz);  JLine('J single 32767 OK'); end;
++  q := Nil; GetMem(q, 49152); sz := 49152;
++  if q = Nil then JLine('J single 49152 FAILED') else begin FreeMem(q, sz);  JLine('J single 49152 OK'); end;
 +
-+  { ---- how much in TOTAL, as many blocks: the practical heap budget ----
-+    4 KB chunks until the allocator says no. Answers what MemAvail cannot be trusted
-+    to say, and whether the heap can grow past one 64 KB segment at all. }
++  { ---- is the heap ONE ~64 KB segment, or can it grow far past that? ----
++    BOUNDED at 12 x 16 KB and logging EVERY block, because the previous version of this
++    rig chained 4 KB blocks to exhaustion and DIED mid-run with no further line at all -
++    the "an OOM raise cannot be delivered" family. Append-and-close-per-line means a
++    death still shows exactly which block it reached. }
 +  got := 0; total := 0;
-+  while got < CHMAX do
++  while got < BMAX do
 +  begin
 +    q := Nil;
-+    GetMem(q, CHUNK);
-+    if q = Nil then Break;
++    GetMem(q, BSIZE);
++    if q = Nil then begin JLine('J bigblk ' + JNum(got) + ' NIL'); Break; end;
 +    blk[got] := q;
 +    Inc(got);
-+    total := total + CHUNK;
++    total := total + BSIZE;
++    JLine('J bigblk ' + JNum(got) + ' ok held=' + JNum(total));
 +  end;
-+  { truncated=1 means the chain hit CHMAX, so the figure is a floor not a total }
-+  JLine('J chain4k blocks=' + IntToStr(got) + '  bytes=' + IntToStr(total)
-+    + '  truncated=' + IntToStr(Ord(got >= CHMAX)));
-+  for i := 0 to got - 1 do FreeMem(blk[i], CHUNK);
++  for i := 0 to got - 1 do FreeMem(blk[i], BSIZE);
 +  {$M+}
-+  JSnap('J afterchain');
++  JSnap('J afterbig  ');
 +
 +  { mid-document, never the end: an insert at the end of a line is the case that
 +    once hid a 63x regression behind a fast-looking measurement }
@@ -148,7 +163,7 @@
 +  begin
 +    InsertChar('x');
 +    RenderAll;
-   end;
++  end;
 +  dt := BiosTicks - t0;
 +  JLine('J type+render  ms10per=' + IntToStr(TicksToMs10Per(dt, NITER))
 +    + '  ticks=' + IntToStr(dt));
@@ -182,10 +197,12 @@
 +  JSnap('J end         ');
 +  JLine('P0LOG GOODBYE');
 +  ExitApp;
- end;
- 
++end;
++
  { /P only: times render paths with the BIOS tick word (0040:6C), the only clock
-@@ -3370,7 +3532,9 @@
+   here that provably advances; results are tenths of a ms per iteration. }
+ procedure RunBench;
+@@ -3370,7 +3545,9 @@
      else if (ParamStr(i) = '/P') or (ParamStr(i) = '/p') then
        PerfOn := True
      else if (ParamStr(i) = '/B') or (ParamStr(i) = '/b') then
@@ -196,7 +213,7 @@
    PerfPhases := True;   { live phase timing on; RunBench turns it off itself }
    LastVScroll := -1;
    LastHScroll := -1;
-@@ -3401,7 +3565,8 @@
+@@ -3401,7 +3578,8 @@
      IsFileArg := not ((ParamStr(i) = '/M') or (ParamStr(i) = '/m') or
                        (ParamStr(i) = '/C') or (ParamStr(i) = '/c') or
                        (ParamStr(i) = '/P') or (ParamStr(i) = '/p') or
@@ -206,7 +223,7 @@
      if IsFileArg then
      begin
        LoadFile(ParamStr(i));
-@@ -3416,6 +3581,7 @@
+@@ -3416,6 +3594,7 @@
      RenderAll;
      if ParamBench then RunBench;  { /B only: takes ~a minute on an 8088 }
    end;
