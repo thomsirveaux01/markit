@@ -13,7 +13,7 @@ uses Dos, cmark, cmarkutil, undotape;
 const
   { APP_BUILD moves only on a deploy (rules.md), never for a test build. }
   APP_VERSION = 'v0.1.0';
-  APP_BUILD   = 22;
+  APP_BUILD   = 23;
 
   COLS = 80;
   ROWS = 25;
@@ -3628,11 +3628,13 @@ end;
 
 { Overwrite guard: saving to a name that already belongs to ANOTHER file is data loss, so
   ask, defaulting to No. Saving over the document's own name is the ordinary save path and
-  must not nag, so it is exempt -- a case-insensitive compare, as DOS resolves names. }
-function ConfirmOverwrite(const path: string): Boolean;
+  must not nag, so it is exempt -- a case-insensitive compare, as DOS resolves names.
+  `OwnNameOk` switches that exemption off for export: export writes HTML, so landing on the
+  document's own name destroys the source instead of updating it -- never the ordinary path. }
+function ConfirmOverwrite(const path: string; OwnNameOk: Boolean = True): Boolean;
 var nm: string;
 begin
-  if (CurFile <> '') and (UpCase(path) = UpCase(CurFile)) then Exit(True);
+  if OwnNameOk and (CurFile <> '') and (UpCase(path) = UpCase(CurFile)) then Exit(True);
   if not PathIsExistingFile(path) then Exit(True);
   { The box is 29 cols wide with the text at col 28, so the name must fit 16 chars; the
     browser's name field allows 46, and DOSBox long names reach here verbatim. }
@@ -4031,7 +4033,12 @@ begin
                end;
              end;
           3: begin
-               if ExportHtml(BResult) then
+               { T45's contract applies to export too: a collision is always clobbering a
+                 file we do not own, so ask first, default No, exemption off. No/Cancel
+                 leaves both the target file and the document untouched and dirty. }
+               if not ConfirmOverwrite(BResult, False) then
+                 PendingExit := False
+               else if ExportHtml(BResult) then
                  StatusMsg := 'Exported ' + ExtractFileName(BResult)
                else
                  StatusMsg := ExportFailMsg;
