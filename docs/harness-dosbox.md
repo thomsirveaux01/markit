@@ -275,13 +275,33 @@ failures** — clean scratch dir + absolute paths.
 
 Typed characters **do** reach EDIT — the earlier report that they do not was wrong (wedged guest, not a
 harness limit). `a` `TAB` `b` renders `a       b` with the cursor at col 10, so **EDIT's tab stop is 8**.
-Backspace does **not** remove a tab in one press: from `a<TAB>` (End → col 9) one Backspace leaves End at
-**col 8** — one column of the tab's span goes per press — and clearing `a<TAB>b` took **9** Backspaces
-(1 for `b`, 7 across the tab, 1 for `a`), the final line verified genuinely empty by End → col 1. So EDIT
-is *not* a model for "one Backspace deletes one indent level": on this point it is the annoyance, not the
-reference. Readback caveat: a tab renders as spaces, so the screen cannot tell a tab from spaces — the
-column readout is the only instrument, and a leftover leading tab silently contaminated the first attempt
-at this experiment. **Always verify the starting state with `End` + column, never by looking at the line.**
+Backspace on a tab is **conditional, and not fully characterised**. Every row below starts from a
+verified-clean line (End → col 1) and reads the state back with End + column:
+
+| buffer            | 1 Backspace | End after                          |
+| ----------------- | ----------- | ---------------------------------- |
+| TAB alone         | → col 1     | col 1 — **whole tab gone**          |
+| TAB TAB alone     | → col 1     | col 1 — **both tabs gone**          |
+| a TAB             | → col 8     | col 8 — one column                  |
+| 8 chars then TAB  | → col 16    | col 16 — one column                 |
+| TAB then b, BS×2 | → col 8     | col 8 — one column                  |
+
+The last row is the sting: once the `b` is deleted the buffer is a lone TAB with the cursor at col 9,
+**identical** to row 1, yet there Backspace removes only one column. So the outcome is not a function of
+the buffer state alone — EDIT carries cursor history (a soft/desired column) that the column readout
+cannot see. **Do not attempt to replicate EDIT's tab/Backspace behaviour from these numbers**: it would
+mean reverse-engineering the soft column, which is not worth the cost. The "tab stop is 8" number, by
+contrast, is solid and reproduced on every case.
+
+Readback caveats, all of which cost a wasted run: a tab renders as spaces, so the screen cannot tell a
+tab from spaces and the **column readout is the only instrument**; a leftover leading tab silently
+contaminated the first attempt; and **EDIT's first launch shows a "Welcome to the MS-DOS Editor" dialog
+that swallows every keystroke** until dismissed (Enter on it opens the Help viewer, Esc closes that) —
+keys report DELIVERED throughout and nothing happens. `MARKIT` itself: one Backspace deletes a whole TAB
+byte, always, because `DoBackspace` deletes one character and a TAB is one character — so our behaviour
+needs nothing from EDIT.
+
+**Always verify the starting state with `End` + column, never by looking at the line.**
 
 ## Host and agent tooling
 - `run_python`'s sandbox is an in-memory filesystem with no host access: it **cannot run host compilers**
