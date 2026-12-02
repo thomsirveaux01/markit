@@ -173,18 +173,21 @@ selection back exactly; a refused splice records nothing and the caller runs its
 and **the T36–T42 dialog / browser / menu batch** (`GuardUnsaved` puts the `Exit` guard on `New` and
 `Open`; `ConfirmExit` becomes `AskYesNoCancel`, whose buttons take focus and whose Esc works;
 `RenderAll` dirties on a menu-popdown footprint change; the browser draws its lists **inside** the boxes
-with a per-list scroll window; the Drives list comes from BIOS configuration instead of `A:`–`D:`).
+with a per-list scroll window; the Drives list comes from BIOS configuration instead of `A:`–`D:`);
+and **T43** (`File|Exit` → `Yes` on an untitled doc now quits once the save lands).
 `AT_DIM` was dead code and
 is now **`$78` on both paths** — dim on the `AT_INV` field, the only surface it is drawn on. Current test
-binary **168,666 B**, DGROUP `0x973A` = **38,714 B** (25 KB headroom under the 64 KB segment limit)
+binary **170,312 B**, DGROUP `0x9832` = **38,962 B** (26,574 B headroom under the 64 KB segment limit)
 (the byte figure once printed here as 38,002 was a bad hex→decimal conversion of the same `0x946A`),
 against the 512 KB ceiling (T34 cost +146 B / +2 B; T35 cost **+16 B / DGROUP unchanged**; Phase 1
 **+640 B / +432 B DGROUP**, almost all RODATA for the new labels and descriptions; **T30+T31 +16 B / DGROUP
 unchanged**; **Phase 2 +1,140 B / +16 B DGROUP**; **Phase 3a +4,968 B / +222 B DGROUP** — the tape
 itself is heap, 2 rings × 200 records × 14 B + a 16,384 B arena = **21,984 B allocated at startup**
 against Phase 0's measured `MaxAvail` 410,124, so ~5 % of the free heap; **Phase 3b +2,154 B / +10 B
-DGROUP**; **T36–T42 +1,216 B / +40 B DGROUP**); comparison warnings 0, the 3 deliberate NEW/DISPOSE
-hints, 9,247 lines compiled).
+DGROUP**; **T36–T42 +1,216 B / +40 B DGROUP**; **T43 +2 B DGROUP** (its binary delta was never
+recorded, so **T43 + Phase 4 together = +1,646 B / +248 B DGROUP** from the 168,666 B / `0x973A` build);
+**Phase 4 (clipboard) +246 B DGROUP**); comparison warnings 0, the 3 deliberate NEW/DISPOSE
+hints, 9,383 lines compiled).
 **Verified on target (container, DOS 3.30):** four captions at cols 1/8/15/right; `Alt+E` opens Edit;
 attribute readback of video memory confirms `Redo/Cut/Copy/Paste` = `$78` while the selected `Undo` = `$07`
 and the armed caption = `$07`; Enter on a disabled item runs nothing, keeps the menu open and shows
@@ -212,7 +215,8 @@ undo re-joined it; with an empty tape `Ctrl+Z` said `Nothing to undo` and left t
 disabled `Cut/Copy/Paste` `$78`, selected item `$07`; `File|New` cleared the tape; and the end-to-end proof
 of the flag restore — type, undo back to the clean state, `File|Exit` → **no `Save changes?` prompt**, straight
 to `C>`. Native: `tests/undo_test.pas` **84/84** under `-Cr -Co -Ci` (63 at Phase 3a; Phase 3b's replace cases
-take it to 84), including a 150-step differential sweep (tape splice vs an independent naive flat-string edit
+take it to 84; Phase 4's paste cases take it to **109** — see the validation bar), including a 150-step
+differential sweep (tape splice vs an independent naive flat-string edit
 at every step, cursor contract, undo/redo against
 per-depth snapshots) and a second sweep forced through **real arena overflow** — the suite asserts the
 overflow actually happened, so it cannot pass vacuously. It found three bugs before anything reached a VM:
@@ -266,6 +270,23 @@ then the container's list is right **for the right reason**: `~A~ ~B~ ~C~`, exac
 BIOSes report. The earlier "the container cannot test this" note was wrong; a VM still has to confirm it on
 a real BIOS, but the mechanism is container-checkable.
 
+**Phase 4 (clipboard) verified on target (container DOS 3.30, text + attribute readback):** `Ctrl+C` →
+`Copied` with the selection **left marked**; `Ctrl+V` with no selection inserted the block and parked the
+cursor after it; **one** `Ctrl+Z` removed a whole multi-line paste and **`Ctrl+Y` put it back** (line 2
+`02 bravo` → `02 bravo02 b` → undo → `02 bravo` → redo → `02 bravo02 b`, status `Redo`, cursor `00002:013`);
+`Ctrl+X` and `Shift+Del` both cut and drop the selection; plain `Ins` copies and `Shift+Ins` pastes;
+**the clipboard survives `File|New`** — copied from `SEL.MD`, `New` gave an empty Untitled doc, `Ctrl+V`
+there produced `02 b` with `Pasted`, i.e. copy-from-one-file/paste-into-another works. The `Edit` menu is no
+longer dead: with no selection `Cut`/`Copy` read `$78` and `Redo`/`Paste` `$70`, and a selection flips
+`Cut`/`Copy` to **`$70`**; Enter on **Copy** executed (`Copied`). Selection size reads exactly in the hint
+slot (`Selected 2 bytes`, `Selected 8 bytes`, `Selected 16 bytes`).
+**`Ctrl+Ins` is deliberately NOT bound — measured twice on two boots, and the mechanism is STILL OPEN.**
+It is delivered (BIOS ring head advances) and does **nothing**: no `Copied`, no `Nothing selected`, no
+`Pasted`, no text change, cursor unmoved — so it reaches **neither** branch of the `$52` case, which is not
+explained by the binding as written. `keydump` says the record itself looks right (`AL=$00`, `sc=$52`) but
+its post-`Intr()` `0040:17` sample is `84`→`02`, i.e. Ctrl gone and a shift bit present, so the flag byte
+cannot be trusted for this combination. **Do not re-derive this from the flag byte; re-measure.**
+
 ### Batch 9 — the VM / hardware pass — **PARKED 2026-12-02: agent host control withdrawn**
 **Start cold:** read `docs/harness-86box.md` first — loop, capture trap, injection rules, **image budget**
 and disk workflow are there; nothing below repeats them. **Ask which VMs are up** (no VM names live in the
@@ -274,8 +295,11 @@ the T36–T42 build, `APP_BUILD` still **22** — a deploy was never ordered, so
 tell the WIP build by its **`File Edit Options Help`** menu bar, which build 22 lacks, and by the size).
 Its `README.TXT` says all this at the point of use **and carries a numbered hand-check list for the seven
 fixes** (Drives box · box geometry and scrolling · the `Save changes?` dialog · dialog and menu ghosts ·
-the New/Open guard · the no-op-key exit · About spacing) plus the known-unfixed **T43**; `SEL.MD` (264 B,
+the New/Open guard · the no-op-key exit · About spacing); `SEL.MD` (264 B,
 line 1 starts with a TAB) is there for selection.
+**That image is now two builds behind** — T43 and the Phase 4 clipboard are **not** on it, so the hand-test
+floppy cannot exercise Cut/Copy/Paste. Refreshing it needs the user's word (it was approved for the previous
+build, not as a standing permission).
 **Boot-verified off A:, not just mtools-verified** (DOS 3.30, `A:\MARKIT.EXE A:\SEL.MD` from the floppy):
 loads `264B`, Save As opens on **`A:\`** with the name pre-filled, entries sit inside the boxes, Drives =
 **`~A~ ~B~ ~C~`** with no `D:`, closing the browser leaves the text area clean, and Exit goes straight to
@@ -327,7 +351,7 @@ as a usable dim for grayed menu items, which is what `AT_DIM` now assumes. Shift
 starting drive were settled by hand at the keyboard on 2026-12-02, filed as **T31** and **T30**, and **both
 are now FIXED and container-verified**; Ctrl-C was settled as reserved-for-Copy (T32, closed).
 
-### Bugs found on target (2026-12-02, hand-test on the mono VM) — all fixed except T43
+### Bugs found on target (2026-12-02, hand-test on the mono VM) — all FIXED
 * **T30 — Save As ignored the document's drive and directory. FIXED 2026-12-02, verified on target.**
   Was: with a document open from another drive, Save As opened the browser on the DOS current disk. The
   File|Save As item called `BeginBrowser(2)` with **no seed**, and `BeginBrowser` then defaulted to
@@ -353,8 +377,9 @@ are now FIXED and container-verified**; Ctrl-C was settled as reserved-for-Copy 
   claimed Ctrl-C. The comment "Ctrl-C stays the raw escape hatch" (`dos/markit.pas:837`; the hook itself is
   :838) is wrong twice — the app never yields to DOS while editing, and the interrupt-time exit is the hooked
   INT 1Bh (Ctrl-Break), which does the video teardown. **Decision 2026-12-02 (user): reserve Ctrl-C for
-  Copy** when the clipboard lands (T33); **Ctrl-Break is the documented abort**. Left: correct that comment
-  (one line, no VM). **Ctrl-C arrives as `AL=$03`, scan `$2E`, `0040:17=$04` — MEASURED 2026-12-02.**
+  Copy** when the clipboard lands (T32 → **landed 2026-12-02, Phase 4: Ctrl+C is Copy**); **Ctrl-Break is
+  the documented abort**. The `CtrlBreakHook` comment is already corrected (`3469a97`) — nothing left here.
+  **Ctrl-C arrives as `AL=$03`, scan `$2E`, `0040:17=$04` — MEASURED 2026-12-02.**
   **THE INT 23h QUESTION IS CLOSED, and the earlier warning about it was wrong.** Measured with `keydump` on
   DOS 3.30: the INT 23h vector was the **DOS default** `0C5B:013C` (so a fired INT 23h genuinely would have
   terminated the probe — the test was real), the break-check flag defaults **`$00`, OFF**, and after
@@ -409,6 +434,9 @@ are now FIXED and container-verified**; Ctrl-C was settled as reserved-for-Copy 
   **every path that replaces the document asks first** — and an untitled document cannot be saved inline
   (the browser is main-loop driven), so there `Yes` opens Save As and **abandons** the New/Open rather than
   discarding; a Cancel, or a `Yes` whose save failed, aborts.
+  **Checked and CLEARED, do not file:** the browser's own mode-1 `LoadFile` return path was flagged as
+  skipping `GuardUnsaved`. It cannot be reached unguarded — `BeginBrowser(1)` has **exactly one** caller,
+  the guarded `File|Open` item (grep `BeginBrowser(`). The guard belongs on the opener, not the return path.
 * **T37–T42 — six more from the same hand-test, all FIXED 2026-12-02 and container-verified** (results in
   the batch paragraph above, mechanisms in the commit): a **no-op** Backspace/Del set `Modified`, so an
   untouched file asked to be saved (**T37**) · the browser drew its entries **on** the box borders, neither
@@ -419,10 +447,10 @@ are now FIXED and container-verified**; Ctrl-C was settled as reserved-for-Copy 
   the still-painted popdown (**T41**) · closing a dialog left its box on screen (**T42**).
   **The family lesson, third occurrence after T34:** anything painted outside the dirty/overlay model — menu
   popdowns and dialogs — has to dirty what it covered on **both** open and close.
-* **T43 — `File|Exit` → `Yes` on an *untitled* modified document saves through the browser but never
-  exits. FOUND 2026-12-02, unfixed, needs the user's word.** `HandleEsc`'s `CurFile = ''` branch opens the
-  browser and returns; the main loop's mode-2 handler saves and does not quit. Same family as T36, and
-  `GuardUnsaved` does not reach it — this is `Exit`'s own path, not `New`/`Open`'s.
+* **T43 — `File|Exit` → `Yes` on an *untitled* modified document saved through the browser but never
+  exited. FIXED 2026-12-02, verified on target.** `HandleEsc`'s `CurFile = ''` branch now sets `PendingExit`
+  before opening the browser, and the main loop quits when the save lands. Same family as T36 — it is
+  `Exit`'s own path, which `GuardUnsaved` was never meant to reach.
 
 ### T21 — full-feature pre-deploy checklist (REDEFINED 2026-12-02; blocked only on VM control)
 The old wording ("the user's two physical machines", "64 MB DOS 6.22 box whose reported hang has never been
@@ -441,15 +469,15 @@ contract (bare Alt, arrows, `Alt+F`/`Alt+H`, F10) · Shift+Tab walk · clean exi
   EDIT.COM / typed characters never arrive" note was wrong. A keystroke-rate comparison still needs a VM.
 
 ### Deferred — needs a fresh decision before any work
-* **T33 — no clipboard: no Cut/Copy/Paste.** **The selection model landed in Phase 2 (2026-12-02)** —
-  anchor+cursor range, Shift+motion bindings, `AT_INV` rendering, all container-verified — **undo/redo in
-  Phase 3a** and **replace-on-type / delete-with-selection in Phase 3b** — so `Edit` is no longer a shell:
-  `Undo`/`Redo` are live and `MenuIsEnabled` flips them from the tape, while `Cut`/`Copy`/`Paste` stay dim
-  until a clipboard exists. What is still missing: clipboard store
-  (in-memory, optionally a `CLIPBOARD.TXT` for interop) · the keys **Ctrl-C / Ctrl-X / Ctrl-V** (free — see
-  T32) and/or the classic DOS aliases Shift+Del / Ctrl+Ins / Shift+Ins · **mouse drag** (no mouse support at
-  all yet) · a selection size on the status line. Only the BIOS-level re-confirmation of the Shift+motion
-  encodings needs a VM; everything else is native- and container-testable (see *Harnesses*).
+* **T33 — clipboard: LANDED 2026-12-02 (Phase 4), two deliberate exclusions left as its remainder.**
+  Built and container-verified: in-memory `ClipText`, **Ctrl+C / Ctrl-X / Ctrl-V**, the aliases `Ins` =
+  Copy / `Shift+Ins` = Paste / `Shift+Del` = Cut, Cut/Copy/Paste live in the `Edit` menu and gate on
+  `MenuIsEnabled`, and a selection-size readout on the status line. **What was consciously NOT built, and
+  is all that remains: (a) `CLIPBOARD.TXT` disk interop — needs a decision about where to write it; (b)
+  mouse-drag selection — needs a mouse driver, of which there is still none at all.** Also unbuilt by
+  choice: **line-mode copy** (Ctrl+Ins copying the current line, as EDIT.COM / FreeDOS EDIT do) —
+  character-wise copy with no selection refuses with `Nothing selected`. And `Ctrl+Ins` itself is unbound
+  for the measured reason in the Phase 4 record above.
 * **T22 remaining options** — the Options menu itself **shipped** 2026-12-02 with `Tabs` as its first
   setting. What is left of T22: colour schemes, WYSIWYG view, find/replace (**undo/redo landed
   2026-12-02**, Phase 3a).
@@ -575,8 +603,10 @@ DNS but no outbound HTTPS** (`curl` → `000`), so `apt` cannot be used: downloa
   container-testable.** VM-only now: re-confirm these encodings on the real BIOS, plus performance.
 - **⚠ Sample `0040:17` at the right moment.** `Ctrl+Ins` read `$84` *before* `Intr()` and `$02` *after*;
   `NextKey` samples **after**, so for an extended key carrying a modifier the AFTER sample can lose it.
-  Harmless for Ctrl+letter (AL carries it) and Shift+arrows (`$02` in all six) — but keep
-  `Ctrl+Ins`/`Shift+Del` as secondary aliases, not primary bindings.
+  Harmless for Ctrl+letter (AL carries it) and Shift+arrows (`$02` in all six). **Measured consequence,
+  2026-12-02: `Shift+Del` works as Cut and `Shift+Ins` works as Paste, but `Ctrl+Ins` reaches nothing at
+  all and is left unbound** (see the Phase 4 record) — the flag byte is fine for Shift and useless for
+  Ctrl+Ins. Never bind a new key on a post-`Intr()` Ctrl sample without measuring it.
 - **Fallback if injection ever does wedge: stuff the keyboard from inside the guest.** Poke `0040:17` for the
   modifier state and write `(AL,scan)` pairs into the BIOS ring at `0040:1E`, bumping the tail at `0040:1C`
   — INT 16h then returns exactly the chosen record, with no HTTP, no drops, no wedge.
@@ -603,7 +633,7 @@ DNS but no outbound HTTPS** (`curl` → `000`), so `apt` cannot be used: downloa
 1. native conformance **652/652** with `-Cr -Co -Ci`; 2. the **187-case corpus** byte-identical to the
 golden; 3. an **on-target** export byte-identical to the native reference; 4. for capacity work, the
 **line-count ladder** (T28) at 2,048 / 2,049 / 2,050 / 30 KB / the 2,125-entity document; 5. for any change
-to `core/undotape.pas` or to the edit primitives that record patches, **`tests/undo_test.pas` 84/84** with
+to `core/undotape.pas` or to the edit primitives that record patches, **`tests/undo_test.pas` 109/109** with
 `-Cr -Co -Ci` — and it must stay a *differential* suite: a tape test that only asks the tape about itself
 proves nothing (that is how the arena bug passed a first reading).
 **Surviving is NOT passing** — gates 1 and 2 can both be green while a target-only bug ships. **652/652
