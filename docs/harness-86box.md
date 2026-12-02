@@ -198,9 +198,9 @@ request if hand-testing needs an unambiguous About string; never silently.
 
 ## What the loop can prove
 Adapter rendering and mode set/restore on **all four adapters — CGA, VGA, EGA and MDA/mono** (mono was the
-last: `markit a:sample.md` from a cold prompt, dialog + menu bar + borders + dithered mono scrollbar patterns
-all clean), bare-Alt menu behaviour, `Alt+F`, Help→About,
-the Save As browser, plain Save writing correct bytes to B:, Save As writing a file to A:, clean exit
-restoring a normal prompt, and keyboard injection at measured rates.
+last: `markit a:sample.md` from a cold prompt; dialog, menu bar, borders and dithered mono scrollbar patterns
+all clean), bare-Alt menu behaviour, `Alt+F`, Help→About, the Save As browser, plain Save writing correct
+bytes to B:, Save As writing a file to A:, **opening a document from a drive other than the app's** (app on
+`A:`, `markit b:sample.md`), clean exit restoring a normal prompt, and keyboard injection at measured rates.
 **Focus position, selection and any other attribute-only state cannot be judged from OCR** — those still need
 a pixel view (see *Image budget*).

@@ -138,6 +138,9 @@ running VM holds, which is also the check that an image is closed before anythin
   and Help→About reads `v0.1.0 build 22`. Menu bar, About dialog and `< Press any key >` render as a filled
   field with black text, body text bright-on-black, borders clean, scrollbar as dithered mono patterns — no
   attribute garbage, no mode-7 artefacts. **This was the last never-exercised adapter.**
+* **Cold-prompt open across drives** — user-run: app on `A:`, document on `B:` (`markit b:sample.md`) opened
+  fine. This is the case that once came back with an empty `CurFile`, so the browser bare-name `X:`-strip fix
+  is now verified on target, and a non-default-drive document loads correctly.
 * **Browser path** — Save As opens on `A:\` with Files + Dirs/Drives + OK/Cancel/Help. First time ever
   exercised: every earlier guest run was File→Save on a named document.
 * **Save As end-to-end** — file written to A:, status `Saved`, title bar updated, file on the image.
@@ -156,11 +159,12 @@ do not rewrite either test before that last measurement exists.
 
 **Parked — the remainder, in the old order:** Shift+Tab reverse-walk verdict (eight attempts captured; focus
 is an *attribute*, so the verdict needs a pixel read, not OCR) · Ctrl-C: implement a path or fix the comment
-calling it an escape hatch · **cold-prompt open on `B:`** — `markit a:sample.md` from a cold prompt now works
-(the mono run above), but the `B:SAMPLE.MD` case that once returned an empty `CurFile` is still untested (the
-browser bare-name `X:`-strip fix targets it) · clean Save As byte-check · rebuild + re-stage `HWPROBE` (the
-binaries on the floppies predate `0859401`: blank `Hz=`, mislabeled `BDA_10_kbdlen`) · the `40:84` rows−1
-reading is unresolved and must be re-measured, not guessed.
+calling it an escape hatch · **browser opens on the document's own drive** — the export contract says the
+browser opens on the document's drive and directory with the derived name pre-filled; never verified for a
+document opened from a *different* drive than the app (now cheap: the B: document above is already open) ·
+clean Save As byte-check · rebuild + re-stage `HWPROBE` (the binaries on the floppies predate `0859401`:
+blank `Hz=`, mislabeled `BDA_10_kbdlen`) · the `40:84` rows−1 reading is unresolved and must be re-measured,
+not guessed.
 * **T21 — REDEFINED 2026-12-02.** The old wording ("the user's two physical machines", "64 MB DOS 6.22 box
   whose reported hang has never been reproduced") was **fabricated**: there are no physical machines, the
   claim and the phantom hang are deleted, and that hang is not a bug — do not re-open it. The four
