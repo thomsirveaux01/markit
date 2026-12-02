@@ -358,7 +358,62 @@ begin
   SetLength(snap, 0);
 end;
 
-{ ---------- 4. A realistic session, end to end ---------- }
+{ ---------- 4. Selection spans, and typing / Enter over a selection ---------- }
+
+procedure TestSpanAndReplace;
+var d: TLines;
+  l, c: Integer;
+  m: Boolean;
+  s: string;
+begin
+  d := DocOf(['hello', 'bravo', 'world']);
+  Chk(SpanText(d, 0, 2, 0, 5) = 'llo', 'span: same line');
+  Chk(SpanText(d, 0, 0, 0, 0) = '', 'span: empty selection');
+  Chk(SpanText(d, 0, 5, 1, 0) = #10, 'span: exactly one break between two lines');
+  Chk(SpanText(d, 0, 2, 1, 3) = 'llo' + #10 + 'bra', 'span: two lines, mid-line ends');
+  Chk(SpanText(d, 0, 0, 2, 5) = 'hello' + #10 + 'bravo' + #10 + 'world',
+      'span: whole document');
+  Chk(SpanText(d, 1, 0, 1, 5) = 'bravo', 'span: a whole line by its ends');
+  Chk(SpanText(d, 5, 0, 6, 0) = '', 'span: out of range is empty, never a crash');
+
+  { typing X over 'llo<break>bra' -- the editor's exact order: span, splice, record }
+  TapeInit;
+  d := DocOf(['hello', 'bravo', 'world']);
+  s := SpanText(d, 0, 2, 1, 3);
+  TapeRecord(0, 2, s, 'X', False);
+  Chk(SplicePatch(d, 0, 2, s, 'X', l, c), 'replace: splice accepted the selection patch');
+  ChkDoc(d, 'heXvo|world', 'replace: typing over a multi-line selection');
+  ChkPos(l, c, 0, 3, 'replace: cursor lands after the typed character');
+  Chk(TapeUndo(d, l, c, m), 'replace: undone');
+  ChkDoc(d, 'hello|bravo|world', 'replace: one undo brings the whole selection back');
+  ChkPos(l, c, 1, 3, 'replace: undo puts the cursor at the end of the restored text');
+  Chk(m = False, 'replace: undo restores the Modified flag from before the replace');
+  Chk(TapeRedo(d, l, c, m), 'replace: redone');
+  ChkDoc(d, 'heXvo|world', 'replace: redo re-applies it');
+
+  { Enter over a selection replaces it with a break }
+  TapeInit;
+  d := DocOf(['hello', 'bravo', 'world']);
+  s := SpanText(d, 0, 2, 1, 3);
+  TapeRecord(0, 2, s, #10, True);
+  SplicePatch(d, 0, 2, s, #10, l, c);
+  ChkDoc(d, 'he|vo|world', 'replace: Enter over a selection splits there');
+  ChkPos(l, c, 1, 0, 'replace: Enter leaves the cursor on the new line');
+  TapeUndo(d, l, c, m);
+  ChkDoc(d, 'hello|bravo|world', 'replace: undo re-joins and restores the text');
+
+  { Backspace over a selection deletes it, and one undo restores it }
+  TapeInit;
+  d := DocOf(['abcdef']);
+  s := SpanText(d, 0, 1, 0, 5);
+  TapeRecord(0, 1, s, '', True);
+  SplicePatch(d, 0, 1, s, '', l, c);
+  ChkDoc(d, 'af', 'replace: Backspace deletes the selection');
+  TapeUndo(d, l, c, m);
+  ChkDoc(d, 'abcdef', 'replace: undo restores the deleted selection');
+end;
+
+{ ---------- 5. A realistic session, end to end ---------- }
 
 procedure TestSession;
 var d: TLines;
@@ -400,6 +455,7 @@ begin
   { ~37 of the 150 steps are 600-byte inserts, so ~22 KB goes through a 16 KB arena and
     the tape must forget mid-run: what survives must still undo and redo exactly. }
   Sweep('overflow', 150, 600, True);
+  TestSpanAndReplace;
   TestSession;
   WriteLn(Fails);
   WriteLn('Total: ', Pass + Fail, '  Pass: ', Pass, '  Fail: ', Fail);

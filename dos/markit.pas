@@ -1438,6 +1438,32 @@ begin
   SelRepaint;
 end;
 
+{ A keystroke over a selection REPLACES it: one patch carries the whole removed span, so
+  one Ctrl+Z brings the selection back exactly. False = nothing replaced; caller edits. }
+function EditSelection(const Inserted: string): Boolean;
+var loLine, loCol, hiLine, hiCol, l, c: Integer;
+  rm: string;
+  wasMod: Boolean;
+begin
+  Result := False;
+  if not SelOn then Exit;
+  SelNorm(loLine, loCol, hiLine, hiCol);
+  if (loLine = hiLine) and (loCol = hiCol) then Exit;
+  rm := SpanText(Lines, loLine, loCol, hiLine, hiCol);
+  wasMod := Modified;
+  if not SplicePatch(Lines, loLine, loCol, rm, Inserted, l, c) then
+  begin
+    SelClear;
+    Exit;                      { refused: record nothing, leave the tape truthful }
+  end;
+  TapeRecord(loLine, loCol, rm, Inserted, wasMod);
+  CurLine := l;
+  CurCol := c;
+  Modified := True;
+  SyncAfterPatch;              { resizes LineDirty, bumps the caches, drops the selection }
+  Result := True;
+end;
+
 procedure UpdateScroll;
 var visH, visW, curV, hsV: Integer;
   line: string;
@@ -3438,6 +3464,7 @@ end;
 procedure HandleEditKey;
 var
   c: Char;
+  s: string;
 begin
   if IsExtKey then
   begin
@@ -3452,7 +3479,7 @@ begin
       $4F: MoveSel(ShiftHeld, MV_END);
       $49: MoveSel(ShiftHeld, MV_PGUP);
       $51: MoveSel(ShiftHeld, MV_PGDN);
-      $53: DoDelete;
+      $53: if not EditSelection('') then DoDelete;
       $44: begin InMenuBar := True; MenuSel := 0; SubOpen := False; end;  { F10 }
       KEY_ALTARM: begin InMenuBar := True; MenuSel := 0; SubOpen := False; end;  { bare Alt (EDIT) }
       $3B: InHelp := True;
@@ -3478,17 +3505,19 @@ begin
       { Esc must never quit the editor (exit is File|Exit -> HandleEsc); here its only
         job is to drop the selection. }
       #$1B: SelClear;
-      { Typing does NOT yet replace the selection - that is Phase 3. Clearing first
-        keeps the shading from sitting on a range the text has moved under. }
-      #13: begin SelClear; InsertNewline; end;
-      #8:  begin SelClear; DoBackspace; end;
-      #9:  begin SelClear; InsertChar(#9); end;  { real TAB byte: renderer expands, Backspace deletes }
+      #13: if not EditSelection(#10) then
+           begin SelClear; InsertNewline; end;
+      #8:  if not EditSelection('') then
+           begin SelClear; DoBackspace; end;
+      #9:  if not EditSelection(#9) then
+           begin SelClear; InsertChar(#9); end;  { real TAB byte: renderer expands, Backspace deletes }
     else
       if (KeyCh >= #32) and (KeyCh <> #127) then
       begin
-        SelClear;
-        if KeyCh < #128 then InsertChar(KeyCh)
-        else InsertChar(OemToUtf8(Ord(KeyCh)));  { CP437 extended key -> UTF-8 }
+        { Typing over a selection replaces it; with no selection it just inserts. }
+        if KeyCh < #128 then s := KeyCh
+        else s := OemToUtf8(Ord(KeyCh));         { CP437 extended key -> UTF-8 }
+        if not EditSelection(s) then InsertChar(s);
       end;
     end;
   end;

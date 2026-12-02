@@ -43,6 +43,10 @@ function TapeRedo(var doc: TLines; out ALine, ACol: Integer;
 function SplicePatch(var doc: TLines; Line, Col: Integer;
   const Removed, Inserted: string; out ALine, ACol: Integer): Boolean;
 
+{ The text of the span (loLine,loCol)..(hiLine,hiCol) with #10 where it crosses a line
+  break -- exactly the Removed side of the patch that deletes that selection. }
+function SpanText(const doc: TLines; loLine, loCol, hiLine, hiCol: Integer): string;
+
 implementation
 
 type
@@ -148,6 +152,22 @@ begin
   if ni = 0 then ACol := Col + LastSegLen(Inserted)
   else ACol := LastSegLen(Inserted);
   Result := True;
+end;
+
+function SpanText(const doc: TLines; loLine, loCol, hiLine, hiCol: Integer): string;
+var j: Integer;
+begin
+  Result := '';
+  if (doc = nil) then Exit;
+  if (loLine < 0) or (hiLine > High(doc)) or (loLine > hiLine) then Exit;
+  if loLine = hiLine then
+  begin
+    Result := Copy(doc[loLine], loCol + 1, hiCol - loCol);
+    Exit;
+  end;
+  Result := Copy(doc[loLine], loCol + 1, MaxInt);
+  for j := loLine + 1 to hiLine - 1 do Result := Result + #10 + doc[j];
+  Result := Result + #10 + Copy(doc[hiLine], 1, hiCol);
 end;
 
 function ArenaStr(Ofs, Len: Integer): string;
