@@ -187,8 +187,12 @@ new, and that rule now lives in the comment.
 ### Batch 9 — the VM / hardware pass — **PARKED 2026-12-02: agent host control withdrawn**
 **Start cold:** read `docs/harness-86box.md` first — loop, capture trap, injection rules, **image budget**
 and disk workflow are there; nothing below repeats them. **Ask which VMs are up** (no VM names live in the
-repo). All four `mktest-{A,B,C,D}.DSK` carry **build 22** (`MARKIT.EXE` 155,708 B, md5 `093b439d…` identical
-on all four) — boot and test without restaging. All four were cleaned 2026-12-02 to the same 10-file set
+repo). **`mktest-A.DSK` carries the Phase 2 WIP *test* build** (`MARKIT.EXE` 160,328 B, md5 `3f1e6b44…`,
+`APP_BUILD` still **22** — a deploy was never ordered, so Help→About reads `build 22`; tell the WIP build by
+its **`File Edit Options Help`** menu bar, which build 22 lacks). Its `README.TXT` says all this at the point
+of use, and it gained `SEL.MD` (26 lines, line 1 starts with a TAB) for hand-checking selection.
+**B/C/D still carry build 22** (`MARKIT.EXE` 155,708 B, md5 `093b439d…` identical on all three) — boot and
+test without restaging. All four were cleaned 2026-12-02 to the same 10-file set
 (`mktest-D`'s guest writes `SAMPLE.HTM`/`U2049.HTM`/`SAVED1.MD` deleted); D keeps its own serial while A/B/C
 share one, i.e. they were copied from a single image. **Verify what is actually in a VM's A: before assuming**
 — the mono VM was hand-testing from `markit35.DSK`, not a mktest disk; `lsof -c 86Box` names the image each
