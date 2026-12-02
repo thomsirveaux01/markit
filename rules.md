@@ -4,71 +4,45 @@
 > one (no scratchpad copies — they desync). Update it when the user says so.
 > **The only to-do list in this project is [🧭 MASTER TO-DO](#-master-to-do--the-one-work-list) below.**
 > There are deliberately no other checklists; if you find one, it is stale — fold it in or delete it.
-> Detailed measurement records live in [`docs/size-audit.md`](docs/size-audit.md) — link, don't copy.
 
 ## ⛔ HARD CONSTRAINTS (do NOT violate)
-- **No installs on the user's Mac without explicit permission** (compilers, emulators, package
-  managers, Homebrew/pip/uv, SDKs). **No Python scripts or one-off binaries on the host without
-  asking.** Log every grant in the **Permissions Log** at the bottom.
-- **⛔ NEVER TOUCH ANY 86Box VM CONFIGURATION — EVER.** No edits to `86box.cfg` or anything under
-  `~/Library/Application Support/86Box/Virtual Machines/`: no `sed`, no "just reverting it", no
-  command-line overrides, no renderer/CPU/clock experiments, **even temporarily to test a
-  hypothesis**. A past session edited a config while the VM ran and corrupted it, nearly destroying
-  the VM. If a config change looks necessary: say so and let the user do it in the 86Box UI.
-- **Never quit the 86Box application, and never touch the user's own VMs.** Only agent VMs the user
-  explicitly designates are ours — **the VM set changes; ask, never assume.** Kill only our own VM
-  process (`kill -9 <vmpid>`, found via `pgrep -fl "vmname <vm>"`); SIGTERM is ignored.
-- **⛔ Agent desktop scope is the VMs and NOTHING ELSE (USER ORDER, 2026-12-02).** No Finder, no opening
-  or closing or rearranging windows or files outside the VMs, no other applications, no desktop
-  automation. `set frontmost` on an agent 86Box process is in scope; touching anything else on the
-  user's desktop is not. If a capture looks occluded, **assume the frame is untrustworthy and verify**
-  - do not move windows to make it readable, and do not blame the user's screen layout.
-- **⛔ Typing into an 86Box VM STEALS THE USER'S KEYBOARD — the user has complained repeatedly.**
-  Input requires 86Box frontmost, so a keystroke the harness loses lands in the user's editor or
-  chat. Therefore: **never batch a multi-command run**; type one short line, screenshot it, **read
-  back the echoed command and confirm it is correct BEFORE sending Enter**. Never type while the
-  user might be typing. **Prefer the headless DOSBox container** — it needs no keyboard and no
-  focus. If a VM run is unavoidable, say so in advance and ask for a hands-off window.
-- **⛔ Never write to the hand-test floppy (`markit35.DSK`)** — no in-guest writes, no host-side
-  `mcopy`, no remount experiments — **unless the user gives an EXPLICIT deploy order.** Guest writes
-  to A: are erratic and once survived onto the user's hand-test disk. Verify on **C:** instead.
-- **A deploy means EXACTLY TWO things:** (1) increment `APP_BUILD` in the app source, (2) copy the
-  binary to the floppy image. **Deploying happens ONLY on the user's explicit word.** Updating an
-  app for testing is NOT a deploy.
-- **No invented policy about `rules.md`, in either direction (USER ORDER, 2026-12-02).** Do exactly what
-  the user says about this file, each time they say it. Do not generalise one past instruction into a
-  standing rule, and do not infer a prohibition from one.
-- **Test-env snapshots live LOCALLY, never in Dropbox** (a 550 GB sparse container disk must not sync).
-- **GPU is the user's #1 concern.** Stop the container when it is not needed; starting it briefly
-  for a compile only (`sleep infinity`, no DOSBox/VNC stack) is fine. **The GUI stack (DOSBox + Xvfb +
-  x11vnc) must be shut down when a job finishes** - `POST /control/shutdown`, wait, then
-  `pkill -9 -x` each of dosbox/Xvfb/x11vnc (`-x`, never `-f`; zombie rows are normal).
-
-- **⚠ Scope discipline:** when the user approves ONE change, make that one change. No bundled
-  "improvements", nothing beyond what was asked. Report anything else you noticed; let the user decide.
-- **⏱ Wait protocol (USER-DEFINED).** Never block for minutes on a DOS command, injected keystroke,
-  or API call. **Use 10-second waits; if not visibly complete, retry twice more (3 × 10 s) and then
-  report state with a screenshot.** Do not escalate to 30/45/60/120 s sleeps. A long `sleep` inside
-  a bridge pipe blocks the whole call and looks hung (a `sleep 50` call got cancelled this way).
-- **The user is impatient with long operations** - short timeouts, batch your work, concise replies,
-  no needless pausing. If an approach fails twice, stop, re-read this file, change strategy.
-- **Keep `timeout_ms` SHORT.** Long tool timeouts have drawn the user's complaint three times.
-  Use the 10 s wait protocol above; never escalate to 30/45/60/120 s.
-
-- **Do not edit anything under `~/.lmstudio/` with file tools** — protected, refusal cannot be
-  worked around; don't route around it with shell writes. Global skills:
-  `bionic_tool(name="skill.install", args=["--skill-folder-path", "<staged folder in scratchpad>"])`.
-- **Read screenshots with your own vision.** Never ask the user to read a screen you have captured.
-- **Never call a reference implementation or a known-good output "the oracle."** Say *reference*,
-  *baseline*, or *check*. (Explicit user instruction.)
-- **Keep `timeout_ms` SHORT.** Long tool timeouts waste the user's time and have drawn complaints
-  twice. Use the 10 s wait protocol; never escalate to 30/45/60/120 s.
-- **Don't write new documentation or new helper scripts to solve a tooling problem - read the existing
-  docs and do what they say.** Every such problem has already been solved and written down here; re-
-  solving it from scratch is the single biggest observed waste in this project. If the docs genuinely
-  don't cover it, **pause and report** rather than improvising.
-- **Verify a claim against a primary source before recording it.** Never present an assumed baseline
-  or an unverified inference as a measurement.
+- **Host:** no installs, host Python scripts, or one-off binaries without asking (compilers, emulators,
+  package managers, Homebrew/pip/uv, SDKs). Log grants in the **Permissions Log**. Never edit under
+  `~/.lmstudio/` with file tools — protected, no shell route-around; skills via
+  `bionic_tool(name="skill.install", args=["--skill-folder-path", <scratchpad folder>])`.
+- **⛔ NEVER TOUCH 86Box VM CONFIGURATION — EVER.** Nothing under
+  `~/Library/Application Support/86Box/Virtual Machines/` (incl. `86box.cfg`): no edits, `sed`, reverts,
+  CLI overrides, or renderer/CPU/clock experiments, **not even temporarily**. Have the user do it in the
+  86Box UI.
+- **⛔ Desktop scope is the agent VMs and NOTHING ELSE.** Never quit the 86Box app. Only user-designated
+  agent VMs are ours (**the set changes; ask, never assume**); kill only our own VM process
+  (`kill -9 <vmpid>` from `pgrep -fl "vmname <vm>"`; SIGTERM ignored). No Finder, other apps, or
+  window/file/automation work outside the VMs; `set frontmost` on an agent 86Box process is allowed.
+  Never move windows to fix an occluded capture; verify the frame.
+- **⛔ Typing into a VM STEALS THE USER'S KEYBOARD.** **Never batch a multi-command run:** type one short
+  line, screenshot, **read back the echoed command BEFORE Enter.** Never type while the user might be.
+  **Prefer the headless container** (no keyboard, no focus); ask for a hands-off window if unavoidable.
+- **⛔ Never write to the hand-test floppy (`markit35.DSK`)** — no in-guest write, host `mcopy`, or
+  remount experiment — **without an EXPLICIT deploy order**; guest A: writes are erratic. Verify on
+  **C:** instead. A **deploy** = increment `APP_BUILD` + copy the binary to the floppy image, **only on
+  the user's explicit word**; a test update is NOT a deploy.
+- **No invented policy about `rules.md` in either direction:** do exactly what the user says about this
+  file, each time; never generalise an instruction into a standing rule or prohibition.
+- **Container:** stop it when not needed (brief compile-only start is fine: `sleep infinity`, no
+  DOSBox/VNC). **Shut the GUI stack down when a job finishes:** `POST /control/shutdown`, wait,
+  then `pkill -9 -x` dosbox/Xvfb/x11vnc (`-x`, never `-f`; zombie rows normal). Test-env snapshots:
+  LOCALLY, never Dropbox.
+- **⚠ Scope discipline:** one approved change = that change only; no bundled "improvements". Report
+  anything else noticed.
+- **⏱ Keep waits and `timeout_ms` SHORT.** Never block for minutes on a DOS command, keystroke, or API
+  call: **use 10 s waits, retry twice (3 × 10 s), then report state with a screenshot. Never escalate to
+  30/45/60/120 s** (a long `sleep` in a bridge pipe blocks the call). Batch work, reply concisely, don't
+  pause needlessly; if an approach fails twice, stop, re-read this file, change strategy.
+- **Reporting:** read your own screenshots; never make the user read one. Verify claims against a primary
+  source before recording; never present an inference as a measurement. Never call a reference
+  implementation or known-good output "the oracle"; say *reference*, *baseline*, *check*.
+- **Read the existing docs instead of writing new docs or helper scripts for a tooling problem.** If they
+  genuinely don't cover it, **pause and report** rather than improvising.
 
 ## What this file deliberately does NOT contain
 - **No MS-DOS / retro-hardware programming reference** — no interrupt tables, BIOS Data Area offsets,
@@ -348,62 +322,6 @@ pre-deploy backup `~/markit-dos33-snapshot/markit35.DSK.pre-build20`. Superseded
 build 21; the validation it owed (**T21**) carried forward to build 21.
 
 
-**Size ledger - all `-O2 -Os -Xm`, fresh directory per build, one recipe (`/root/sb.sh` in
-`dosbox-test`, which prints size + DGROUP every build).** This is the session baseline; re-measure,
-never sum:
-
-| build | bytes | Δ | DGROUP | headroom |
-|---|---|---|---|---|
-| committed HEAD (build-19 source) | **188,308** | - | 59,980 | 5,556 |
-| + the two browser fixes | 188,454 | +146 | 59,982 | 5,554 |
-| + the two file-I/O fixes (committed, `e04c7cf`) | **189,654** | +1,200 | 60,098 | 5,438 |
-| + pooling stage 1: `TBlock.content` / `.info` de-managed | 190,752 | +1,098 | 60,204 | 5,332 |
-| + pooling stage 2: `TInline.data/url/title` de-managed | **190,724** | **−28** | 60,160 | 5,376 |
-| + `.HTM` extension (committed `66466f4`) | **190,724** | **0** | 60,160 | 5,376 |
-| + `blobtags` + `htmlbt` (T3+T4, one build) | **189,562** | **−1,162** | **59,382** | **6,154** |
-| + link-reference table de-managed (pooling stage 3a) | **188,092** | **−1,470** | **59,160** | **6,376** |
-| + pooling stage 3b: `FLines` / `path` / `FDelims` dynamic arrays gone | **186,972** | **−1,120** | **58,136** | **7,400** |
-| + pooling stage 3c: `TInlineParser.FSource` / `.FBuf` de-managed | **185,304** | **−1,668** | **58,084** | **7,452** |
-| **= build 20 (DEPLOYED, `16cd1f4`)** | **185,304** | **0** | **58,084** | **7,452** |
-| + `<style>` block removed from the export (`60f7035`) | 185,032 | −272 | 57,876 | 7,660 |
-| + classic INT 21h find + de-class the engine (`56716d9`) | 179,784 | −5,248 | 57,486 | 8,050 |
-| + export pre-flight calls INT 21h/36h directly (`e339173`) | 178,800 | −984 | 57,458 | 8,078 |
-| + entity blob stores raw UTF-8 bytes (`4c98b0c`) | 172,472 | −6,328 | 51,242 | 14,294 |
-| **+ case folding as a range table (`c1c142b`)** | **163,978** | **−8,494** | **42,508** | **23,028** |
-| **= build 21 (DEPLOYED, `APP_BUILD` 20→21)** | **163,978** | **0** | **42,508** | **23,028** |
-| + stack halved 16 KB → 8 KB (`{$M $2000,$0}`, 2026-12-01, **not deployed**) | **163,978** | **0** | **42,508** | **23,028** |
-| + every multi-way concat rewritten as sequential appends (`36f7c95`) | **162,180** | **−1,798** | 42,518 | 23,018 |
-| + raw inline-HTML grammar unified into one scanner (`8a3108d`) | **160,420** | **−1,760** | 42,518 | 23,018 |
-| + link reference definitions: one parser, spec-correct parens (`8611753`) | **158,388** | **−2,032** | 42,518 | 23,018 |
-| + the 4 KB file buffer off DGROUP, onto the heap (`d1e1bdd`, **not deployed**) | **158,596** | **+208** | **38,422** | **27,114** |
-| + UTF-8 decode: cast before the shift (`203264b`) | **158,644** | **+48** | 38,422 | 27,114 |
-| (`3789a4f`) - entities v3, one packed header byte | **156,312** | **−2,332** | 36,042 | 29,494 |
-| + **Batch 1 keyboard fix: `KeyFlags` from BDA `0040:0017`, Shift mask `$0A`→`$03` (2026-12-02)** | **156,328** | **+16** | **36,042** | **29,494** |
-| **+ Batch 2 correctness: volume-label mask, CON guard, Save free-space pre-flight, quit-path save check, dead `IsSpace` deleted (2026-12-02)** | **156,836** | **+508** | **36,118** | **29,420** |
-| **+ Batch 3 export allocation-safety: 7 engine nil-guards, `CmarkOutOfMemory`, two export nets, parse-before-create, 32-bit `total`, `EXP_MEM`/`EXP_TOOBIG` (2026-12-02)** | **157,742** | **+906** | **36,208** | **29,330** |
-| **+ Batch 4 allocation peak: `DoSplit` exact-sized, `GrowCap` (+25 % not doubling), both content joins de-quadratised, content slices borrow the pool, `LoadFile` pre-size, `SaveFile` exact join - CLOSES T28 (2026-12-02)** | **158,366** | **+624** | **36,208** | **29,330** |
-| **+ Batch 5 hot-path allocations: `TryRefDefAt` reads pooled bytes instead of building a line string at 50 sites, four per-character builders made single-allocation (2026-12-02)** | **156,448** | **−1,918** | **36,194** | **29,344** |
-| **+ Batch 7a: Unicode P/S as a generated sorted range table - FIXES the 16-bit-parameter bug (2026-12-02)** | **156,340** | **−108** | **38,198** | **27,338** |
-| **+ `WaitTick` dead anti-hang bound fixed (same 16-bit-signed family, 2026-12-02)** | **156,340** | **0** | **38,198** | **27,338** |
-| + last two comment-level warnings in `cmark.pas` cleared (2026-12-02) | 156,340 | 0 | 38,198 | 27,338 |
-| **+ Batch 8 VGA/mono groundwork: `SetTextPalette(mono)`, verified MDA attribute facts, EGA buffer-relocation notes (2026-12-02)** | **156,356** | **+16** | **38,198** | **27,338** |
-| **+ Batch 7c: P/S starts re-encoded as page-biased Words - the DGROUP cost of 7a partly bought BACK (2026-12-02)** | **155,708** | **−648** | **37,534** | **27,998** |
-| **= build 22 (DEPLOYED, `APP_BUILD` 21→22, 2026-12-02)** | **155,708** | **0** | **37,534** | **27,998** |
-
-(`21a9a24` touched `tests/` and `rules.md` only - no source change, so no row.)
-
-**Session 2026-12-01/02 total: 163,978 -> 155,708 B = −8,270 B app; DGROUP 42,508 -> 37,534 = −4,974 B.**
-**Batch 7c is the second row in the ledger that moves the two columns together, and it moves them both
-DOWN: −648 B app AND −664 B DGROUP.** It is not a trade - the 7a table was simply stored too wide. See
-the Batch 7 row for the encoding.
-**Batch 7a is the first row in this ledger that trades the two columns against each other:** −108 B of
-binary for **+2,004 B of DGROUP**, because the P/S information used to live in CODE (as comparisons)
-and now lives in DATA (a 334-entry table), and **DGROUP contains RODATA**. The trade is correct - the
-code was 2,112 B and BROKEN, the data is 2,004 B and right - but it is a trade, and it is the reason
-the headroom column went DOWN while the byte column went down too. Control rebuilt in a second fresh
-dir at exactly **156,448 / 36,194**, reproducing the Batch 5 row, so both deltas are measured.
-(Batches 1-4 are four correctness/peak purchases totalling +2,054 B on top of the −7,666 B of size work
-that preceded them in the same period.)
 **Batch 3's +906 B is the most expensive correctness purchase so far** (the estimate was +200…400) and it
 buys the two worst failures in the program: a nil allocation no longer writes to the interrupt vector
 table (the machine-wedging), and a failed export no longer leaves a 0-byte file. Where the bytes went:
@@ -1740,44 +1658,56 @@ Config lives at `~/Library/Application Support/86Box/Virtual Machines/<name>/86b
 4. Worked example (build 16, `Runtime error 217 at $2820:2AEF`): the only pair with the right delta was
    `18B1`/`1120` → `SYSTEM_$$_DOUNHANDLEDEXCEPTION` (+0x85) ← `fpc_reraise` (+0x20) ← `_main` (+0x5E2),
    i.e. an exception escaping `main`. **217 = unhandled exception; `try..finally` does NOT catch.**
-For deeper map work (per-unit totals, reference graph, symbol diffs) see
-[`docs/size-audit.md`](docs/size-audit.md) → *Methodology (pass 2)* — including the three parsing traps.
 
-## Binary composition (MEASURED, build 16 — use this instead of guessing)
-Reproduce (~40 s, no guest): compile with **`-Xm`**, then aggregate by unit/segment. In the map, CODE
-sections list size/owner on the *following* line while RODATA/DATA/BSS put them on the *same* line.
 
-| unit | CODE | DATA(+RODATA) | BSS | STACK |
-|---|---|---|---|---|
-| `cmark.pas` (engine) | **59,482** | **34,370** | 13 | — |
-| `markit.pas` (TUI app) | **30,603** | 3,016 | 12,340 | 16,384 |
-| `cmarkutil.pas` | 8,762 | 11,642 | — | — |
-| FPC `system.a` (RTL) | **38,945** | 874 | 1,990 | — |
-| `dos.a` / `objpas` / `strings` | 1,703 | — | 22 | — |
-| **totals** | **139,495** | **49,902** | 14,365 | 16,384 |
+## Size/RAM measurement method (PROVEN — use this instead of guessing)
 
-- The engine is 43% of code and the RTL 28% — **the runtime is bigger than the whole TUI app.** The RTL
-  mass is long-string handling, the heap manager and exception tables, driven by using `string`
-  everywhere plus `try/except`. That, not features, is the main lever left.
-- **92% of the data segment (46,012 of 49,902 B) is the engine's constant tables** — the price of
-  652/652. The user explicitly chose to **keep** them (−42 KB available, declined).
-- **Static RAM ≈ 220 KB** (code+data+BSS+16 KB stack) plus heap and document buffer; the **16 KB stack
-  is 7%** of the resident image.
-- **⚠ DGROUP has a hard 64 KB ceiling and this app is close to it:** build 16 = 64,342/65,536
-  (headroom 1,194), build 17 = 59,006, build 19 = **59,980 (headroom 5,556)**. Failure looks like
-  `Data segment "DGROUP" too large (exceeds 64k by N bytes)`. **Check headroom after any change that
-  adds static data.**
-- Cost of the `/P` telemetry + `/B` bench: 2,514 B (1.3%) — cheap enough to keep, and **not** the cause
-  of the growth. Largest app functions: `_main` 1,515 · `DrawStatusBar` 1,398 · `RenderAll` 1,394 ·
-  `ListBrowserDir` 1,262 · `DrawBrowser` 1,054 · `LoadFile` 879 · `ExportHTML` 793 · `RunBench` 705.
-- **Bench (build 16, agent VM, ms):** `tp11.3 ch135.4 fs67.2 cpu2475 fu217.8 ta197.7 bt2746`
-  (`tp` typing path, `ch` full chrome redraw, `fs` full-screen write, `fu` worst case, `ta` all visible
-  rows rebuilt, `bt` boot→first paint, `cpu` fixed 50k-add loop). Hot spots: `ch` 135 ms, `ta` 198 ms.
-- **⚠ Tick-based timings are machine-relative** — the bench counts the emulated timer, so it is immune
-  to host slowdown but only comparable to other runs on the same machine. **Never divide one machine's
-  figure by an *assumed* figure for another to conclude "N× slower"** (the `cpu` baseline comment in
-  `RunBench` is an unverified guess; no baseline has ever been measured on real hardware here). The
-  user reports build 16 feels much less laggy than build 9.
+**DGROUP has a hard 64 KB ceiling and this app lives close to it.** Failure is a link error,
+`Data segment "DGROUP" too large (exceeds 64k by N bytes)`. RODATA/DATA/BSS growth can break the link
+even when the `.EXE` would still have fit, so **check headroom after any change that adds static
+data.** DGROUP = `_NULL`+`_AFTERNULL`+`DATA`+`RODATA`+`BSS`; read it from the `-Xm` map's `Segments
+list`. The entity blob is the only large shrinkable DGROUP consumer we own.
+
+**Measured i8086 / LARGE-model constants** (probe program + map — docs give 32/64-bit values):
+`SizeInt` = **2** · `Pointer`/`PtrInt` = **4** (far) · AnsiString header `TAnsiRec` = **8**, not 12 (the
+FPC wiki's "3 pointerfuls / 24 B" is a 32/64-bit statement). The linked heap manager is the **tiny
+heap** (map has `REGISTERTINYHEAPBLOCK`, no `GrowHeap`), so a string of length L costs
+**`align(L + 13, 8)`** per allocation.
+
+**Binary composition:** compile with `-Xm` (~40 s, no guest) and aggregate the map by unit/segment.
+CODE sections list size/owner on the *following* line, RODATA/DATA/BSS on the *same* line; symbol size =
+next symbol's address − its own within a segment. The reference graph is in the **`Removing
+unreferenced sections`** block (`Keeping … N references` / `References …`), *not* in `Archive member
+included because of file`. Symbol case is mixed — compare case-insensitively. Structurally: the engine
+is ~43% of code and the FPC RTL ~28% (long strings + heap + exception tables, not features), and the
+overwhelming majority of the data segment is the engine's constant tables — the price of 652/652, which
+the user chose to keep (−42 KB available, declined).
+
+**Rules, each bought with a wrong number:**
+* **Fresh directory per build.** A reused directory with stale `.ppu`/`.o` makes FPC silently link units
+  built with different options — it produced a bogus −7,256 B result twice. Proof of a real rebuild: the
+  log shows `Compiling …/cmark.pas` and ~8,048 lines compiled.
+* **Report NET, not gross.** De-classing looked like −4,756 B gross and was **−267 B net** (constructors
+  reappear under mangled names).
+* **An unreachable duplicate is already free** — smartlinking drops it (`TParser.FindRef` never appears
+  in the map). Test before estimating any "duplicated code" saving.
+* `-Xm` takes **no filename** (writes `<output>.map`); `-vmm` is not a valid option here.
+* **⚠ Tick-based timings are machine-relative** — the bench counts the emulated timer, so it is immune to
+  host slowdown but only comparable to runs on the same machine. **Never divide one machine's figure by
+  an *assumed* figure for another to conclude "N× slower".**
+* Type sizes: measure with a probe + map, never from documentation.
+* Host BSD `awk`: no `strtonum`, and `/* … */` comments in a script file are a syntax error — use `#`.
+* `container exec … bash -lc '…'` still expands `$M`, `$1` inside single quotes — quote or escape Pascal
+  directives like `{$M}`.
+* Entity blob format: `&semi;` contains `0x3B`, so `;` can never be a name/value separator.
+* try/except size is the **`except` clause**, not the `try` block (all five sites measured −336 B).
+
+**Sources:** [Size Matters](https://wiki.freepascal.org/Size_Matters) ·
+[FPC §$M and string memory](https://www.freepascal.org/daily/doc/prog/progsu104.html) ·
+[TSystemCodePage = Word](https://www.freepascal.org/docs-html/rtl/system/tsystemcodepage.html) ·
+[FPC `fixes_3_2` rtl/inc](https://gitlab.com/freepascal.org/fpc/source/-/tree/fixes_3_2/rtl/inc) ·
+[TDE 5.1v (PD) on the FreeDOS mirror](https://ibiblio.org/pub/micro/pc-stuff/freedos/files/edit/tde/5.1v/)
+— PD ⇒ no clean-room restriction, unlike GPL FreeDOS EDIT / Blocek.
 
 ## Compile recipes (PROVEN — use exactly these)
 **Full DOS build (LARGE model):**
@@ -1885,9 +1815,6 @@ Ordered by the user: *"commit and deploy as build 20"*. Done and **independently
   dictionaries). Revisit at packaging time.
 
 ## 🧭 MASTER TO-DO — the one work list
-Merges size-audit items 1–8, size passes 1 and 2, and the open bug/verification items into one
-sequence. The full measurement record is in
-[`docs/size-audit.md`](docs/size-audit.md#size-programme--measurement-record-2026-11-30-passes-1-and-2).
 **Sizes do NOT add up linearly** — each change removes code another change would have shrunk — so every
 bundle is re-measured as a whole, never summed. Baseline **build 19 = 188,308 B, DGROUP 59,980**.
 **Work one item at a time, each with its own approval.**
