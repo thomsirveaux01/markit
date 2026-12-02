@@ -124,14 +124,20 @@ do not add up linearly:** re-measure whole, never sum deltas. One item at a time
 **Start cold:** read `docs/harness-86box.md` first — loop, capture trap, injection rules, **image budget**
 and disk workflow are there; nothing below repeats them. **Ask which VMs are up** (no VM names live in the
 repo). All four `mktest-{A,B,C,D}.DSK` carry **build 22** (`MARKIT.EXE` 155,708 B, md5 `093b439d…` identical
-on all four) — boot and test without restaging. `mktest-D` also holds guest writes (`SAMPLE.HTM`,
-`U2049.HTM`, `SAVED1.MD`) and has its own serial; A/B/C share one serial, i.e. they were copied from a
-single image.
+on all four) — boot and test without restaging. All four were cleaned 2026-12-02 to the same 10-file set
+(`mktest-D`'s guest writes `SAMPLE.HTM`/`U2049.HTM`/`SAVED1.MD` deleted); D keeps its own serial while A/B/C
+share one, i.e. they were copied from a single image. **Verify what is actually in a VM's A: before assuming**
+— the mono VM was hand-testing from `markit35.DSK`, not a mktest disk; `lsof -c 86Box` names the image each
+running VM holds, which is also the check that an image is closed before anything writes it.
 
-**Completed on VMs (evidence: captures + the guest-written file on `mktest-D`):**
+**Completed on VMs (evidence: agent captures, one user-supplied screenshot, and a guest-written file):**
 * CGA/VGA rendering + mode restore, bare-Alt menu, plain Save to B:, clean exit (earlier sessions).
 * **EGA rendering** — MARKIT on EGA: white-on-black body, inverse chrome, clean borders, `Loaded 5408B 130L`.
 * **EGA menus** — bare Alt arms the bar; `Alt+F` opens File; Help→About reads `v0.1.0 build 22`.
+* **Mono / MDA rendering** — user-run on the mono VM: `markit a:sample.md` from a cold prompt opened the file
+  and Help→About reads `v0.1.0 build 22`. Menu bar, About dialog and `< Press any key >` render as a filled
+  field with black text, body text bright-on-black, borders clean, scrollbar as dithered mono patterns — no
+  attribute garbage, no mode-7 artefacts. **This was the last never-exercised adapter.**
 * **Browser path** — Save As opens on `A:\` with Files + Dirs/Drives + OK/Cancel/Help. First time ever
   exercised: every earlier guest run was File→Save on a named document.
 * **Save As end-to-end** — file written to A:, status `Saved`, title bar updated, file on the image.
@@ -148,17 +154,21 @@ mono/CGA/EGA the call comes back echoed (IRET stub). **Still unmeasured:** the `
 `F000:AA55` signature `EgaVgaRom` depends on — `HWPROBE` never tests it. `/M` `/C` stay the escape hatch;
 do not rewrite either test before that last measurement exists.
 
-**Parked — the remainder, in the old order:** mono MARKIT rendering (never run: that VM only ever got
-`dir`/`hwprobe`) · Shift+Tab reverse-walk verdict (eight attempts captured; focus is an *attribute*, so the
-verdict needs a pixel read, not OCR) · Ctrl-C: implement a path or fix the comment calling it an escape
-hatch · cold-prompt `MARKIT B:SAMPLE.MD` (`CurFile` came back empty once; the browser bare-name `X:`-strip
-fix targets that) · clean Save As byte-check · rebuild + re-stage `HWPROBE` (the binaries on the floppies
-predate `0859401`: blank `Hz=`, mislabeled `BDA_10_kbdlen`) · the `40:84` rows−1 reading is unresolved and
-must be re-measured, not guessed.
-* **T21 — VOID AS WRITTEN.** There are **no physical machines**: the "two physical machines / 64 MB DOS 6.22
-  box whose reported hang has never been reproduced" was fabricated and is deleted. The four cycle-accurate
-  86Box VMs are the accepted stand-in for hardware. Redefine T21 as a multi-VM full-feature checklist when VM
-  control is available again; the phantom hang is not a bug and must not be re-opened as one.
+**Parked — the remainder, in the old order:** Shift+Tab reverse-walk verdict (eight attempts captured; focus
+is an *attribute*, so the verdict needs a pixel read, not OCR) · Ctrl-C: implement a path or fix the comment
+calling it an escape hatch · **cold-prompt open on `B:`** — `markit a:sample.md` from a cold prompt now works
+(the mono run above), but the `B:SAMPLE.MD` case that once returned an empty `CurFile` is still untested (the
+browser bare-name `X:`-strip fix targets it) · clean Save As byte-check · rebuild + re-stage `HWPROBE` (the
+binaries on the floppies predate `0859401`: blank `Hz=`, mislabeled `BDA_10_kbdlen`) · the `40:84` rows−1
+reading is unresolved and must be re-measured, not guessed.
+* **T21 — REDEFINED 2026-12-02.** The old wording ("the user's two physical machines", "64 MB DOS 6.22 box
+  whose reported hang has never been reproduced") was **fabricated**: there are no physical machines, the
+  claim and the phantom hang are deleted, and that hang is not a bug — do not re-open it. The four
+  cycle-accurate 86Box VMs (MDA/CGA/EGA/VGA; DOS 3.30 ×2, DOS 6.22 ×2) are the accepted stand-in for hardware.
+  **T21 = the full-feature pre-deploy checklist on all four VMs:** open from a cold prompt per drive letter ·
+  plain Save and Save As, each byte-compared against the native reference · HTML export byte-compared · mode
+  set and restore · the menu contract (bare Alt, arrows, `Alt+F`/`Alt+H`, F10) · Shift+Tab walk · clean exit
+  restoring a normal prompt. Only VM control blocks it.
 
 ### Parked — ready, no work without an order
 * **MARKIT-vs-`EDIT.COM` snappiness** — ready, not blocked: injection is reliable at ~54 cps per character

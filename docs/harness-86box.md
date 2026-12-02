@@ -158,6 +158,9 @@ superseded by the four: leave it alone.
 only on a deploy, so several different binaries all report the same build number. Bump `APP_BUILD` on
 request if hand-testing needs an unambiguous About string; never silently.
 - **⛔ The floppy image CANNOT be hot-swapped while its VM runs** (86Box caches the directory at open).
+  **Before writing any image, check nothing holds it: `lsof -c 86Box` names the `.DSK` each running VM has
+  open** — it also reveals what is really in a VM's A: (one VM was found hand-testing from `markit35.DSK`
+  while its "own" mktest disk sat unused, so never assume a VM↔disk pairing).
   **User-confirmed workflow: `kill -9` the VM → rewrite the image → start the VM**, and it picks the changes
   up automatically. That is how files and instructions get into a test system, and how guest writes
   (`KEYRATE`'s `KR.TXT`) get back out. Never `mcopy` into an image a VM has open, including the deploy image.
@@ -194,8 +197,9 @@ request if hand-testing needs an unambiguous About string; never silently.
   the old field name `BDA_10_kbdlen`. The tick counts are still valid; rebuild and re-stage for Hz.
 
 ## What the loop can prove
-Adapter rendering and mode set/restore on **CGA, VGA and EGA** (mono MARKIT rendering has still never been
-run — that VM has only ever had `dir`/`hwprobe` typed into it), bare-Alt menu behaviour, `Alt+F`, Help→About,
+Adapter rendering and mode set/restore on **all four adapters — CGA, VGA, EGA and MDA/mono** (mono was the
+last: `markit a:sample.md` from a cold prompt, dialog + menu bar + borders + dithered mono scrollbar patterns
+all clean), bare-Alt menu behaviour, `Alt+F`, Help→About,
 the Save As browser, plain Save writing correct bytes to B:, Save As writing a file to A:, clean exit
 restoring a normal prompt, and keyboard injection at measured rates.
 **Focus position, selection and any other attribute-only state cannot be judged from OCR** — those still need
