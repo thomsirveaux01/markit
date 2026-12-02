@@ -100,7 +100,14 @@
   **A menu letter beats an item hotkey** (FreeDOS Edit's rule), so since Options landed `Alt+O` opens the
   menu and File|Open is `Alt+F` then `O`. A flyout item is a **setting, not a command**: Enter opens the
   flyout and leaves the menu open, Esc/Left back out with nothing committed, and the flyout highlight is the
-  **cursor**, not the committed value.
+  **cursor**, not the committed value. **`Right` NEVER opens a flyout (T46, 2026-12-02):** a flyout swallows
+  `Right` by design, so opening one on `Right` dead-ended the bar at Options and made Help unreachable by
+  arrowing. `Right` always moves menus; only `Enter` opens.
+- **Overwrite contract (T45, 2026-12-02):** saving onto a name that already belongs to **another** file
+  asks `Overwrite <NAME>?` with **Yes/No/Cancel, default No** — the answer that loses data is never the one
+  Enter takes. `No`/`Cancel` leave the existing file byte-intact and the document still dirty. **Saving over
+  the document's own name is exempt** (case-insensitive, as DOS resolves names), so plain Save and Save As to
+  the same name never nag. A directory is not an overwrite target.
 - **Tabs:** a TAB is a real `$09` byte in the document, never soft tabs, so files from other apps round-
   trip. Display width is a run-time setting, **default 8** (EDIT/terminal convention, measured on EDIT.COM);
   CommonMark 0.31.2 §2.2 measures 4 and CSS `tab-size` defaults to 8, so there is no single right answer —
@@ -174,10 +181,12 @@ and **the T36–T42 dialog / browser / menu batch** (`GuardUnsaved` puts the `Ex
 `Open`; `ConfirmExit` becomes `AskYesNoCancel`, whose buttons take focus and whose Esc works;
 `RenderAll` dirties on a menu-popdown footprint change; the browser draws its lists **inside** the boxes
 with a per-list scroll window; the Drives list comes from BIOS configuration instead of `A:`–`D:`);
-and **T43** (`File|Exit` → `Yes` on an untitled doc now quits once the save lands).
+and **T43** (`File|Exit` → `Yes` on an untitled doc now quits once the save lands); and **T45 + T46** (the
+`Overwrite <NAME>?` confirmation with **No** focused, and `Right` no longer dead-ending the menu bar at
+Options).
 `AT_DIM` was dead code and
 is now **`$78` on both paths** — dim on the `AT_INV` field, the only surface it is drawn on. Current test
-binary **170,312 B**, DGROUP `0x9832` = **38,962 B** (26,574 B headroom under the 64 KB segment limit)
+binary **171,014 B**, DGROUP `0x9850` = **38,992 B** (26,544 B headroom under the 64 KB segment limit)
 (the byte figure once printed here as 38,002 was a bad hex→decimal conversion of the same `0x946A`),
 against the 512 KB ceiling (T34 cost +146 B / +2 B; T35 cost **+16 B / DGROUP unchanged**; Phase 1
 **+640 B / +432 B DGROUP**, almost all RODATA for the new labels and descriptions; **T30+T31 +16 B / DGROUP
@@ -186,8 +195,8 @@ itself is heap, 2 rings × 200 records × 14 B + a 16,384 B arena = **21,984 B a
 against Phase 0's measured `MaxAvail` 410,124, so ~5 % of the free heap; **Phase 3b +2,154 B / +10 B
 DGROUP**; **T36–T42 +1,216 B / +40 B DGROUP**; **T43 +2 B DGROUP** (its binary delta was never
 recorded, so **T43 + Phase 4 together = +1,646 B / +248 B DGROUP** from the 168,666 B / `0x973A` build);
-**Phase 4 (clipboard) +246 B DGROUP**); comparison warnings 0, the 3 deliberate NEW/DISPOSE
-hints, 9,383 lines compiled).
+**Phase 4 (clipboard) +246 B DGROUP**; **T45+T46 +702 B / +30 B DGROUP**); comparison warnings 0,
+the 3 deliberate NEW/DISPOSE hints, 9,415 lines compiled).
 **Verified on target (container, DOS 3.30):** four captions at cols 1/8/15/right; `Alt+E` opens Edit;
 attribute readback of video memory confirms `Redo/Cut/Copy/Paste` = `$78` while the selected `Undo` = `$07`
 and the armed caption = `$07`; Enter on a disabled item runs nothing, keeps the menu open and shows
@@ -287,6 +296,17 @@ explained by the binding as written. `keydump` says the record itself looks righ
 its post-`Intr()` `0040:17` sample is `84`→`02`, i.e. Ctrl gone and a shift bit present, so the flag byte
 cannot be trusted for this combination. **Do not re-derive this from the flag byte; re-measure.**
 
+**T45 + T46 verified on target (container DOS 3.30):** menu bar — bare Alt arms `File`, and **three `Right`
+presses walk File→Edit→Options→Help** (armed caption tracked by its `$07` attribute run at cols 1-6 / 8-13 /
+15-23 / 74-79); `Enter` on Options still opens the `Tabs (8)` flyout and `Esc` backs out of it to the menu,
+from which `Right` then reaches Help. Overwrite — Save As onto an existing `KEEP.NEW` raises
+`Overwrite KEEP.NEW?` with **`< No >` at `$07` and Yes/Cancel at `$70`** (default No, by attribute readback not
+inference); **No** (Enter), **Esc** and **Cancel** each left `KEEP.NEW` at 29 B with `DO NOT LOSE ME` intact
+and the app alive, and **Yes** wrote it to 264 B with the document's content; Save As onto the document's own
+name (`SEL.MD`) saved with **no prompt**, and the dialog closes with no leftover box (T42 family).
+The 0-byte read of `KEEP.NEW` immediately after `Yes` was the documented DOSBox flush trap, not a failed
+write — it re-read complete after a graceful shutdown.
+
 ### Batch 9 — the VM / hardware pass — **PARKED 2026-12-02: agent host control withdrawn**
 **Start cold:** read `docs/harness-86box.md` first — loop, capture trap, injection rules, **image budget**
 and disk workflow are there; nothing below repeats them. **Ask which VMs are up** (no VM names live in the
@@ -297,9 +317,9 @@ Its `README.TXT` says all this at the point of use **and carries a numbered hand
 fixes** (Drives box · box geometry and scrolling · the `Save changes?` dialog · dialog and menu ghosts ·
 the New/Open guard · the no-op-key exit · About spacing); `SEL.MD` (264 B,
 line 1 starts with a TAB) is there for selection.
-**That image is now two builds behind** — T43 and the Phase 4 clipboard are **not** on it, so the hand-test
-floppy cannot exercise Cut/Copy/Paste. Refreshing it needs the user's word (it was approved for the previous
-build, not as a standing permission).
+**That image is now several builds behind** — T43, the Phase 4 clipboard and T45/T46 are **not** on it, so
+the hand-test floppy cannot exercise Cut/Copy/Paste or the overwrite prompt. Refreshing it needs the user's
+word (it was approved for the previous build, not as a standing permission).
 **Boot-verified off A:, not just mtools-verified** (DOS 3.30, `A:\MARKIT.EXE A:\SEL.MD` from the floppy):
 loads `264B`, Save As opens on **`A:\`** with the name pre-filled, entries sit inside the boxes, Drives =
 **`~A~ ~B~ ~C~`** with no `D:`, closing the browser leaves the text area clean, and Exit goes straight to
