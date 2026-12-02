@@ -43,8 +43,9 @@ const
   G_H   = $C4; G_V  = $B3;
   G_LT  = $C3; G_RT = $B4;
   G_BLK = $FF;
-  { EDIT scrollbar look: trapezoid arrows, crosshatch track, solid block thumb. }
-  G_UP  = $1E; G_DN = $1F; G_LF = $10; G_RR = $0F;
+  { EDIT scrollbar look: trapezoid arrows, crosshatch track, solid block thumb.
+    CP437: $1E/$1F are the up/down triangles, $11/$10 the left/right; $0F is a sun. }
+  G_UP  = $1E; G_DN = $1F; G_LF = $11; G_RR = $10;
   G_TRACK = $B2; G_THUMB = $DB;
 
   { Synthetic key records from NextKey itself: they must be values INT 16h can
