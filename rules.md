@@ -35,9 +35,9 @@
 - **A deploy means EXACTLY TWO things:** (1) increment `APP_BUILD` in the app source, (2) copy the
   binary to the floppy image. **Deploying happens ONLY on the user's explicit word.** Updating an
   app for testing is NOT a deploy.
-- **Trimming `rules.md` is NOT a standing directive.** "Delete stale info" applied to that one pass.
-  Do not optimise for net-smaller, do not report size deltas as an achievement, and **do not treat
-  documentation work as progress** - only a fixed bug is progress.
+- **No invented policy about `rules.md`, in either direction (USER ORDER, 2026-12-02).** Do exactly what
+  the user says about this file, each time they say it. Do not generalise one past instruction into a
+  standing rule, and do not infer a prohibition from one.
 - **Test-env snapshots live LOCALLY, never in Dropbox** (a 550 GB sparse container disk must not sync).
 - **GPU is the user's #1 concern.** Stop the container when it is not needed; starting it briefly
   for a compile only (`sleep infinity`, no DOSBox/VNC stack) is fine. **The GUI stack (DOSBox + Xvfb +
@@ -1987,6 +1987,10 @@ housekeeping · ~~**T25**~~ (**FIXED 2026-12-02 by Batch 7a** - it was never the
 priced as; see BUG N1) · the `Shadow`/`RealBuf` BSS buffers (do not
 touch without an 8088 MMIO measurement) · **T5** `bothfull` (⛔ invalid on target) · **T15**, **T18**,
 **T24** (closed/refuted).
+**PARKED 2026-12-02 - return AFTER the rules.md overhaul:** (1) `tools/vmprobes/hwprobe.pas` is
+uncommitted (real `LongInt` overflow fix + two Intel-timing/BDA corrections); undecided whether to commit
+as-is or re-run on the floor first so it lands with measured numbers. (2) `tools/vmprobes/rect` is an
+untracked binary built during forensics; undecided gitignore vs delete.
 
 ## 📦 Batch plan (2026-12-01, SUPERSEDED by v2 above - kept for the measurement history)
 **The batching principle: group by what a change costs to VALIDATE, not by what it touches.** Editing
