@@ -34,9 +34,11 @@ const
   EDIT_LEFT   = 2;
   EDIT_RIGHT  = 78;
 
-  { CP437 cells per TAB stop: 4 = the CommonMark 0.31.2 section 2.2 measure, so the
-    screen agrees with the export. Power of two: the maths is an AND, not a divide. }
-  TAB_STOP    = 4;
+  { CP437 cells per TAB stop: 8 = the EDIT/terminal convention, measured on EDIT.COM
+    (a TAB at col 1 lands the caret on col 9). Power of two: the maths is an AND, not
+    a divide. User decision 2026-12-02; CommonMark's 4-column measure is the counter-
+    argument and is why this is becoming an Options-menu setting, not a constant. }
+  TAB_STOP    = 8;
 
   { AT_BG is constant; AT_TEXT/AT_INV/AT_DIM are set by InitVideo per adapter
     class. Blink bit 7 stays CLEAR in every attribute (MDA/VGA would blink). }
