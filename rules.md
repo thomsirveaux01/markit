@@ -255,12 +255,19 @@ settled by hand at the keyboard on 2026-12-02 -- they are bugs now, not open que
   overload resolution picks the 16-bit overload for `Length()` of both kinds, with declared-type controls
   proving the oracle works). So `IntToStr(Length(data))` and `IntToStr(Length(Lines))` **could never
   truncate**: the value cannot exist. They were on the fix list until measured.
-  **Fix applied:** the helper is renamed `Int16ToStr` (the misleading name *was* the trap — it also shadowed
-  the RTL's `IntToStr`, which is why a probe with only `uses Dos` fails to compile), and the two genuinely
-  unbounded counters — `AltSeen` and `KeyCount`, both `LongInt`, both `/P` telemetry — now go through
-  `cmarkutil.IntToStrLocal(LongInt)`, which the map shows was **already linked**, so no new helper. Net cost
-  **+16 B, DGROUP unchanged**. Verified on target: `Loaded 5408B 130L`, About `v0.1.0 build 22`, and the
-  telemetry counters climbing correctly (`a2 n=7`).
+  **Fix applied:** the helper is renamed `Int16ToStr` — the trap was a name that implies
+  width-independence while taking a 16-bit parameter. (It is **not** correct to say it
+  "shadowed the RTL's `IntToStr`": a probe with only `uses Dos` fails to compile with
+  "Identifier not found", so **no** RTL `IntToStr` is in scope on this target without
+  SysUtils — there was nothing to shadow, which is exactly why the wrong width was
+  invisible.) The two genuinely unbounded counters — `AltSeen` and `KeyCount`, both
+  `LongInt`, both `/P` telemetry — now go through `cmarkutil.IntToStrLocal(LongInt)`,
+  which the map shows was **already linked**, so no new helper; the other ten sites keep
+  the cheap 16-bit path, because `LongInt` arithmetic is emulated on the 8086 and they
+  cannot overflow. Net cost **+16 B, DGROUP unchanged**. Verified on target: `Loaded
+  5408B 130L`, About `v0.1.0 build 22`, and the telemetry counters climbing correctly
+  (`a2 n=7`). Native gates re-run: conformance **652/652**, differential corpus
+  **IDENTICAL** to golden.
 
 ### T21 — full-feature pre-deploy checklist (REDEFINED 2026-12-02; blocked only on VM control)
 The old wording ("the user's two physical machines", "64 MB DOS 6.22 box whose reported hang has never been
@@ -356,14 +363,16 @@ noise. Current build: comparison 0, comment-level 0, total warnings 3, all the d
 `NEW`/`DISPOSE`-for-objects hints (hand-managed `New`/`Dispose` keeps managed bookkeeping off the document
 path, which is what fixed T1).
 **⚠ THE GATE ONLY CATCHES LITERAL ARGUMENTS — a fourth instance hid in a parameter type.**
-`dos/markit.pas:872` declares its own `IntToStr(n: Integer)`; on i8086 `Integer` is 16-bit signed, so every
-call truncates at the call boundary *and* the name shadows the RTL's LongInt overload (a probe with only
-`uses Dos` does not compile: "Identifier not found IntToStr" — the app was never calling an RTL function,
-so this is ours, not FPC's). Measured on target, `tools/vmprobes/itest.pas`: 415,448 → `22232`, 65,536 →
-`0`, 40,000 → `-25536`, and 32,768 → a **lone `-`** (the negate overflows so no digits are emitted). A
-literal `IntToStr(32768)` *does* warn; a variable does not, which is how it cost two boots of wrong
-conclusions. `cmarkutil.pas` already sidesteps it with `IntToStrLocal(LongInt)` — hence the engine never
-showed the symptom. Fix is one word: widen the parameter to `LongInt` → **T35**.
+`dos/markit.pas` declared its own `IntToStr(n: Integer)`; on i8086 `Integer` is 16-bit signed, so every call
+truncated at the call boundary. Nothing in the RTL contradicted it: `IntToStr` lives in **SysUtils**, used
+nowhere in this repo (a probe with only `uses Dos` fails with "Identifier not found"), so there was **no
+overload to shadow** and no name clash to hint at the width — the wrong width was simply invisible.
+Measured on target, `tools/vmprobes/itest.pas`: 415,448 → `22232`, 65,536 → `0`, 40,000 → `-25536`, and
+32,768 → a **lone `-`** (the negate overflows so no digits are emitted). A literal `IntToStr(32768)` *does*
+warn; a variable does not, which is how it cost two boots of wrong conclusions. `cmarkutil.pas` already
+sidesteps it with `IntToStrLocal(LongInt)` — hence the engine never showed the symptom. **Fixed as T35** by
+renaming the helper `Int16ToStr` and routing only the sites that can exceed 32,767 to `IntToStrLocal`;
+blanket-widening the parameter was rejected — `LongInt` arithmetic is emulated on the 8086.
 **An out-of-memory RAISE CANNOT BE DELIVERED on an exhausted heap:** raising allocates the exception object
 and message, that fails too, and the process ends running no `except`, `finally` or cleanup of ours (proved
 in-guest, two nested handler nets on the export path). Never rely on catching OOM — the design must not need
