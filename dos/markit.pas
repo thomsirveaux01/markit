@@ -34,11 +34,12 @@ const
   EDIT_LEFT   = 2;
   EDIT_RIGHT  = 78;
 
-  { CP437 cells per TAB stop: 8 = the EDIT/terminal convention, measured on EDIT.COM
-    (a TAB at col 1 lands the caret on col 9). Power of two: the maths is an AND, not
-    a divide. User decision 2026-12-02; CommonMark's 4-column measure is the counter-
-    argument and is why this is becoming an Options-menu setting, not a constant. }
-  TAB_STOP    = 8;
+  { Default CP437 cells per TAB stop: 8 = the EDIT/terminal convention, measured on
+    EDIT.COM (a TAB at col 1 lands the caret on col 9). CommonMark 0.31.2 s2.2 measures
+    4 and CSS tab-size defaults to 8, so there is no single right answer -- which is why
+    the width is a run-time setting (TabStop, Options menu) and not a constant. The
+    pick list includes 6, so the maths is a modulo, never an AND against stop-1. }
+  TAB_STOP_DEFAULT = 8;
 
   { AT_BG is constant; AT_TEXT/AT_INV/AT_DIM are set by InitVideo per adapter
     class. Blink bit 7 stays CLEAR in every attribute (MDA/VGA would blink). }
@@ -93,10 +94,15 @@ var
   CurFile:  string;
   UseCRLF:  Boolean;
 
+  TabStop:   Word = TAB_STOP_DEFAULT;  { Options > Tabs; 0 = raw tabs, no expansion }
+
   InMenu:    Boolean;  { dropdown open }
   InMenuBar: Boolean;  { menu bar active, no dropdown (EDIT-style Alt state) }
-  MenuSel:  Integer;   { 0 = File, 1 = Help }
+  MenuSel:  Integer;   { 0 = File, 1 = Options, 2 = Help }
   MenuItem: Integer;
+  SubOpen:  Boolean;   { submenu flyout open, to the right of MenuItem }
+  SubItem:  Integer;   { cursor inside that flyout -- deliberately NOT the committed
+                          value, so the list can be looked over without changing it }
 
   InBrowser: Boolean;
   BrowserMode: Byte;   { 1 = open, 2 = save as, 3 = export html }
@@ -185,6 +191,16 @@ const
   HelpItems: array[0..1] of string = ('Help', 'About...');
   HelpDescs: array[0..1] of string = ('Shows the help screen', 'About this program');
   HelpHots:  array[0..1] of Char = ('H','A');
+  { 'Tabs' is a flyout, not a command: DrawPopdown appends the live " (N)" value. }
+  OptionsItems: array[0..0] of string = ('Tabs');
+  OptionsDescs: array[0..0] of string = ('Sets the tab stop used to display and insert tabs');
+  OptionsHots:  array[0..0] of Char = ('T');
+  { FreeDOS Edit's list: raw tabs, then four widths. Name and value in one string so
+    the flyout is one PutStr per row. 0 means no expansion: the tab draws as one cell
+    holding the CP437 tab glyph, exactly as FreeDOS Edit shows it. }
+  TabPick:      array[0..4] of Word   = (0, 2, 4, 6, 8);
+  TabPickNames: array[0..4] of string =
+    ('raw tabs 0', 'tab size 2', 'tab size 4', 'tab size 6', 'tab size 8');
 
 function GetVideoMode: Byte;
 var reg: Registers;
@@ -768,8 +784,17 @@ begin
               Chr($80 or (cp and $3F));
 end;
 
+{ Cells a TAB occupies when it starts at visual column `vcol` (0-based). Stop 0 is
+  "raw tabs": one cell, no expansion -- and no modulo, which would divide by zero.
+  Shared by the renderer, VCols and ByteAtCol so all three agree on every width. }
+function TabWidth(vcol: Integer): Integer;
+begin
+  if TabStop = 0 then Result := 1
+  else Result := TabStop - (vcol mod TabStop);
+end;
+
 { Screen cells used by the first `upto` bytes of s: one per character, except a
-  TAB, which advances to the next TAB_STOP column. The old version assumed one cell
+  TAB, which advances to the next stop. The old version assumed one cell
   per character and drew every TAB from another app as a circle. }
 function VCols(const s: string; upto: Integer): Integer;
 var b: Integer;
@@ -778,7 +803,7 @@ begin
   while (b <= upto) and (b <= Length(s)) do
   begin
     if Ord(s[b]) = 9 then
-      Inc(Result, TAB_STOP - (Result and (TAB_STOP - 1)))
+      Inc(Result, TabWidth(Result))
     else if not IsCont(Ord(s[b])) then
       Inc(Result);
     Inc(b);
@@ -795,7 +820,7 @@ begin
   begin
     if v >= want then Break;
     if Ord(s[b]) = 9 then
-      w := TAB_STOP - (v and (TAB_STOP - 1))
+      w := TabWidth(v)
     else if IsCont(Ord(s[b])) then
       w := 0
     else
@@ -2220,14 +2245,64 @@ begin
     BeginBrowser(3, ChangeExt(CurFile, '.htm'));
 end;
 
+{ MenuSel order is File, Options, Help; the bar draws left to right in that order
+  and Left/Right wrap across MenuCountMenus. }
+const
+  MenuCountMenus = 3;
+
+{ Item count per menu. }
+function MenuCount(sel: Integer): Integer;
+begin
+  if sel = 0 then Result := 6
+  else if sel = 1 then Result := 1
+  else Result := 2;
+end;
+
+{ Only Options > Tabs owns a flyout for now. The marker and the key handling both
+  ask this instead of assuming, so a second one later is a table change. }
+function MenuHasFlyout(sel, idx: Integer): Boolean;
+begin
+  Result := (sel = 1) and (idx = 0);
+end;
+
+{ Index of the committed TabStop in TabPick, so the flyout opens with the cursor on
+  the current value. Falls back to the last entry (8) if the value is off the list. }
+function TabStopIndex: Integer;
+var i: Integer;
+begin
+  Result := High(TabPick);
+  for i := 0 to High(TabPick) do
+    if TabPick[i] = TabStop then Result := i;
+end;
+
+{ Commit the flyout cursor. Every line must be rebuilt: the same bytes now occupy a
+  different number of cells, so no line can keep its cached render. }
+procedure CommitTabStop;
+begin
+  TabStop := TabPick[SubItem];
+  SubOpen := False;
+  InMenu := False;
+  InMenuBar := False;
+  StatusMsg := 'Tab stop: ';
+  if TabStop = 0 then StatusMsg := StatusMsg + 'raw'
+  else StatusMsg := StatusMsg + IntToStr(TabStop);
+  MarkAllDirty;
+end;
+
 procedure DrawMenuBar;
+var sel: Boolean;
 begin
   FillRect(1, MENU_ROW, COLS, MENU_ROW, 32, AT_INV);
-  if (InMenu or InMenuBar) and (MenuSel = 0) then
+  sel := InMenu or InMenuBar;
+  if sel and (MenuSel = 0) then
     PutStr(1, MENU_ROW, ' File ', AT_TEXT)
   else
     PutStr(1, MENU_ROW, ' File ', AT_INV);
-  if (InMenu or InMenuBar) and (MenuSel = 1) then
+  if sel and (MenuSel = 1) then
+    PutStr(8, MENU_ROW, ' Options ', AT_TEXT)
+  else
+    PutStr(8, MENU_ROW, ' Options ', AT_INV);
+  if sel and (MenuSel = 2) then
     PutStr(COLS-6, MENU_ROW, ' Help ', AT_TEXT)
   else
     PutStr(COLS-6, MENU_ROW, ' Help ', AT_INV);
@@ -2314,9 +2389,23 @@ begin
         ch := Ord(line[b]);
         if ch = 9 then
         begin
+          { raw tabs (stop 0): one cell holding the tab byte itself, so the CP437
+            font draws its tab glyph -- the FreeDOS Edit look, at one column }
+          if TabStop = 0 then
+          begin
+            if cell < visW then
+            begin
+              Shadow[base + cell].Ch   := 9;
+              Shadow[base + cell].Attr := AT_TEXT;
+              Inc(cell);
+            end;
+            Inc(vcol);
+            Inc(b);
+            Continue;
+          end;
           { TAB: emit spaces to the next stop; keep the column count true even
             when the padding runs past the right window edge }
-          pad := TAB_STOP - (vcol and (TAB_STOP - 1));
+          pad := TabWidth(vcol);
           while (pad > 0) and (cell < visW) do
           begin
             Shadow[base + cell].Ch   := 32;
@@ -2446,8 +2535,11 @@ begin
   FillRect(1, STATUS_ROW, COLS, STATUS_ROW, 32, AT_INV);
   if InMenu then
   begin
-    { EDIT behavior: the status line describes the highlighted item }
-    if MenuSel = 0 then desc := FileDescs[MenuItem]
+    { EDIT behavior: the status line describes the highlighted item; a flyout
+      describes its cursor instead, since that is what Enter would commit }
+    if SubOpen then desc := 'Enter selects, Esc goes back'
+    else if MenuSel = 0 then desc := FileDescs[MenuItem]
+    else if MenuSel = 1 then desc := OptionsDescs[MenuItem]
     else desc := HelpDescs[MenuItem];
     PutStr(2, STATUS_ROW, desc, AT_INV);
     right := FormatPos;
@@ -2504,6 +2596,37 @@ begin
   end;
 end;
 
+{ Parent label with the live value in parentheses, FreeDOS-Edit style: "Tabs (8)".
+  Sequential appends -- a 3-operand + chain pulls in the concat_multi helper. }
+function TabItemLabel: string;
+var s: string;
+begin
+  s := 'Tabs (';
+  s := s + IntToStr(TabStop);
+  s := s + ')';
+  TabItemLabel := s;
+end;
+
+{ The flyout, hung off its parent row. The highlight is the CURSOR, not the committed
+  value: the whole point is to look over the choices without changing anything. }
+procedure DrawTabFlyout(parentLeft, parentW, parentTop: Integer);
+var left, top, w, h, i: Integer;
+begin
+  w := 14;
+  h := High(TabPickNames) + 3;
+  left := parentLeft + parentW;
+  top := parentTop + MenuItem;   { box border one row above the parent item row }
+  FillRect(left, top, left+w-1, top+h-1, 32, AT_INV);
+  DrawBox(left, top, left+w-1, top+h-1, AT_INV);
+  for i := 0 to High(TabPickNames) do
+  begin
+    if i = SubItem then
+      PutStr(left+2, top+1+i, TabPickNames[i], AT_TEXT)
+    else
+      PutStr(left+2, top+1+i, TabPickNames[i], AT_INV);
+  end;
+end;
+
 procedure DrawPopdown;
 var
   items: array of string;
@@ -2515,17 +2638,22 @@ begin
   begin
     SetLength(items, 6);
     for i := 0 to 5 do items[i] := FileItems[i];
-    left := 1;
+    left := 1;   w := 18;
+  end
+  else if MenuSel = 1 then
+  begin
+    SetLength(items, 1);
+    items[0] := TabItemLabel;
+    left := 7;   w := 20;   { under ' Options ', and room for " (N)" plus the marker }
   end
   else
   begin
     SetLength(items, 2);
     items[0] := HelpItems[0];
     items[1] := HelpItems[1];
-    left := COLS - 18;
+    left := COLS - 18;   w := 18;
   end;
   top := MENU_ROW + 1;
-  w := 18;
   h := Length(items) + 2;
   FillRect(left, top, left+w-1, top+h-1, 32, AT_INV);
   DrawBox(left, top, left+w-1, top+h-1, AT_INV);
@@ -2535,7 +2663,10 @@ begin
       PutStr(left+2, top+1+i, items[i], AT_TEXT)
     else
       PutStr(left+2, top+1+i, items[i], AT_INV);
+    if MenuHasFlyout(MenuSel, i) then
+      PutCell(left+w-2, top+1+i, G_RR, AT_TEXT);  { $10: verified right-pointing pointer }
   end;
+  if SubOpen and (MenuSel = 1) then DrawTabFlyout(left, w, top);
 end;
 
 procedure DrawButton(c, r: Integer; const cap: string; active: Boolean);
@@ -2606,7 +2737,7 @@ const
     'A Markdown editor for DOS.',
     '',
     '  F10 / Alt   activate the menu bar',
-    '  Alt+F/H     File / Help menu',
+    '  Alt+F/O/H   File / Options / Help menu',
     '  F1          this help',
     '  Arrows      move the cursor',
     '  PgUp/PgDn   scroll a page',
@@ -2831,10 +2962,9 @@ end;
 
 function MenuHotKey(sel, idx: Integer): Char;
 begin
-  if sel = 0 then
-    Result := FileHots[idx]
-  else
-    Result := HelpHots[idx];
+  if sel = 0 then Result := FileHots[idx]
+  else if sel = 1 then Result := OptionsHots[idx]
+  else Result := HelpHots[idx];
 end;
 
 procedure HandleEsc; forward;
@@ -2857,15 +2987,18 @@ begin
   end;
 end;
 
-{ EDIT-style Alt+letter from the editor: Alt+F/Alt+H open a menu;
-  Alt+<File hotkey> executes that item directly. }
+{ EDIT-style Alt+letter from the editor: Alt+F/O/H open a menu;
+  Alt+<File hotkey> executes that item directly. A MENU letter wins over an item
+  hotkey, which is also how FreeDOS Edit resolves it -- so Alt+O now opens Options
+  and no longer executes File|Open directly (reach that as Alt+F then O). }
 procedure DoAltLetter(c: Char);
 var
   i: Integer;
 begin
   case UpCase(c) of
-    'F': begin InMenu := True; MenuSel := 0; MenuItem := 0; end;
-    'H': begin InMenu := True; MenuSel := 1; MenuItem := 0; end;
+    'F': begin InMenu := True; MenuSel := 0; MenuItem := 0; SubOpen := False; end;
+    'O': begin InMenu := True; MenuSel := 1; MenuItem := 0; SubOpen := False; end;
+    'H': begin InMenu := True; MenuSel := 2; MenuItem := 0; SubOpen := False; end;
   else
     for i := 0 to High(FileHots) do
       if UpCase(c) = FileHots[i] then
@@ -2878,17 +3011,19 @@ begin
   end;
 end;
 
-{ Alt+letter while the menu bar is active: F/H switch menus, other
+{ Alt+letter while the menu bar is active: F/O/H switch menus, other
   letters execute the matching hotkey in the current menu. }
 procedure DoMenuAltLetter(c: Char);
 var
   i, n: Integer;
 begin
-  if MenuSel = 0 then n := 6 else n := 2;
+  n := MenuCount(MenuSel);
   if UpCase(c) = 'F' then
-  begin MenuSel := 0; MenuItem := 0; end
+  begin MenuSel := 0; MenuItem := 0; SubOpen := False; end
+  else if UpCase(c) = 'O' then
+  begin MenuSel := 1; MenuItem := 0; SubOpen := False; end
   else if UpCase(c) = 'H' then
-  begin MenuSel := 1; MenuItem := 0; end
+  begin MenuSel := 2; MenuItem := 0; SubOpen := False; end
   else
     for i := 0 to n-1 do
       if UpCase(c) = MenuHotKey(MenuSel, i) then
@@ -2901,9 +3036,20 @@ end;
 
 procedure ExecuteMenuItem;
 begin
+  StatusMsg := '';
+  { A flyout item is a setting, not a command: Enter opens the flyout and the menu
+    STAYS open, so this must not tear the menu down before handing over. }
+  if MenuHasFlyout(MenuSel, MenuItem) then
+  begin
+    InMenu := True;
+    InMenuBar := False;
+    SubOpen := True;
+    SubItem := TabStopIndex;   { cursor starts on the committed value }
+    Exit;
+  end;
   InMenu := False;
   InMenuBar := False;
-  StatusMsg := '';
+  SubOpen := False;
   if MenuSel = 0 then
   begin
     case MenuItem of
@@ -2915,7 +3061,7 @@ begin
       5: HandleEsc;
     end;
   end
-  else
+  else if MenuSel = 2 then
   begin
     case MenuItem of
       0: InHelp  := True;
@@ -3009,8 +3155,8 @@ begin
       $49: MovePgUp;
       $51: MovePgDn;
       $53: DoDelete;
-      $44: begin InMenuBar := True; MenuSel := 0; end;  { F10 }
-      KEY_ALTARM: begin InMenuBar := True; MenuSel := 0; end;  { bare Alt (EDIT) }
+      $44: begin InMenuBar := True; MenuSel := 0; SubOpen := False; end;  { F10 }
+      KEY_ALTARM: begin InMenuBar := True; MenuSel := 0; SubOpen := False; end;  { bare Alt (EDIT) }
       $3B: InHelp := True;
     else
       { Alt+letter as null-char + letter-scan (PC/XT BIOS, DOSBox) }
@@ -3048,14 +3194,40 @@ var
   i: Integer;
   c: Char;
 begin
-  if MenuSel = 0 then numItems := 6 else numItems := 2;
+  { While a flyout is open it owns the keys: Up/Down move its cursor, Left or Esc
+    drop back to the parent with nothing committed, Enter commits. Nothing else
+    reaches the menu layer -- a stray Right must not close it and switch menus. }
+  if SubOpen then
+  begin
+    if IsExtKey then
+    begin
+      case KeyScan of
+        $48: begin Dec(SubItem); if SubItem < 0 then SubItem := High(TabPickNames); end;
+        $50: begin Inc(SubItem); if SubItem > High(TabPickNames) then SubItem := 0; end;
+        $4B: SubOpen := False;
+        $44, KEY_ALTARM: begin SubOpen := False; InMenu := False; InMenuBar := True; end;
+      end;
+    end
+    else
+      case KeyCh of
+        #$1B: SubOpen := False;
+        #13:  CommitTabStop;
+      end;
+    Exit;
+  end;
+  numItems := MenuCount(MenuSel);
   if IsExtKey then
   begin
     case KeyScan of
       $48: begin Dec(MenuItem); if MenuItem < 0 then MenuItem := numItems-1; end;
       $50: begin Inc(MenuItem); if MenuItem >= numItems then MenuItem := 0; end;
-      $4B: begin Dec(MenuSel); if MenuSel < 0 then MenuSel := 1; MenuItem := 0; end;
-      $4D: begin Inc(MenuSel); if MenuSel > 1 then MenuSel := 0; MenuItem := 0; end;
+      $4B: begin Dec(MenuSel); if MenuSel < 0 then MenuSel := MenuCountMenus-1;
+             MenuItem := 0; end;
+      { Right opens the flyout when this item owns one; only then does it move menus }
+      $4D: if MenuHasFlyout(MenuSel, MenuItem) then
+           begin SubOpen := True; SubItem := TabStopIndex; end
+           else begin Inc(MenuSel); if MenuSel >= MenuCountMenus then MenuSel := 0;
+                  MenuItem := 0; end;
       $44, KEY_ALTARM: begin InMenu := False; InMenuBar := True; end;  { Alt / F10: back to the bar }
     else
       begin
@@ -3095,9 +3267,9 @@ begin
   if IsExtKey then
   begin
     case KeyScan of
-      $4B: begin Dec(MenuSel); if MenuSel < 0 then MenuSel := 1; end;
-      $4D: begin Inc(MenuSel); if MenuSel > 1 then MenuSel := 0; end;
-      $48, $50: begin InMenu := True; MenuItem := 0; end;  { Up/Down opens }
+      $4B: begin Dec(MenuSel); if MenuSel < 0 then MenuSel := MenuCountMenus-1; end;
+      $4D: begin Inc(MenuSel); if MenuSel >= MenuCountMenus then MenuSel := 0; end;
+      $48, $50: begin InMenu := True; MenuItem := 0; SubOpen := False; end;  { Up/Down opens }
       $44, KEY_ALTARM: InMenuBar := False;   { bare Alt / F10 toggles the bar off }
       $3B: begin InMenuBar := False; InHelp := True; end;
     else
@@ -3112,7 +3284,7 @@ begin
   else
     case KeyCh of
       #$1B: InMenuBar := False;
-      #13:  begin InMenu := True; MenuItem := 0; end;   { Enter opens }
+      #13:  begin InMenu := True; MenuItem := 0; SubOpen := False; end;   { Enter opens }
     end;
 end;
 
