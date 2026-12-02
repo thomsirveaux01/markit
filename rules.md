@@ -2,7 +2,7 @@
 
 > **READ THIS FIRST after every compaction.** Single source of truth; the Dropbox copy is the only
 > one (no scratchpad copies — they desync). Update it when the user says so.
-> **The only to-do list in this project is [🧭 MASTER TO-DO](#-master-to-do--the-one-work-list) below.**
+> **The only to-do list in this project is the *Current state & MASTER TO-DO* section below.**
 > There are deliberately no other checklists; if you find one, it is stale — fold it in or delete it.
 
 ## ⛔ HARD CONSTRAINTS (do NOT violate)
@@ -115,100 +115,109 @@
   on CGA", "verified on the VM") is a test result, not a hardware explanation.
 
 ## Project
-- **Goal:** minimalist-but-modern Markdown editors for *actual retro hardware*. Name: **"Time to
-  Mark It!"** (availability checked 2026-11-24).
-- **Targets:** (1) **DOS** — MS-DOS 3.3+ (PC-DOS/FreeDOS); (2) **Windows** — Win95 OSR2.5+ minimum,
-  stretch Win98/2000/XP and modern 64-bit; (3) **Win3.x** stretch (DOS is the fallback for that class).
-- **One shared FPC engine + thin per-platform front-ends.** Stretch ports: classic Mac OS, PPC Mac OS X.
-- **Min specs — DOS:** MS-DOS 3.3+, 8088, 640 KB RAM, 80×25 text (80×50 / 16-colour are runtime
-  enhancements), app ≤ **512 KB**, fits one 1.44 MB floppy. **Windows:** Win95 OSR2.5+, 386, 8 MB RAM, 800×600.
-- **Core features (both platforms where possible):** open `.md` from other apps; plain + WYSIWYG
-  views; `.txt`/`.html` import/export; `.doc`/`.rtf` import (optional); autosave; user-selectable
-  persisted flavour; native-feel keyboard **and** mouse; persistent working directory.
-- **Principles:** prefer battle-tested code over hand-rolling; hand-roll only where nothing fits and
-  document why. Keep the core unified and portable; platform code in thin adapters.
-- **Usable DOS RAM (~580–600 KB on a loaded system) is the #1 constraint.** App ceiling 512 KB hard.
-  [context](https://techdigestor.com/dos-development-in-the-early-days-what-it-was-actually-like-to-ship-software-on-640kb/) ·
-  [FPC size guidance](https://wiki.freepascal.org/Size_Matters)
+- **"Time to Mark It!"** (availability checked 2026-11-24) — minimalist-but-modern Markdown editors for
+  *actual retro hardware*. One shared portable FPC engine, thin per-platform adapters; prefer
+  battle-tested code, hand-roll only where nothing fits, document why.
+- **Min specs — DOS:** MS-DOS/PC-DOS/FreeDOS 3.3+, 8088, 640 KB, 80×25 text (80×50 / 16-colour are runtime
+  enhancements), app ≤ **512 KB**, one 1.44 MB floppy. **Windows:** Win95 OSR2.5+, 386, 8 MB, 800×600
+  (stretch 98/2000/XP + modern 64-bit). **Win3.x** stretch (DOS is the fallback for that class); stretch
+  ports classic Mac OS, PPC Mac OS X.
+- **Core features (both platforms where possible):** open `.md` from other apps; plain + WYSIWYG views;
+  `.txt`/`.html` import/export; `.doc`/`.rtf` import (optional); autosave; persisted user flavour;
+  native-feel keyboard **and** mouse; persistent working directory.
+- **Usable DOS RAM (~580–600 KB on a loaded system) is the #1 constraint;** 512 KB app ceiling is hard.
 
 ## Decisions (locked)
-- **Engine:** Free Pascal, one codebase → DOS + Win32 (+ retro ports). DOS build framework-free (no
-  LCL) with smartlinking. Fallbacks if FPC/DOS fails: Open Watcom (V2 fork), TCC, NASM.
-- **Memory model: LARGE — LOCKED** (supersedes an earlier "MEDIUM"; small overflows the 64 KB code
-  limit). Don't "simplify" back without re-measuring.
-- **Display: adapter-aware, hardware-truth first, verified on real CGA / EGA / mono.** Detection at
-  runtime, mode verified after setting, original mode restored on exit. `/M` `/C` force either path.
-  **All adapters white-on-black** (user's choice 2026-11-29); alternate palettes belong to a future
-  Options menu the user will not open until the bug list is clear.
-- **Interrupt hooking: exactly ONE hook is allowed - the INT 1Bh break guard.** This constraint read
-  as a blanket **"no interrupt hooking in this app"** for weeks and was **false as written** - the app
-  has always installed one handler. Corrected against the code on 2026-12-02 (third time raised).
-  The single hook is `CtrlBreakHook` ([dos/markit.pas:1049](<dos/markit.pas:1049>), INT 1Bh), whose only
-  job is `SetVideoMode(OrigMode)` before chaining; installed by `InstallBreakGuard` and uninstalled by
-  `RemoveBreakGuard`, both guarded by `BreakGuardOn`/`OldInt1B`. **Nothing else is hooked:** INT 24h
-  (critical error) is deliberately left to DOS so `Abort, Retry, Fail?` still works (gotcha 14), and
-  INT 23h (Ctrl-C) is left alone as the escape hatch for a wedged app. **Why the rule exists:** a past
-  **INT 9** hook wedged input entirely, and a bad hook chain fails as "renders fine, ignores all
-  input". **The chaining rule that made 1Bh safe** - and the reason it is the one exception - is: never
-  make a hand-rolled far call through a saved vector; put the original vector back with `SetIntVec` and
-  re-issue the interrupt with `Intr()`, which emits a real `INT` instruction. **Any new hook needs the
-  user's explicit approval first.**
-- **Menu contract (EDIT-style, verified on real hardware):** bare **Alt arms the menu bar**; ←/→ move
-  between menus; ↓/Enter opens; Esc backs out; Alt again disarms. `Alt+F`/`Alt+H` open, `Alt+<hotkey>`
-  executes, `F10` is a fallback.
-- **Export contract (user-approved, build 19):** export **always** asks where to write — browser opens
-  on the document's own drive/directory with the derived `.html` name pre-filled and editable. Before
-  creating anything it **pre-flights free space** (`need = 2 × document + 2048`) and refuses with a
-  clear message; on **any** failure it **erases the file it created**. Messages name the reason:
-  cannot create file / not enough space on disk / write error <code> / the exception class name.
-- **Markdown default for 1.0: CommonMark only.** Other flavours (GFM, Gruber, MultiMarkdown, Pandoc)
-  come later as user-selectable options.
-- **Windows binary:** single 32-bit Win32 ANSI, Win95 API subset → 95/98/ME/2000/XP + modern 64-bit
-  via WOW64; optional Unicode path later.
-- **Config:** `.ini` on both platforms (portable, no registry) — working dir, flavour, shortcuts.
-- **Encoding:** UTF-8 internally and on disk, no BOM, no editor fingerprints; convert to the platform
-  code page only at the display/input boundary. **Line endings:** detect on open, preserve dominant
-  style on save, new files LF, `.ini` override.
-- **Spellcheck:** one shared FPC compact-dictionary engine (compact hash to flag + Levenshtein
-  suggestions), data from **ESDB** (github.com/en-wl/wordlist), shipped as a **separate file**; DOS =
-  on-demand small dictionary, Windows = live debounced squiggles. Skip Hunspell. Sizes 35/50/**60
-  (vetted default)**/70; dialects A=US B=GB-ise Z=GB-ize C=CA D=AU. Build tooling is Python+SQLite
-  but must **not** ship.
-- **Max doc size:** dynamic, sized to available RAM, graceful "too large", caught allocation
-  failures. ~256 KB (DOS) / ~4–8 MB (Win) are expectations, not caps.
-- **License: MIT.** Bundled components keep their own licences (ESDB MIT-like, attribution). The DOS
-  TUI is **clean-room** — FreeDOS EDIT is GPL-2.0, reference only, no code copied; the app stays MIT.
-  TDE 5.1v is **Public Domain** (licence confirmed), so it is a legitimate reference for the
-  allocator/DGROUP work.
+- **Engine:** FPC, one codebase → DOS + Win32 (+ retro ports); DOS build framework-free (no LCL),
+  smartlinked. Fallbacks if FPC/DOS fails: Open Watcom (V2 fork), TCC, NASM.
+- **Memory model: LARGE — LOCKED** (supersedes an earlier "MEDIUM"; SMALL overflows the 64 KB code limit).
+  Don't "simplify" back without re-measuring.
+- **Display:** adapter-aware, hardware-truth first — detect at runtime, verify the mode after setting it,
+  restore it on exit; `/M` `/C` force either path. **All adapters white-on-black** (user, 2026-11-29);
+  alternate palettes belong to a future Options menu, unopened until the bug list is clear.
+- **Interrupt hooking: exactly ONE hook — the INT 1Bh break guard** (`CtrlBreakHook`
+  [dos/markit.pas:1049](<dos/markit.pas:1049>)): `SetVideoMode(OrigMode)`, then chain by restoring the
+  saved vector with `SetIntVec` and re-issuing `Intr()` (a real `INT`), never a hand-rolled far call.
+  Nothing else hooked: INT 24h → DOS, so `Abort, Retry, Fail?` works (gotcha 14); INT 23h = the
+  wedged-app escape hatch. A past **INT 9** hook wedged input entirely; a bad chain reads as "renders
+  fine, ignores all input". **New hooks need explicit user approval.**
+- **Menu contract (EDIT-style):** bare **Alt arms the menu bar**; ←/→ move; ↓ or Enter opens; Esc backs
+  out; Alt disarms; `Alt+F`/`Alt+H` open; `Alt+<hotkey>` executes; `F10` fallback.
+- **Export contract (build 19):** export **always** asks where to write — browser opens on the document's
+  own drive/directory, derived name pre-filled and editable. Extension **`.htm`** (8.3), **no `<style>`
+  block** (user orders). Pre-flight free space (`need = 2 × document + 2048`) and refuse with a clear
+  message; **any** failure → **erase the created file**; the message names the reason (codes: see
+  `ExportHtml`).
+- **Markdown 1.0 = CommonMark only;** GFM, Gruber, MultiMarkdown, Pandoc later as user flavours.
+- **Windows binary:** single 32-bit Win32 ANSI, Win95 API subset (95/98/ME/2000/XP, modern 64-bit via
+  WOW64); Unicode path optional later.
+- **Config:** `.ini` on both platforms (portable, no registry): working dir, flavour, shortcuts.
+- **Encoding:** UTF-8 internally and on disk, no BOM, no editor fingerprints; convert to the platform code
+  page only at the display/input boundary. **Line endings:** detect on open, keep the dominant style on
+  save, new files LF, `.ini` override.
+- **Spellcheck:** one shared FPC compact-dictionary engine (hash flag + Levenshtein), **ESDB** data
+  (github.com/en-wl/wordlist) as a **separate file**; skip Hunspell. DOS = on-demand small dictionary,
+  Windows = live debounced squiggles. Sizes 35/50/**60 default**/70; dialects A=US B=GB-ise Z=GB-ize
+  C=CA D=AU; build tooling (Python+SQLite) must **not** ship.
+- **Max doc size:** dynamic, sized to available RAM, graceful "too large", allocation failures caught;
+  ~256 KB (DOS) / ~4–8 MB (Win) are expectations, not caps.
+- **License: MIT;** bundled components keep their own licences (ESDB MIT-like, attribution). DOS TUI is
+  **clean-room** — FreeDOS EDIT (GPL-2.0) reference only; TDE 5.1v is **Public Domain**, a legitimate
+  reference for the allocator/DGROUP work.
 
+## 🧭 Current state & MASTER TO-DO (2026-12-02)
 
-## Current state (2026-12-02)
+**Deployed: build 22** (`APP_BUILD`, `dos/markit.pas`), user-confirmed loading and exporting HTML on the
+4.77 MHz 8088 / DOS 6.22 VM. Fixed-bug archaeology and tracker IDs live in `git log` and comments, never
+here. **Sizes do not add up linearly:** re-measure whole, never sum deltas. One item at a time, each
+approved separately.
 
-**Deployed: build 22** (`APP_BUILD = 22` in `dos/markit.pas`) — **155,708 B**, **DGROUP 37,534**, headroom
-**27,998 B**. Confirmed by the user on a real 86Box VM (4.77 MHz 8088, 640 KB, DOS 6.22): it loads, it
-exports HTML, and `Alt+F` works. `Shift+Tab` is still unverified in-guest.
-**The HTML export bug is closed** (it wrote a 0-byte file on DOS 3.3 and hung on 6.22). Export emits **no
-`<style>` block** and the extension is **`.htm`** — both user orders, both recorded in code comments.
-**Batches 1–8 are closed**; their records are in `git log`, not here. **Batch 7b was dropped by the user**
-(6-bit letter aliases) and the **2,125-entity table is permanent** — do not re-propose shrinking it.
-**Batch 6a (block I/O) dismissed. Batch 6b (flat line storage) was built, measured on target and
-REJECTED:** a 63× keystroke regression (11.0 ms → 691.7 ms), because a mid-document edit is
-O(document bytes) by construction. `core/linestore.pas` is dormant, tested, unused infrastructure on
-branch `bionic/linestore-switch`, not to be landed as-is. Undo/redo does **not** get cheaper with a flat
-buffer: an inverse edit is O(line) with `Lines[]` and O(document) with a flat buffer.
-**The remaining capacity ceiling is the engine's per-line arrays, not the front-end's storage.**
-**Open: Batch 9, the single VM / real-hardware pass** — everything that cannot be settled in DOSBox (see
-the master to-do).
-**Parked, do not start without an order:** MARKIT-vs-`EDIT.COM` snappiness — the enabling question is
-already answered (keystroke injection is reliable at ~54 cps with per-character `key code`,
-`tools/vmprobes/ty.sh`; see *86Box agent loop*), so this is parked as *ready*, not blocked, and nobody
-has ever run `EDIT.COM` here. `tools/vmprobes/hwprobe.pas` is uncommitted (a real `LongInt` overflow fix
-plus timing/BDA corrections) and `tools/vmprobes/rect` is an untracked binary: both get resolved in the
-VM phase.
-**The comment/rules overhaul (this pass):** every code comment now complies with
-[docs/comment-practices.md](docs/comment-practices.md); fixed-bug archaeology lives in comments and
-`git log`, not in this file. Tracker IDs were removed from comments and put in commit messages, so
-`git log --grep=T28` is the issue tracker.
+### Batch 9 — the one VM / real-hardware pass (last; the only batch needing hardware)
+* **T21 deploy validation** — two-VM full-feature checklist + the user's two physical machines, **including
+  the 64 MB DOS 6.22 box whose reported hang has never been reproduced outside a container.** EGA and mono
+  adapters have never been exercised.
+* **T29 INT 11h equipment-word adapter tests** — `MonoAdapter` reads word bits 12–13, `EgaPlusAdapter` bit
+  11 (RS-232 count MSB): **neither is the video field**, so both always return False (real detection =
+  `IBM RUNTIME CONFIG` at F000:AA55 + CGA CRTC `$3DA`). Action: record `AX` from INT 11h and INT 10h
+  AX=1A00 per adapter and per 86Box machine type, then rewrite to match. `/M` `/C` stay the escape hatch;
+  **never change either test blind.**
+* **T19 remaining verifications** — Save As end-to-end (never tested) · `MARKIT B:SAMPLE.MD` from a cold
+  prompt (`CurFile` came back empty once; the browser bare-name `X:`-strip fix targets that) · the browser
+  path generally (never exercised: guest runs were File→Save on a named document) · Shift+Tab reverse-walk
+  · Ctrl-C does not exit: implement a path or fix the comment calling it an escape hatch.
+
+### Parked — ready, no work without an order
+* **MARKIT-vs-`EDIT.COM` snappiness** — ready, not blocked: injection is reliable at ~54 cps per character
+  (`tools/vmprobes/ty.sh`, *86Box agent loop*); nobody has run `EDIT.COM` here.
+
+### Deferred — needs a fresh decision before any work
+* **T22 options menu** (colour schemes, WYSIWYG view, undo/redo, find/replace) until the bug list is clear;
+  undo/redo depth needs a per-step RAM/perf measurement first.
+* **T20 export progress** — one pass over a document that already fits conventional RAM, no measured slow
+  phase: a progress bar is not justified.
+* **T16 unmeasured engine ideas** — fixed buffers for the remaining per-char appends, table-driving
+  `HtmlBlockType`, collapsing repeated set expressions, dynamic→fixed/linked arrays (~1.7 KB, but it
+  changes RAM behaviour, so it is its own decision).
+* **Document ceiling** — `MaxDocBytes` is 32,767 bytes on the 16-bit build (`TODO(buffer-pooling)`,
+  `dos/markit.pas`); deferred as unlikely to block an alpha/beta and may fall out of feature work. The real
+  ceiling is the engine's **per-line arrays**, not the front-end's storage.
+
+### DECLINED or CLOSED — do not re-open
+**T17** hand-rolled command line (quoting changes; PSP format needs a primary source) · **T15** `dcne`
+(landed) · **T18** closed size-audit items, `-G*` (fails on i8086), UPX (RAM unchanged, unverified for
+16-bit MZ) · **T24** · **T5** `bothfull` (invalid on target) · **T6** `-O2 -Os` hardware debt (retired) ·
+**T25** (fixed by Batch 7a) · **Batch 6a** block I/O · **Batch 7b** aliases · shrinking the
+**2,125-entity** table (user order: it stays) · **Batch 6b** flat line storage — **rejected on target: a
+63× keystroke regression** (11.0 → 691.7 ms); a mid-document edit is O(document bytes) and undo/redo gets
+no cheaper (inverse edit O(line) with `Lines[]`, O(document) flat). `core/linestore.pas` is dormant,
+tested, unused, on branch `bionic/linestore-switch` — do not land as-is.
+
+### Housekeeping (T23) and Gotchas
+Bind `dosbox-test`'s port 8386 to `127.0.0.1` only · in-repo Dockerfile baseline (the container is an
+ad-hoc COW checkpoint) · copy the size-rig scripts out of the container if the size programme continues ·
+resolve `tools/vmprobes/hwprobe.pas` (uncommitted: real `LongInt` overflow fix, timing/BDA corrections) and
+the untracked `tools/vmprobes/rect` binary, both in the VM phase · tend the two *Gotchas won* sections
+above (the live list, kept in full on purpose).
 
 ## Fault families: do not re-litigate (all measured, all negative)
 
@@ -1234,62 +1243,6 @@ failures.** Clean scratch dir + absolute paths avoids it. Harness: `tests/cm_tes
    `base64 -D -i /tmp/img.b64 -o <workingdir>/markit35.DSK`; verify md5. (**Do not use `cat` for this -
    it now returns 0 bytes for binary content; gotcha 70.**)
 
-## 🧭 MASTER TO-DO — the one work list (2026-12-02)
-
-**Sizes do NOT add up linearly** — each change removes code another change would have shrunk — so every
-change is re-measured whole and deltas are never summed. Batches 1–8 are closed and their records are in
-`git log`; everything still open is below. One item at a time, each with its own approval.
-
-### Batch 9 — the one VM / real-hardware pass (last, and the only batch that needs hardware)
-* **T21 deploy validation** — the two-VM full-feature checklist, and the user's two physical machines,
-  **including the 64 MB DOS 6.22 box whose reported hang has never once been reproduced outside a
-  container.**
-* **T29 INT 11h equipment-word adapter tests** — `MonoAdapter` tests word bits 12–13 and `EgaPlusAdapter`
-  tests word bit 11 (the RS-232 adapter count MSB); **neither is the video field.** Detection actually
-  rides on the `IBM RUNTIME CONFIG` ROM signature at F000:AA55 and the CGA CRTC `$3DA` probe, so both
-  tests are tie-breakers that currently always return False. Action: read and record `AX` from INT 11h
-  and INT 10h AX=1A00 on each real adapter type (MDA/Hercules, CGA, EGA, VGA) and each 86Box machine
-  type, then rewrite the tests against the measurements. `/M` and `/C` stay the documented escape hatch.
-  **Do not change either test blind.**
-* **T19 remaining verifications** — Save As end-to-end (never tested) · `MARKIT B:SAMPLE.MD` from a cold
-  prompt (`CurFile` came back empty once, and the browser bare-name `X:`-strip fix is aimed exactly at
-  that failure mode) · the browser path in general (every guest run so far used a plain File→Save on a
-  named document, which never opens the browser) · Shift+Tab reverse-walk · Ctrl-C does not exit: either
-  implement a working path or fix the comment that calls it an escape hatch.
-* **EGA and mono adapters have never been exercised** — all hardware testing so far was CGA/VGA or mono
-  only, and the EGA clock was wrong until 2026-12-02.
-
-### Deferred — needs a fresh decision before any work
-* **T22 options menu** (colour schemes, WYSIWYG view, undo/redo, find/replace) until the bug list is
-  clear; undo/redo depth needs a per-step RAM/perf measurement first.
-* **T20 export progress** — export is one pass over a document that already fits in conventional RAM and
-  there is no measured slow phase, so a progress bar is not justified.
-* **T16 unmeasured engine ideas** — fixed buffers for the remaining per-char appends, table-driving
-  `HtmlBlockType`, collapsing repeated set expressions, dynamic→fixed/linked arrays (~1.7 KB, but it
-  changes RAM behaviour, so it is its own decision).
-* **The document ceiling** — `MaxDocBytes` is 32,767 bytes on the 16-bit build (`TODO(buffer-pooling)` in
-  `dos/markit.pas`); deferred by the user as unlikely to block an alpha/beta, and it may fall out of other
-  feature work.
-
-### DECLINED or CLOSED — do not re-open
-**T17** hand-rolled command line (~1.25 KB; changes quoting semantics and needs the PSP format from a
-primary source, never from memory) · **T15** `dcne` (both halves already landed; `VMT_TOBJECT` is 0
-occurrences in the link map) · **T18** closed size-audit items, the `-G*` flag sweep (`-G*` fails on
-i8086; `-Cr- -Co- -Ci-` buys 128 B and removes checking we use) and UPX (distribution-only, RAM
-unchanged, unverified for 16-bit MZ/EXE) · **T24**, **T5** `bothfull` (invalid on target) · **T6** the
-`-O2 -Os` hardware debt (retired) · **Batch 6a** block I/O (dismissed) · **Batch 6b** flat line storage
-(rejected, 63× keystroke regression) · shrinking the **2,125-entity** table (user order: it stays) ·
-**T25** (fixed by Batch 7a — it was never the money call it was priced as) · **Batch 7b** aliases.
-
-### Housekeeping (T23)
-Bind `dosbox-test`'s published port 8386 to `127.0.0.1` only · add a reproducible in-repo Dockerfile
-baseline (the current container is an ad-hoc COW checkpoint) · copy the size-rig scripts out of the
-container if the size programme continues.
-
-### Gotchas
-The two *Gotchas won* sections above are the live list, kept in full on purpose. Tending them is the next
-pass after this overhaul.
-
 ## Comment standard (house law)
 
 [docs/comment-practices.md](docs/comment-practices.md) is the bible for every comment in this repo: one
@@ -1337,7 +1290,7 @@ higher on the same file and are not comparable with later ones.
 - 2026-12-01: **User** decision — the FPC **3.3.1 trunk snapshot is rejected** for shipping (unstable);
   the export fix proceeds as the document-buffer pooling project (B1 = T14).
 - 2026-12-01: **User** order — commit each checked-off item and keep a running size ledger in
-  `rules.md` for the session (table under *Current state (2026-12-01)*).
+  `rules.md` for the session (that ledger was later deleted by user order).
 
 - 2026-12-01: **User** reports that **another agent created and installed four retrocomputing
   skills** - `msdos-programming`, `realmode-pc`, `pc-video-adapters`, `fpc-dos` - and directs this
