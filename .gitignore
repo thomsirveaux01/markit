@@ -12,6 +12,8 @@
 *.map
 link.map
 out/
+# `rect` is a host-built probe (compile tools/vmprobes/rect.swift per session).
+tools/vmprobes/rect
 
 # --- Emulator disk images: large binaries, not source ---
 # VM disks are user-managed and change outside this repo; the .DSK images are
