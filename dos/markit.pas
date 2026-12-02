@@ -249,6 +249,12 @@ const
     coexist -- only the menu LETTERS are global. }
   MenuHot: array[0..13] of Char =
     ('N','O','S','A','E','X', 'U','R','X','C','V', 'T', 'H','A');
+  { What the popdown's shortcut column shows: the letter of the control chord the app
+    actually binds, caret-prefixed. #0 = no chord, so the menu accelerator letter shows.
+    The chord letters differ from the accelerators (Undo is Ctrl+Z, not the 'U' that opens
+    it), so printing MenuHot here would advertise a key that does nothing. }
+  MenuChord: array[0..13] of Char =
+    (#0,#0,#0,#0,#0,#0, 'Z','Y','X','C','V', #0,#0,#0);
   { FreeDOS Edit's list: raw tabs, then four widths. Name and value in one string so
     the flyout is one PutStr per row. 0 means no expansion: the tab draws as one cell
     holding the CP437 tab glyph, exactly as FreeDOS Edit shows it. }
@@ -2524,12 +2530,39 @@ begin
   ListBrowserDir;
 end;
 
+{ A File Name field entry can be a whole path ("C:\DIR\X.HTM", "\X.HTM", "C:X.HTM").
+  Re-root the browser from it, otherwise CloseBrowser glues its own drive onto an absolute
+  entry and composes "A:\C:\X.HTM", which fails to create. Mirrors BeginBrowser's seed rules. }
+procedure BrowserApplyAbsName;
+var i, d: Integer; dir: string;
+begin
+  if BName = '' then Exit;
+  for i := 1 to Length(BName) do
+    if BName[i] = '/' then BName[i] := '\';
+  if (Length(BName) >= 2) and (BName[2] = ':') and
+     (UpCase(BName[1]) >= 'A') and (UpCase(BName[1]) <= 'Z') then
+  begin
+    d := Ord(UpCase(BName[1])) - 65;
+    if (d >= 0) and (d <= 25) then BDrive := Byte(d);
+    Delete(BName, 1, 2);
+  end;
+  if (BName = '') or (BName[1] <> '\') then Exit;   { relative: browser path stands }
+  i := Length(BName);
+  while (i > 1) and (BName[i] <> '\') do Dec(i);
+  dir := Copy(BName, 1, i - 1);
+  if dir = '' then dir := '\';
+  BPath := dir;
+  Delete(BName, 1, i);
+  if Length(BName) > 46 then SetLength(BName, 46);
+end;
+
 procedure CloseBrowser(ok: Boolean);
 begin
   InBrowser := False;
   BResultOk := ok;
   if ok then
   begin
+    BrowserApplyAbsName;
     BResult := Chr(65+BDrive) + ':';
     BResult := BResult + BPath;
     if BName <> '' then
@@ -3123,8 +3156,17 @@ begin
     PutStr(left+2, top+1+i, lab, attr);
     if MenuDefs[MenuSel].ShowKeys then
     begin
-      ks := MenuHot[idx];
-      PutStr(left+w-3, top+1+i, ks, attr);
+      if MenuChord[idx] <> #0 then
+      begin
+        ks := '^';
+        ks := ks + MenuChord[idx];
+        PutStr(left+w-4, top+1+i, ks, attr);
+      end
+      else
+      begin
+        ks := MenuHot[idx];
+        PutStr(left+w-3, top+1+i, ks, attr);
+      end;
     end;
     if MenuHasFlyout(MenuSel, i) then
       PutCell(left+w-2, top+1+i, G_RR, AT_TEXT);  { $10: verified right-pointing pointer }
