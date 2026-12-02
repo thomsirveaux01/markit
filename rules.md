@@ -26,7 +26,10 @@
   **Deploy** = `APP_BUILD` increment + binary copied to the image, **only on the user's explicit word**; a
   test update is not a deploy.
 - **No invented `rules.md` policy either way:** do exactly what the user says about this file, each time;
-  never generalise an instruction into a standing rule or prohibition.
+  never generalise an instruction into a standing rule or prohibition. **One standing exception, given by
+  the user 2026-12-02:** retire or correct a to-do item in this file as soon as it is done or overtaken,
+  **without asking**. That is the only class of `rules.md` edit that needs no per-edit order — new policy,
+  new constraints and new sections still need the user's explicit word.
 - **Container:** stop it when not needed (compile-only start fine: `sleep infinity`, no DOSBox/VNC).
   **GUI stack down when a job finishes:** `POST /control/shutdown`, wait, `pkill -9 -x`
   dosbox/Xvfb/x11vnc (`-x`, never `-f`; zombie rows normal). Test-env snapshots: LOCALLY, never Dropbox.
@@ -84,15 +87,27 @@
   re-measuring.
 - **Display:** adapter-aware, hardware-truth first — detect at runtime, verify after setting, restore on
   exit; `/M` `/C` force either path. **All adapters white-on-black** (user, 2026-11-29); alternate palettes
-  belong to a future Options menu, unopened until the bug list is clear.
+  belong to the Options menu, which opened 2026-12-02 with `Tabs` as its only setting; palettes are still
+  unoffered there.
 - **Interrupt hooking: exactly ONE — the INT 1Bh break guard** (`CtrlBreakHook`,
-  [dos/markit.pas:778](<dos/markit.pas:778>)): `SetVideoMode(OrigMode)`, then chain by restoring the saved
+  [dos/markit.pas:838](<dos/markit.pas:838>)): `SetVideoMode(OrigMode)`, then chain by restoring the saved
   vector with `SetIntVec` and re-issuing `Intr()` (a real `INT`), never a hand-rolled far call. Nothing else
   hooked: INT 24h → DOS, so `Abort, Retry, Fail?` works (3.3 has no "disk full" error code to catch — hence
   the pre-flight); INT 23h = the wedged-app escape hatch. A past **INT 9** hook wedged input entirely; a bad
   chain reads as "renders fine, ignores all input". **New hooks need explicit approval.**
 - **Menu contract (EDIT-style):** bare **Alt arms the menu bar**; ←/→ move; ↓ or Enter opens; Esc backs out;
-  Alt disarms; `Alt+F`/`Alt+H` open; `Alt+<hotkey>` executes; `F10` fallback.
+  Alt disarms; `Alt+F`/`Alt+O`/`Alt+H` open File / Options / Help; `Alt+<hotkey>` executes; `F10` fallback.
+  **A menu letter beats an item hotkey** (FreeDOS Edit's rule), so since Options landed `Alt+O` opens the
+  menu and File|Open is `Alt+F` then `O`. A flyout item is a **setting, not a command**: Enter opens the
+  flyout and leaves the menu open, Esc/Left back out with nothing committed, and the flyout highlight is the
+  **cursor**, not the committed value.
+- **Tabs:** a TAB is a real `$09` byte in the document, never soft tabs, so files from other apps round-
+  trip. Display width is a run-time setting, **default 8** (EDIT/terminal convention, measured on EDIT.COM);
+  CommonMark 0.31.2 §2.2 measures 4 and CSS `tab-size` defaults to 8, so there is no single right answer —
+  hence the setting rather than a constant. Stop **0 = raw tabs**: one cell holding the `$09` byte, drawn by
+  the CP437 font, matching FreeDOS Edit. One Backspace deletes a whole TAB **always** — EDIT.COM's own
+  conditional behaviour was measured and deliberately **not** copied (it is not a function of buffer state;
+  see `docs/harness-dosbox.md`). Settings are **not persisted** — no `.ini` yet.
 - **Export contract (build 19):** export **always** asks where to write — browser opens on the document's own
   drive/directory, derived name pre-filled and editable. Extension **`.htm`** (8.3), **no `<style>` block**
   (user orders). Pre-flight free space (`need = 2 × document + 2048`), refuse with a clear message; **any**
@@ -119,6 +134,12 @@
 **Deployed: build 22** (`APP_BUILD`, `dos/markit.pas`), user-confirmed loading and exporting HTML on the
 4.77 MHz 8088 / DOS 6.22 VM. Fixed-bug archaeology and tracker IDs live in `git log` and comments. **Sizes
 do not add up linearly:** re-measure whole, never sum deltas. One item at a time, each approved separately.
+
+**Built and container-verified since build 22, NOT deployed** (`APP_BUILD` still 22 — a deploy needs the
+user's explicit word): Esc no longer quits; TAB is a real `$09` byte; `Yes/No/Cancel` labels; the About
+credits; column-exact horizontal scrolling; the corrected h-scrollbar arrow glyphs; and **Options ▸ Tabs**
+(tab stop 0/2/4/6/8, default 8, per-run, not persisted). Current test binary **158,466 B**, DGROUP
+`0x9468` = 38,000 B, against the 512 KB ceiling.
 
 ### Batch 9 — the VM / hardware pass — **PARKED 2026-12-02: agent host control withdrawn**
 **Start cold:** read `docs/harness-86box.md` first — loop, capture trap, injection rules, **image budget**
@@ -166,13 +187,13 @@ settled by hand at the keyboard on 2026-12-02 -- they are bugs now, not open que
 ### Open bugs — confirmed on target (2026-12-02, hand-test on the mono VM)
 * **T30 — Save As ignores the document's drive and directory.** With a document open from `B:`, Save As opens
   the browser on `A:\`. Root cause is visible in the code: the Save As paths call `BeginBrowser(2)` with **no
-  seed** ([dos/markit.pas:2852](<dos/markit.pas:2852>), also :2160, :2920), and `BeginBrowser` then defaults to
-  `BDrive := GetDrive` (the DOS current disk) with `BPath` reset to the drive root
-  ([dos/markit.pas:2015](<dos/markit.pas:2015>)). Export does it right -- it seeds with
-  `ChangeExt(CurFile, '.htm')` (:2177) -- so the contract is honoured for export and broken for Save As.
+  seed** ([dos/markit.pas:3059](<dos/markit.pas:3059>), also :2228, :3127), and `BeginBrowser` then defaults
+  to `BDrive := GetDrive` (the DOS current disk) with `BPath` reset to the drive root
+  ([dos/markit.pas:2090](<dos/markit.pas:2090>)). Export does it right -- it seeds with
+  `ChangeExt(CurFile, '.htm')` (:2245) -- so the contract is honoured for export and broken for Save As.
   Fix direction: seed Save As from `CurFile` the way export does. Violates the export contract, not a taste call.
 * **T31 — Shift+Tab does not walk focus backwards.** Confirmed by hand in the Save As dialog (forward Tab
-  works). The handler exists (`#9` + `KeyFlags and $03` → `BrowserPrevFocus`, :3072) but almost certainly never
+  works). The handler exists (`#9` + `KeyFlags and $03` → `BrowserPrevFocus`, :3306) but almost certainly never
   fires: **Shift+Tab is expected to arrive as `AL=$00`, scan `$0F`** -- an extended key with null ASCII, the
   same class as the keypad-key trap already documented in the harness doc -- so `case KeyCh of #9` never sees
   it; the shift-flag test cannot help because the ASCII never was `#9`. **Verify before changing the test**:
@@ -181,9 +202,9 @@ settled by hand at the keyboard on 2026-12-02 -- they are bugs now, not open que
 * **T32 — Ctrl-C: never was an escape hatch, and nothing uses it — reserved for Copy.** Measured on
   target: inert (no exit, no message, editing unaffected). Code-level reason, read directly: the editor
   dispatch handles Esc/Enter/Backspace/Tab/printables only and drops every control character at the
-  `KeyCh >= #32` filter (`dos/markit.pas:2974`); the app has **zero Ctrl-key bindings**, so nothing ever
-  claimed Ctrl-C. The comment "Ctrl-C stays the raw escape hatch" (`dos/markit.pas:777`; the hook itself is
-  :778) is wrong twice — the app never yields to DOS while editing, and the interrupt-time exit is the hooked
+  `KeyCh >= #32` filter (`dos/markit.pas:3182`); the app has **zero Ctrl-key bindings**, so nothing ever
+  claimed Ctrl-C. The comment "Ctrl-C stays the raw escape hatch" (`dos/markit.pas:837`; the hook itself is
+  :838) is wrong twice — the app never yields to DOS while editing, and the interrupt-time exit is the hooked
   INT 1Bh (Ctrl-Break), which does the video teardown. **Decision 2026-12-02 (user): reserve Ctrl-C for
   Copy** when the clipboard lands (T33); **Ctrl-Break is the documented abort**. Left: correct that comment
   (one line, no VM), and before binding anything confirm on a VM that Ctrl-C arrives as `AL=$03` through INT
@@ -204,8 +225,9 @@ contract (bare Alt, arrows, `Alt+F`/`Alt+H`, F10) · Shift+Tab walk · clean exi
 T30/T31/T32 are items inside it — a full pass closes them.
 
 ### Parked — ready, no work without an order
-* **MARKIT-vs-`EDIT.COM` snappiness** — ready, not blocked: injection is reliable at ~54 cps per character
-  (`tools/vmprobes/ty.sh`); nobody has run `EDIT.COM` here.
+* **MARKIT-vs-`EDIT.COM` snappiness** — still not measured. `EDIT.COM` **has** now been run, in the
+  `dos622-test` container (MS-DOS 6.22), and typed keys reach it reliably there; the old "nobody has run
+  EDIT.COM / typed characters never arrive" note was wrong. A keystroke-rate comparison still needs a VM.
 
 ### Deferred — needs a fresh decision before any work
 * **T33 — no clipboard: no selection model, no Cut/Copy/Paste, no Edit menu.** Verified in source
@@ -218,8 +240,9 @@ T30/T31/T32 are items inside it — a full pass closes them.
   / Ctrl+Ins / Shift+Ins · a new **Edit** menu. The selection model is engine work testable natively and in
   the container; only the modifier bindings need a VM. **Candidate for the next work item now that the VM
   pass is parked.**
-* **T22 options menu** (colour schemes, WYSIWYG view, undo/redo, find/replace) until the bug list is clear;
-  undo/redo depth needs a per-step RAM/perf measurement first.
+* **T22 remaining options** — the Options menu itself **shipped** 2026-12-02 with `Tabs` as its first
+  setting. What is left of T22: colour schemes, WYSIWYG view, undo/redo, find/replace; undo/redo depth needs
+  a per-step RAM/perf measurement first. `Save options` (persisting settings to disk) waits on the `.ini`.
 * **T20 export progress** — one pass over a document that already fits conventional RAM, no measured slow
   phase: a progress bar is not justified.
 * **T16 unmeasured engine ideas** — fixed buffers for the remaining per-char appends, table-driving
