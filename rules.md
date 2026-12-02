@@ -59,7 +59,7 @@
     inside their own "do not repeat these errors" lists, phrased as verified corrections with citations,
     and inside pre-digested INT 21h **table rows**, the highest-risk place of all because a table row is
     exactly what gets copied without reading the prose around it. Before acting on any bit-layout,
-    register or interrupt claim: get a **second independent source, or measure** (gotcha 106). Any
+    register or interrupt claim: get a **second independent source, or measure**. Any
     correction goes back **at source**, staged in the scratchpad and applied with `skill.install`.
 - **INT 21h/36h: keep the raw call, never the RTL `DiskFree`** — the RTL drags in the 7303h CD-ROM
   probe. **Free bytes = AX × BX × CX**; DX is the *total* cluster count and is not part of the product.
@@ -72,6 +72,9 @@
 - **Implementation detail and the reasoning behind code choices** → comments in `dos/markit.pas` and
   `core/*.pas`. The code is the source of truth. If behaviour looks wrong: read the code, then check
   a primary source before changing it.
+- **Harness mechanics** (container, DOSBox-automation, mtools, 86Box, capture, keystroke injection) →
+  `docs/harness-dosbox.md` and `docs/harness-86box.md`, read when doing that kind of work. They were 57 KB
+  of this file and were paid for on every read; do not re-add them here.
 - **Claims about what real hardware does.** Anything here describing an outcome ("renders correctly
   on CGA", "verified on the VM") is a test result, not a hardware explanation.
 
@@ -99,8 +102,8 @@
 - **Interrupt hooking: exactly ONE hook — the INT 1Bh break guard** (`CtrlBreakHook`
   [dos/markit.pas:1049](<dos/markit.pas:1049>)): `SetVideoMode(OrigMode)`, then chain by restoring the
   saved vector with `SetIntVec` and re-issuing `Intr()` (a real `INT`), never a hand-rolled far call.
-  Nothing else hooked: INT 24h → DOS, so `Abort, Retry, Fail?` works (gotcha 14); INT 23h = the
-  wedged-app escape hatch. A past **INT 9** hook wedged input entirely; a bad chain reads as "renders
+  Nothing else hooked: INT 24h → DOS, so `Abort, Retry, Fail?` works (DOS 3.3 has no "disk full" error
+code to catch — hence the pre-flight); INT 23h = the wedged-app escape hatch. A past **INT 9** hook wedged input entirely; a bad chain reads as "renders
   fine, ignores all input". **New hooks need explicit user approval.**
 - **Menu contract (EDIT-style):** bare **Alt arms the menu bar**; ←/→ move; ↓ or Enter opens; Esc backs
   out; Alt disarms; `Alt+F`/`Alt+H` open; `Alt+<hotkey>` executes; `F10` fallback.
@@ -168,17 +171,18 @@ approved separately.
 (landed) · **T18** closed size-audit items, `-G*` (fails on i8086), UPX (RAM unchanged, unverified for
 16-bit MZ) · **T24** · **T5** `bothfull` (invalid on target) · **T6** `-O2 -Os` hardware debt (retired) ·
 **T25** (fixed by Batch 7a) · **Batch 6a** block I/O · **Batch 7b** aliases · shrinking the
-**2,125-entity** table (user order: it stays) · **Batch 6b** flat line storage — **rejected on target: a
+**2,125-entity** table (CommonMark §2.5 defines the set by reference to HTML5 entities and the suite
+exercises 17 of the 2,125 names, so a subset stays 652/652 green while failing conformance; user order:
+it stays) · **Batch 6b** flat line storage — **rejected on target: a
 63× keystroke regression** (11.0 → 691.7 ms); a mid-document edit is O(document bytes) and undo/redo gets
 no cheaper (inverse edit O(line) with `Lines[]`, O(document) flat). `core/linestore.pas` is dormant,
 tested, unused, on branch `bionic/linestore-switch` — do not land as-is.
 
-### Housekeeping (T23) and Gotchas
+### Housekeeping (T23)
 Bind `dosbox-test`'s port 8386 to `127.0.0.1` only · in-repo Dockerfile baseline (the container is an
 ad-hoc COW checkpoint) · copy the size-rig scripts out of the container if the size programme continues ·
 resolve `tools/vmprobes/hwprobe.pas` (uncommitted: real `LongInt` overflow fix, timing/BDA corrections) and
-the untracked `tools/vmprobes/rect` binary, both in the VM phase · tend the two *Gotchas won* sections
-above (the live list, kept in full on purpose).
+the untracked `tools/vmprobes/rect` binary, both in the VM phase.
 
 ## Fault families: do not re-litigate (all measured, all negative)
 
@@ -203,6 +207,21 @@ fix · upgrading inside FPC 3.2.x (3.2.0 dies exactly like 3.2.2) · every `-O*`
 `data-4`, length Int16 at `data-2`), **not the 12 of 32-bit targets**; and **a header word that reads as ASCII is
 document text, not corruption** — so test inputs must be **distinct per line** or a bad pointer names
 nothing.
+**16-bit signed `Integer` against a constant above 32,767** is a recurring family — three found (the
+punctuation range table, `WaitTick`'s anti-hang bound, the T5 case-fold literals), all invisible natively
+where `Integer` is 32-bit. The i8086 log names every instance for free: **keep `Comparison might be always
+false due to range of constant and expression` at ZERO and never suppress a warning** — the log is an
+instrument, not noise. Current app build: comparison 0, comment-level 0, total warnings 3, all three the
+deliberate `NEW`/`DISPOSE`-for-objects hints (hand-managed `New`/`Dispose` is what keeps managed
+bookkeeping off the document path, which is what fixed T1).
+**An out-of-memory RAISE CANNOT BE DELIVERED on an exhausted heap.** Raising allocates the exception object
+and its message; when the heap is gone that allocation fails too and the process ends without running any
+`except`, any `finally`, or any cleanup of ours (proved in-guest with two nested handler nets on the export
+path). So never rely on catching OOM — the design must not need cleanup after it (why `ExportHtml` parses
+**before** it creates the output file) — and the cure is always a lower peak.
+**A cliff at a count near 2ⁿ is an allocation-shape signature, not a data signature:** the T28 bug appeared
+between 2,049 and 2,050 *lines* in documents whose byte size was irrelevant — exactly what a geometric ×2
+grower asking for one contiguous 24,576-byte block looks like. Suspect the growable arrays before the parser.
 **Route B2 (a different compiler) is CLOSED:** FPC 3.0.4 is clean on the fatal construct but the app will
 not link on it (`SYSTEM_TEXT` over 64k by 1,182 B, `DGROUP` over by 11,476 B, probes +26 % size). Nothing
 newer than 3.2.2 exists for i8086, and the 3.3.1 trunk snapshot is **rejected by the user** as too
@@ -225,834 +244,43 @@ build at all**, so "upgrade the DOS compiler" is not available. Published i8086 
 
 ## Verification and harnesses
 
-### HARNESS WIN - zero-typing runs (use this from now on)
-`Enter` keystrokes are dropped intermittently even with the delivery-checked sender (gotchas 9/10/25),
-which silently loses whole runs. **Put the probe in the C: drive's `AUTOEXEC.BAT` and boot** - zero
-keystrokes, and `ECHO ... DONE` on screen confirms completion. Restore `AUTOEXEC.BAT` to a single `\r`
-afterwards or every later boot re-runs the probe.
-
-### The size ladder - now a permanent regression gate (T28 needs it extended)
-Inputs `t01..t51.md`: k **distinct** 59-char lines, each suffixed `..agaNN`, each file **`60 x k`
-bytes** (t51 = 3,060 B - so this is 60 *times the line count*, NOT 60 kilobytes), and **expected HTML is
-exactly `60 x k + 7`**.
-Distinct lines are what made a bad pointer *nameable*. Only 14 of the 51 survive in
-`dosbox-test:/root/sizes/inputs/` (`t01,t02,t04,t06,t08,t10,t12,t16,t20,t24,t32,t40,t48,t51`) -
-regenerate the rest. `END` = clean; `**WRONG** html=N want=M` = corruption, and N is a number to
-bisect against. **T28 needs this ladder extended past 2,000 lines - nothing in it currently gets
-there**.
+### Harnesses
+Zero-typing runs (`AUTOEXEC.BAT` + boot), the size-ladder inputs and the harness inventory are in
+**[docs/harness-dosbox.md](docs/harness-dosbox.md)**.
 
 
 ### Validation bar for ANY change to the engine or the export path
 1. native conformance **652/652** with `-Cr -Co -Ci`; 2. the **187-case corpus** byte-identical to the
 golden; 3. an **on-target** export byte-identical to the native reference; 4. for capacity work, the
 **line-count ladder** (T28) at 2,048 / 2,049 / 2,050 / 30 KB / the 2,125-entity document.
-**Surviving is NOT passing** - gates 1 and 2 can both be green while a target-only bug ships
-(gotcha 102). A deploy needs the user's explicit word.
+**Surviving is NOT passing** — gates 1 and 2 can both be green while a target-only bug ships. **652/652
+proves spec conformance, not identical behaviour**: extend the differential corpus *before* refactoring,
+never after. Before believing any target corruption, **re-extract under a fresh filename and re-run** —
+stale-cluster readbacks have manufactured whole sessions. A deploy needs the user's explicit word.
 
 
-## Choosing the harness: container vs 86Box VM (USER-DEFINED)
-**Default to the container.** Faster, cycle-inaccurate, display-unreliable, costs the user nothing.
-*Logic* questions → container: compiling/cross-compiling, size measurement, link maps, `-Xm`,
-conformance runs, parser/renderer logic, differential output, file I/O and path handling, browser/dialog
-logic, any measurement you will repeat, and reading the guest screen **as text** (no screenshots).
-*Machine* questions → a real 86Box agent VM: performance and latency (typing feel, boot time, redraw
-cost — only a cycle-accurate 8088 tells the truth), real adapter rendering (CGA/EGA/mono, mode set and
-restore), BIOS-owned keyboard behaviour, **validation immediately before a deploy**, and
-conventional-RAM numbers under the real memory map.
-**VM cost, stated plainly: ~30 s to a prompt, ~14 s to launch the app from floppy, and it takes the
-user's keyboard for the whole burst.**
-**Neither, when possible:** a native Mac build (`fpc`, already permitted) is the fastest way to test
-engine logic — build it with `-Cr -Co -Ci` to catch latent bugs the DOS build never checks.
-Container caveats: **never** trust it for display/attribute fidelity; it is 386+ class, so **never**
-take timing or memory numbers from it; in-app keyboard works but is unreliable (gotchas 9–11).
-
-## Container + DOSBox (`dosbox-test`)
-Runtime is Apple's native **`container`** CLI v1.7.1 — **not** Docker/Colima/OrbStack. Ubuntu 26.04,
-amd64 under Rosetta 2 (`--rosetta --platform linux/amd64`), 4 CPU / 1 GB, publishes host port 8386.
-Main process is `sleep infinity`; drive it with `container exec dosbox-test …`. There is **no
-`container ps`/`status`** — use `container list`; `container stop` prints a spurious `options.json`
-error but does stop. **`container exec -i` is REQUIRED when piping a file in**, or the destination is empty.
-- **Emulator:** dosbox-automation 0.85.1 (x86_64 tarball, runs under Rosetta) at
-  `/root/dosbox-automation-0.85.1-7567ec4-linux-x86_64/`, headless under Xvfb `:99`.
-- **REST API** `http://localhost:8386`, bearer token in `/root/.config/dosbox-automation/webserver/api_token`.
-  `GET /api/v1/video/text`, `GET /api/v1/video/frame`, `POST /api/v1/input/type|/sequence`,
-  `POST /api/v1/drive/swap`, `POST /api/v1/control/shutdown`,
-  `GET|PUT /api/v1/memory/<seg>/<ofs>/<len>` (guest memory read/write — a live debugger). Swagger `/api.html`.
-- **Guest DOS:** MS-DOS 3.30 on C: (`/dos/322-raw.img`), mounted `-t hdd -fs none -chs 64,2,40` then
-  `boot -l c`. Source media: `~/Downloads/Microsoft MS-DOS 3.30 (5.25)/`.
-- **Boot sequence:** start stack → `dostype "mount c /dos/322-raw.img -t hdd -fs none -chs 64,2,40"` →
-  `dostype "mount a /dos/markit35.DSK -t floppy"` → `dostype "boot -l c"` → wait ~25 s → confirm with
-  the **PNG frame**, not `/video/text`. **Reboot cycle:** shutdown endpoint → wait ~8 s →
-  `container exec -d dosbox-test /root/start-stack.sh` → wait for the token to reappear (10–40 s) →
-  re-mount → boot.
-- **Helpers:** `/root/start-stack.sh` (idempotent; run **only** when the GUI stack is needed — GPU);
-  `/root/dostype.py "cmd"` (types + Enter; never hand-roll curl JSON); `/root/doskey.py <key>…` (raw
-  keys, **no Enter** — the tool for menus; unknown names exit silently sending nothing, `pagedown` is
-  invalid → `pgdn`); `/root/doslowsype.py "<text>" <cps>` (10 cps = no drops, 30 cps drops keys);
-  `/root/screen.sh` (80×25 text; it is a **bash** script); `/root/ks.py <key>` — **delivery-checked**
-  key sender (retries 3×, reports DELIVERED/dropped); `/tmp/vdump.py 0xB800` — reads the video page
-  as text (see gotcha 6).
-- **Snapshot / revert:** state dir `~/Library/Application Support/com.apple.container/containers/dosbox-test/`,
-  key file `rootfs.ext4`. **Snapshot:** stop container → `cp -c …/rootfs.ext4 <local-backup>/` (instant,
-  same APFS volume, **never Dropbox**). **Revert:** `container stop` → `rm` + `cp -c` back →
-  `container start` → start the stack only if the GUI is needed. Snapshots: `~/markit-dos33-snapshot/`
-  (clean baseline, no toolchain) and **`~/markit-dos33-devready/` (use this for normal reverts)** —
-  baseline + FPC cross-compiler + mtools + helpers. Both predate recent work: **always re-stage
-  sources from the repo after a revert.**
-
-51. **SURVIVING IS NOT SAFE.** For this fault family the outcome is decided by build/heap layout:
-    the *same* logical construct has died in one build and completed every pass in another. Never
-    report a probe or a patch as promising because it survived - only the four validation gates
-    count. The most expensive lesson in the project; it cost two false "fix found" claims.
-52. **Run known-fatal probes LAST, or in their own boot.** A fatal probe can *hang* the guest
-    (BIOS tick at `0040:006C` frozen) instead of exiting, which blocks every later line of
-    `AUTOEXEC.BAT` and silently loses the rest of the batch. It cost a whole boot.
-53. **`container exec` without `-i` does not forward stdin** - `container exec <c> bash -s
-    <<'EOF'` runs *nothing* and looks like a silent no-op. Always use `-i`, or write the script to
-    a file in the container and `container exec <c> bash /path/to.sh`.
-54. **The REST API needs `Authorization: Bearer $TOKEN` as a header** (plus `-H "Host: localhost"`).
-    Passing the token as a `?token=` query parameter returns `Unauthorized`.
-55. **FPC is case-insensitive: rename BOTH sides of an identifier in one pass, then `grep` to
-    confirm.** `const NKEEP` vs `var nkeep` fails with `Duplicate identifier "NKEEP"`, and a
-    half-rename (declaration fixed, use-site missed) fails as `Identifier not found` - three
-    rebuild cycles lost to this after gotcha 48 was already written down.
-56. **`FileSize(f)` returns `Int64` on i8086 and costs ~377 B of runtime** (`FILESIZE` + `do_FileSize`
-    + `do_FilePos` + `do_Seek` appear in the map). Prefer a running `LongInt` total in the read loop -
-    measured: removing one `FileSize` call took 550 B off the binary.
-57. **32-bit (`LongInt`) arithmetic is emulated on the 8086 and is not free.** Where a `LongInt` bound
-    proves the 16-bit counters cannot overflow, keep them `Integer`: measured +64 B for making two loop
-    counters `LongInt` that provably did not need it. Use `LongInt` only where it prevents an overflow.
-58. **Type ONE line into the guest and read it back before Enter - and never fire two `doslowsype`
-    bursts back to back.** Two queued lines collided into `mount c ... -chs 64,2,40boot -l c` and the
-    guest answered `Unknown option: -l`; the keyboard-buffer head advanced for both Enters, so the
-    delivery check reported success for a command that never ran correctly. Read the echoed line first.
-59. **`python3 /root/vread.py [seg] [len]` (in `dosbox-test`) prints the guest text screen from guest
-    memory** - 4000 B from `0xB800`, every even byte. It works while the app runs, where `/video/text`
-    shows nothing (gotcha 6), and it is how the app's status line is read with **zero keystrokes**:
-    put `C:\MARKIT.EXE C:\SOME.MD` in C:'s `AUTOEXEC.BAT`, boot, and read the status line.
-
-### Gotchas won while fixing T1 (2026-12-01) - these cost real time
-60. **The probe was destroying its own batch.** `pexp5` phase 2 caught the exception, logged it, then
-    **fell through to `finally p.Destroy`** - the wedge pexp3 had already measured. So one faulting
-    input silently wiped every log after it, and "D03/D05-D10/T51 produced no logs" was read as "those
-    inputs also fail". They do not. **`pexp6` Halts from inside every handler and never reaches the
-    teardown: one boot now reports all 13 inputs.** A probe that falls through to a teardown after a
-    caught exception is lying about everything after its first failure.
-61. **`C:`'s FAT16 root directory FILLS UP**, and mtools then says `No directory slots` while `mcopy`
-    keeps cheerfully printing `Copying ...` for the files that did fit - a half-staged batch that looks
-    staged. Two boots lost. **`mdel -i /tmp/cpart.img "::*.LOG" "::*.HTM" "::PEX*.EXE"` before
-    staging**, and **write the cleaned `cpart.img` BACK to `322-raw.img`**: a run script that opens with
-    `dd if=$IMG of=$P` re-extracts the full directory over your cleanup otherwise.
-62. **`mdir` prints name and extension separated by SPACES, not `name.ext`**, so `grep '\.LOG'` finds
-    nothing and `mdir ::/*.LOG` reports 0 matches. Grep for `" LOG "`, delete with `mdel -i img "::*.LOG"`.
-63. **`sb.sh` takes the optimisation flags as ARGUMENTS.** `bash /root/sb.sh <dir>` builds
-    **unoptimised** (197,074 B) and is not comparable to the ledger. Always `bash /root/sb.sh <dir>
-    -O2 -Os`. It also needed `chmod +x` once.
-64. **The definitive test for "the engine emits no managed bookkeeping" is the link map, not a probe
-    surviving.** Build an engine-only driver (no TUI, no app dynamic arrays) against old and new engine
-    and `comm` the two helper lists - `/root/engonly/engonly.pas` and both builds are in `dosbox-test`.
-    Stage-2 = 77 helpers / 144,716 B; stage-3c = 64 / 136,636 B. This is what finally distinguishes
-    "removed the mechanism" from "re-rolled the layout dice".
-65. **A `Halt(0)` from inside the app leaves the screen in text mode**, so later `ECHO` markers print
-    *over* the last editor frame. Cosmetic - read the log files, not the screen.
-66. **FPC string literals may not contain literal newlines** (`Fatal: String exceeds line`) - use
-    `+ #10 +`.
-67. **`edit_file_tool` refuses a file it has not read this session, and `sed` invalidates that read.**
-    After any shell edit of a file, `read_file_lines` it again before the next `edit_file_tool`.
-68. **Never chain a doc update to a generator script with a bare newline** - if the script asserts, the
-    `git commit` on the next line still runs and commits a partial edit under a message describing the
-    whole thing. Use `&&`, and re-`grep` the file after committing.
-69. **⛔ NEVER run `mformat -C` against an existing image.** `-C` means *create*: run as a harmless-looking
-    "does mtools even work here" probe it **truncated `markit35.DSK` to 0 bytes** - the user's hand-test
-    deploy floppy. Recovered byte-identical from a backup taken minutes earlier; the Dropbox original was
-    never touched because it was the container copy that was open. Two rules follow: (a) take a
-    timestamped backup **before** any host-side write to a disk image; (b) never use a destructive-looking
-    tool as a capability probe - `mdir -i` is the probe.
-70. **`container exec <c> cat <binary> > hostfile` now yields a 0-byte file** (gotcha 43 says it works; it
-    no longer does for binary content - text still comes through). Pull binaries with
-    `container exec <c> base64 <file> > f.b64` then `base64 -D -i f.b64 -o out`; round-trip verified
-    byte-identical twice.
-
-### Gotchas won on the size pass (2026-12-01, items 1-3/5/6/8)
-71. **Pascal `+` is ALREADY left-associative - parentheses cannot change concat codegen.** T9's premise
-    was false: `(a+b)+c` and `a+b+c` produce **byte-identical objects** (24,508 B each, measured). Only
-    `s := a+b; s := s+c;` (separate assignment statements) uses the 2-operand helper. Do not re-propose
-    parenthesising anything; the only real route to unlinking `fpc_ansistr_concat_multi` is rewriting
-    every multi-way concat as sequential appends, at all 14 referencing members or nothing.
-72. **`AX=7303h` (Get Free Clusters, the RTL's extended call) returns CF-clear with ALL-ZERO fields on
-    MS-DOS 3.3** - it does not set CF for "unsupported". Treat "success" with zero geometry as
-    unsupported, or the pre-flight sees a 0-byte-free disk and refuses every export.
-73. **Answering an "Abort, Retry, Fail?" prompt with a keystroke leaks that key into the next TUI the
-    batch file launches.** Never let a probe raise INT 24h. Use `AX=19h` (Get Current Disk) instead of
-    enumerating drives - a query on an absent A:/B: is what raises the prompt.
-74. **`pgrep -x dosbox` matches ZOMBIES.** The container keeps dozens of reaped `dosbox` zombies, so
-    "is it running?" is always yes. Guard with `ps -o stat= -C dosbox | grep -qv Z`.
-75. **A FAT16 directory entry's size stays 0 until the file is CLOSED.** A 0-byte log file while a
-    program runs is NOT evidence of a hang - this mis-read cost a whole boot cycle. Confirm liveness
-    with the BIOS tick at `0040:006C` (memory read endpoint) or by watching the screen change.
-    **STRENGTHENED 2026-12-02 - closing the file is NOT sufficient; the EMULATOR has to exit
-    gracefully too.** Measured on one run of `tests/psprobe.pas`, same file, three reads:
-    guest still running -> **0 bytes**; after `pkill -9 -x dosbox` -> **0 bytes**; after
-    `pkill -TERM -x dosbox` -> **1,064 bytes, complete content**. DOSBox buffers the guest's
-    disk writes inside its own process and flushes them on a graceful exit, so **SIGKILL
-    destroys the data and leaves the directory entry sitting at size 0**.
-    **Rule: to read a file a guest wrote, send SIGTERM and wait - never SIGKILL first.**
-    Corollary, and this is the expensive part: **a 0-byte probe file is not evidence that the
-    probe crashed.** A previous session recorded a control probe as having "created a 0-byte
-    file and died before flushing, cause NOT established" - it never died, the SIGKILL ate its
-    output (reproduced here with the same probe, completing cleanly and printing its own
-    verdict). Any past conclusion that rests on a 0-byte guest-written file should be re-run
-    with SIGTERM before it is believed. Belt-and-braces: have probes print their verdict to the
-    screen as well, which needs no flush at all - that is now built into `psprobe.pas`. [MEAS 2026-12-02]
-75b. **⚠ `mlabel` with no volume-label argument goes INTERACTIVE and, on EOF, WRITES AN EMPTY LABEL - it silently damages a deploy image.** During the build-22 deploy, `mlabel -i /dos/markit35.DSK ::` (intended as a *read*) prompted `Enter the new volume label :`, got EOF, and cleared the label: the image md5 went from `f9151bb4…` to `8b61b5a3…` and `mdir -f` then reported *"Volume in drive : has no label"*. Caught only because the md5 was re-checked after every command against the image. **Rules: (a) never use `mlabel` to *read* a label - `mdir -i IMG ::` prints it on the `Volume in drive` line; (b) re-md5 the image after ANY command that touches it, before building on the assumption it is untouched; (c) if it does change, discard and re-copy from the known-good original rather than trying to repair the label in place.** `[MEAS 2026-12-02]`
-76. **`object` + `New(p, Create(args))` + `Dispose(p)` compiles for i8086**, but field/method access
-    through the typed pointer needs an explicit `^` (`p^.Parse`). `class`→`object` silently turns a
-    `p: TParser` into a **stack record**, so EVERY declaration needs `^` - miss one and it still compiles.
-77. **`X.Destroy` does NOT free the instance** - only `Free`/`Dispose` do. The old
-    `p := TParser.Create` / `p.Destroy` pair leaked the whole parser on every export (fixed in `56716d9`).
-78. **FPC folds `'abc'#195#133'def'` into ONE string constant** at compile time - no runtime concat, no
-    `fpc_ansistr_concat` in the map. This is what lets the entity blob hold raw UTF-8 bytes while the
-    `.inc` file stays pure ASCII. (Verified: `56716d9`→`4c98b0c` map diff.)
-79. **mawk (the container's awk) has no `strtonum`, no `and`, no gawk extensions; no statement
-    continuation** (a `return` split across lines is a syntax error); and `{ … }` is NOT a comment
-    inside an action block - use `#`. Run generators with `LC_ALL=C`.
-80. **dosbox-automation auth:** `Authorization: Bearer <token>` with the token read via
-    `tr -d "\n" < /root/.config/dosbox-automation/webserver/api_token`; query-param and `X-Api-Token`
-    both 401. Requests must also carry `Host: localhost`. `/api/v1/video/frame` returns **JPEG**.
-    **The token file is DELETED on a clean shutdown** and only reappears when DOSBox restarts - a missing
-    token file means "not running", not "auth broken".
-81. **`Ord(AnsiChar)` is SIGNED** - hashing bytes needs `Ord(S[k]) and $FF` or a native `-Cr` build
-    RTEs 201 on a byte ≥ 0x80.
-82. **`-Cr` range-checks a `LongWord` hash multiply.** `h := (h * 33) + LongWord(n)` promotes to `Int64`
-    and the *assignment back to* `LongWord` is range-checked, so a wrapping FNV-style hash RTEs 201 under
-    `-Cr` no matter what the code under test does. Put `{$R-}` in the **probe** (it affects only that
-    unit; separately-compiled units keep `-Cr`). **This exact artifact was mistaken for a latent
-    range-check fault in the new case-fold path and nearly blocked the session's verification - the
-    pre-change engine RTEs identically, and `CaseFold`/`CodePointToUtf8` are clean under `-Cr -Co -Ci`.**
-83. **`ppcross8086 -oNAME.EXE` (no colon).** `-o:NAME.EXE` silently produces a file literally named
-    `:NAME.EXE`. Also: `ppcross8086` needs the RTL `-Fu$RTL/rtl -Fu$RTL/rtl-console` on every
-    command line - without them it dies with `Fatal: Can't find unit system`.
-84. **Keystrokes at a guest `C>` prompt are NOT reliable even through the delivery-checked `ks.py`.**
-    Two commands merged into `DFCHECK > DFLOG.TXTCFDUMP > CFLOG.TXT` while every key reported
-    `DELIVERED` (the head advanced - gotcha 58 again). **For anything that must run, put it in
-    `AUTOEXEC.BAT` and boot.** Keystrokes *into the running app* (menu navigation, browser) worked
-    first-try throughout, so the flakiness is at the COMMAND.COM line-edit level specifically.
-
-85. **In the LARGE model a typed pointer is NEAR: `pw := Ptr(seg,ofs); pw^ := x` writes DS (DGROUP), not
-    the segment named.** A stack-canary probe did exactly this - it "filled the stack" and instead
-    overwrote the low 16 KB of the data segment, and the export then failed with an engine exception that
-    looked like a product bug. Use `Mem[seg:ofs]` / `MemW[seg:ofs]` for absolute addresses (note the
-    **colon** - `MemW[seg,ofs]` is a syntax error), or a `{$F+}` far pointer type. Signature of this
-    class of bug: the program survives, and a later feature that reads a table dies.
-86. **A stack canary must cover offset 0, and interrupts make the reading conservative.**
-    `while ofs >= 2 do ... Dec(ofs,2)` never writes offset 0, so a scan starting at 0 reported "16,294 of
-    16,384 bytes used" - pure artifact. Start the scan at 2. Interrupt frames land just below SP, i.e.
-    shallower than the app's deepest frame, so they can only over-estimate. And the probe's own logging
-    call is ~380 B deep: subtract that floor, do not report it as app stack usage.
-87. **`mdel` prompts before deleting and reads the answers from the piped script**, swallowing every
-    later line - a staging script silently did nothing after the `mdel`. Always `mdel ... </dev/null`.
-    Same failure family as gotcha 68.
-88. **`mcopy` refuses to overwrite an existing file and prints nothing** (AUTOEXEC.BAT was left at 1 byte
-    twice, and the run looked staged). Use `mcopy -o`. And **every** mtools command needs `-i <image>`;
-    without it the failure is `Drive '::' not supported`.
-89. **There is no `MEM.COM` on the guest C:, and `CHKDSK` on the 32 MB FAT16 image takes over 60 s** - it
-    ate a whole boot cycle sitting in `AUTOEXEC.BAT`. Get RAM size from the BIOS word `0040:0013` via the
-    memory-read API (no code needed; it reads 640 KB) and free memory from `MemAvail` inside the program.
-    Never put `CHKDSK` in a batch file that other steps depend on.
-90. **Native heap introspection is a dead end for "did the RTL copy this string"** - `heaptrc`'s
-    `GetFPCHeapStatus` has different field names than expected, its leak report prints nothing for a
-    string finalised at unit exit, and `GetHeapStatus` will not compile. **Measure on the target
-    instead**: build one source twice, the second time with the table's initializer emptied
-    (`ENT_DATA: string = '';`), and diff `MemAvail` at the first line of `main`. That isolates the copy
-    exactly, including allocator overhead, for one boot. This A/B is the reusable pattern for any
-    "is this table being copied at startup?" question.
-91. **`-al` (asm listing) does not work in this container** - it fails with `Util wlib not found`, and
-    installing binutils is not permitted. Read the **map** instead: a typed-const `string` appears as a
-    4-byte pointer symbol plus a separate `_$UNIT$_LdN$strlab` RODATA blob of the literal's size, which
-    is the fingerprint of the startup copy. Also `-oNAME.EXE` takes no space (gotcha 83).
-92. **Do not write a patcher that string-patches another patcher.** Three edits silently did nothing
-    because the inner file stores `\'` escapes the outer search string did not contain, and an assert
-    that fired *before* the write left the old source in place - so the rebuild "succeeded" and changed
-    nothing. Verify the generated file (grep for the new text), never the patcher's exit code. Two
-    off-by-one bugs in the same instrument (a fill loop that skipped offset 0, and `Copy(s,4,..)` on a
-    `/EX=name` switch whose value starts at 5) each cost a full boot cycle for the same reason: the
-    probe reported a plausible number instead of the intended one.
-
-93. **⛔ A control that changes two things measures nothing. This is how a wrong "18.6 KB" finding got
-    published.** The claim "the entity blob is copied to the heap at start-up" was "proved" by building
-    the same source with the initializer emptied and diffing `MemAvail` (+18,608 B). But emptying the
-    initializer ALSO deletes the 18,604-byte static literal from the image, and a smaller load block
-    raises `MemAvail` by exactly that much - so the control measured the image shrink, not the copy. The
-    correct control keeps the bytes and changes only the mechanism (`string` -> `PChar`): that moved
-    `MemAvail` by **48 B**. Before recording any "X costs N bytes" figure, ask *what else did the control
-    change?* and check the arithmetic against the map (see gotcha 94).
-94. **A typed-const `string` in FPC is stored as a COMPLETE AnsiString in RODATA - header, chars and NUL
-    - with the 4-byte symbol pointing straight at it. There is no start-up copy.** The test is arithmetic:
-    if the RODATA blob's size equals `Length(S) + 9` (8-byte refcount+length header, +1 NUL), the image
-    already IS the AnsiString. For `ENT_DATA`: 18,595 + 9 = 18,604 = the map's blob exactly. Do not read
-    "4-byte symbol + separate RODATA blob" as evidence of a copy - that is what a *zero-copy* typed const
-    looks like in a map.
-95. **`tools/gen_entities.awk` only parses `ENT_DATA: string`.** Changing that declaration to `PChar`
-    makes it print `gen_entities: expected exactly one ENT_DATA line, saw 0` and take the entity
-    decode-parity harness with it - which is the gate that proves 2,125 entities survive a regeneration.
-    Any change to that declaration MUST come with a generator fix, or the data's safety net is gone.
-96. **Splitting a multi-statement expression across lines inside a single-statement `if`/`else` silently
-    changes control flow.** Turning `else if cond then a := b + c + d;` into four bare statements makes
-    three of them run **unconditionally** - the compiler says nothing. Caught by re-reading, not by the
-    build. Always wrap a multi-statement replacement in `begin..end`. This is how the sequential-appends
-    pass nearly shipped `NormPath`/`GoIntoDir`/`Fix83Name`/`CloseBrowser` running on every call.
-97. **`grep "Example 210" tests/spec.txt` finds nothing - `spec.txt` carries no `Example NNN` markers.**
-    Example numbers are **positional in `tests/spec_data.inc`**, so any to-do that says "must pass example
-    N" cannot be checked by grepping. Look it up by position, or gate on the 652/652 suite instead.
-98. **`label` is a reserved word in FPC** - a `const label: string` parameter fails with `Syntax error,
-    "identifier" expected but "LABEL" found`. Use `ALabel` (the codebase already does: `FindRef(ALabel)`).
-99. **The map is the only proof that a helper unlinked; source greps are not sufficient.** Rewriting
-    `a + b + c` as appends does not work if any intermediate is still multi-operand - `s := s + ' tp' +
-    TenthStr(x)` still calls `concat_multi`. Gate on `grep -c "fpc_ansistr_concat_multi" MARKIT.map` == 0.
-    Same test proved `READBUF` and `TRYLINKREFDEF` gone (3 references -> 0 in both cases).
-100. **A line-number-based `sed`/`awk` splice is only valid against the file as it was read.** After any
-    earlier splice in the same file the numbers are wrong and a later splice silently eats a neighbouring
-    function's header. Recompute ranges per splice, print the seam lines before writing, and diff the
-    function inventory (`grep -oE "^function T[A-Za-z]+\.[A-Za-z]+" | sort`) before and after.
-101. **652/652 is not proof of identical behaviour - it is proof of spec conformance, which is a subset.**
-    Two independent copies of a grammar can disagree everywhere the spec has no example and stay green.
-    The link-reference parsers drifted exactly there (bare-destination parentheses). The gate that caught
-    it was a differential corpus: render N synthetic cases through the engine and compare the whole output
-    byte-for-byte against a saved golden file. **Extend the corpus before refactoring, never after** -
-    adding the CDATA-in-label cases before the HTML-grammar merge is what made that merge checkable.
-
-102. **Green native gates are not evidence that the target is fine - and a "broken" guest file from a
-    previous session is not evidence that it is broken.** A whole session chased an "entity-table
-    corruption on target" that **did not exist**: the file that looked corrupted was a
-    **stale-cluster readback** (gotcha 22), and the reference it was compared against was itself wrong
-    (missing a trailing newline). The engine blob is byte-identical native↔i8086 and a cross-arch
-    probe prints byte-identical output on both. **Protocol before believing any target corruption:
-    extract again under a FRESH filename, re-run, and only then compare.** The same session then
-    found a bug that *was* real and *did* ship - so the lesson is *verify in both directions*, not
-    "the guest is always lying".
-103. **`MaxAvail` on i8086 lies.** It printed **negative** at application start-up, and LongInt values
-    collapsed non-monotonically as chunks were taken. Use it for a **trend**, never as the truth about
-    free memory; get the truth from `MemAvail` at a fixed point and from whether `GetMem` returned nil.
-104. **A cliff at a count near 2ⁿ is an allocation-shape signature, not a data signature.** The T28
-    bug appeared between 2,049 and 2,050 *lines* in documents whose byte size was irrelevant - which is
-    exactly what a geometric x2 grower asking for one contiguous 24,576-byte block looks like. When a
-    threshold is suspiciously close to a power of two, look at the growable arrays before you look at
-    the parser.
-105. **`container exec` cannot untar macOS-made archives** (gotcha 1 again, hit again): GNU tar in the
-    container fails on Apple xattrs with `Cannot open: Function not implemented`. **Push files
-    individually** with `container exec -i <c> bash -c "cat > /abs/path" < file`.
-106. **A skill's known-bad list can itself be the thing carrying the error.** Two of the three wrong
-    claims found in the retrocomputing skills on 2026-12-02 sat inside their *"do not repeat these
-    errors"* sections, phrased as verified corrections **with citations** - and one (the
-    `pc-video-adapters` attribute byte) contradicted RBIL Table 00014 **vendored in that same skill's
-    own `data/` folder**. The third was tagged `[MEAS]` on a probe that had simply been miscalculated
-    (INT 21h/36h). **A citation inside a skill is a claim, not a verification.** Before acting on a
-    bit layout, register field or interrupt identity: find a **second independent source** or
-    **measure**, and check whether the skill's own data files already disagree with its prose. When
-    correcting, keep the bad string quoted inside an explicit "WRONG - never use this" frame, so the
-    guard survives the fix.
-    **Update same day: two more wrong claims were found, and the error class is wider than known-bad
-    lists.** They sat in `msdos-programming`'s **pre-digested INT 21h table** (4Eh "AL=attributes"
-    - the mask is CX; "1Ah Set DTA (ES:BX)" - Set takes DS:DX, ES:BX is only the 2Fh return). So the
-    risk is **any summary prose, and a table row most of all**: a table row is exactly what an agent
-    copies verbatim without reading the caveats above it, and it is too short to carry its own
-    qualifiers. Both were caught only because the code being checked against them disagreed - which is
-    the general rule: **when a skill and working measured code disagree, trust the measurement and go
-    re-read the primary source**, because the disagreement is the signal either way.
-107. **The container cannot inject MODIFIER keys - only plain text.** `POST /api/v1/input/key` returns
-    **404** on this DOSBox-X build (tested with `f10`, `F10`, `tab`, `shift+tab`, `lshift+tab`); the only
-    working input channel is `/input/type` (what `/root/dostype.py` uses), which delivers literal
-    characters and nothing else. **Consequence: no keyboard behaviour that needs Alt, Ctrl, Shift or a
-    named key can be verified in the container at all** - that includes Shift+Tab, every `Alt+<letter>`,
-    F10, and Ctrl-C. Do not conclude "the fix does not work" from a container test that appears to do
-    nothing; the keystroke never arrived. Plain-text typing DOES work and is a good smoke test that the
-    app consumes input and is not wedged. Anything needing a modifier belongs on the Batch 9 hardware
-    pass. `[MEAS 2026-12-02]`
-108. **`pkill -f dosbox` inside `container exec dosbox-test ...` kills your own shell** (exit 143): the
-    pattern matches the `container exec` command line itself, which contains the container name. Kill by
-    PID from `ps -eo pid,stat,comm`, and remember that the old `Z`-state dosbox/x11vnc entries are
-    harmless zombies from earlier sessions - only `S`/`R` rows are live. `[MEAS 2026-12-02]`
-109. **Never build a floppy image with `mkfs.fat` defaults - DOS 3.3 cannot read it.** `mkfs.fat 4.2`
-    on a 1,474,560 B image defaults to **sectors/cluster 2, root entries 32, FAT size 5**, which is
-    *legal* FAT12 and which **mtools reads back perfectly** - so every host-side check passes - but real
-    DOS 3.3 mis-reads the file data and COMMAND.COM reports **"Error in EXE file"**. The user hit this on
-    a real VM. **Always format to the blessed geometry that `markit35.DSK` uses and DIFF the BPB against
-    it: `bps 512 · spc 1 · reserved 1 · nfats 2 · rootent 224 · totsec 2880 · media 0xF0 · secsperfat 9
-    · spt 18 · heads 2 · hidden 0`**, i.e. `mkfs.fat -F 12 -s 1 -r 224`. (`-S 2` is a trap: it means
-    "sector size as a power of two", so it aborts with `Bad logical sector size : 2` and leaves a
-    **zeroed** image behind - check the BPB is not all zeros.) **The verification standard for any disk
-    image is: boot DOS and RUN the program off it.** An mtools round-trip only proves mtools agrees with
-    itself. `[MEAS 2026-12-02: bad image md5 a3d7d287…, fixed image md5 84238238…, runs from A:]`
-110. **The tool pipeline redacts shell command substitutions that read the DOSBox API token file** -
-    `$(cat …/api_token)` and `$(tr -d "\n" < …/api_token)` both arrive in the container as `***`, so the
-    script dies with `syntax error near unexpected token ')'`. **Read the token from inside a Python
-    helper instead** (`/root/b1scr.py` pattern: `open(path).read().strip()`), which passes through
-    untouched. `[MEAS 2026-12-02]`
-111. **An out-of-memory RAISE CANNOT BE DELIVERED on an exhausted heap, so no `except` can save an
-    export from it.** Raising allocates the exception object and its message; when the heap is gone that
-    allocation fails too, and the process ends **without running any `except`, any `finally`, or any
-    cleanup of ours**. Proved in-guest, not reasoned: `ExportHtml` had a net around the parse and the
-    hook had its own `on E: TObject` net on top of it, and a 2,050-line export still died with neither
-    handler running (the probe log stayed at `L`, the `finally` never wrote its `E`). Two consequences
-    that must shape every future fix: **(a)** never rely on catching OOM - the design must not need
-    cleanup after it (this is why `ExportHtml` now **parses before it creates** the output file: nothing
-    to erase, nothing to truncate); **(b)** the real cure is always *lowering the peak*, i.e. Batch 4.
-    `[MEAS 2026-12-02]`
-112. **`MaxAvail` is useless as a pre-flight on this target - it under-reports wildly and goes negative.**
-    It reported **7,924 B free on a heap that then satisfied a 22,539-byte allocation**, and **-18,508**
-    while exporting a 30 KB document. So a `MaxAvail`-based refusal would reject documents that export
-    fine. Do not add one; do not trust it for anything except a rough trend, and never print it as if it
-    were a limit (it is the same instrument that gotcha 103 already flagged). `[MEAS 2026-12-02]`
-113. **A probe build moves the memory cliff it is measuring.** Adding `on E: Exception`/`on E: TObject`
-    to a test hook pulls in the exception family (~3.8 KB), which is 3.8 KB less heap, and the
-    2,048-line document that exports fine in the shipped shape **died** in that probe. Keep diagnostic
-    hooks to the smallest possible footprint (bare `except`, no class names), and re-measure the cliff
-    with the leanest probe before believing a boundary. Also: **DOS 3.3's `COMMAND.COM` has no
-    `%ERRORLEVEL%`** - it expands to nothing, so `ECHO RC=%ERRORLEVEL%` in `AUTOEXEC.BAT` records
-    nothing; use the exit-code channel another way or not at all. `[MEAS 2026-12-02]`
-114. **A contiguous text buffer makes every keystroke O(document) - measured 63x slower than
-    `array of string` on the target.** Inserting one character at the start of a 2,000-line / 20 KB
-    document cost **11.0 ms** with `Lines[]` and **691.7 ms** with the flat buffer + offset index, on the
-    same boot, same hook, alternating builds. The cost is `SetLength` + tail `Move` + a scan of every
-    index entry after the edit, and it is inherent to the layout, not to the implementation. **Editing
-    latency must be measured on a mid-document insert, not only at the end of the document** - the same
-    refactor was *faster* at end-of-document insert (5.5 ms vs 13.7 ms) and a benchmark placed there would
-    have passed and shipped a 63x regression. Repaint cost is the one thing a flat buffer genuinely
-    helps: full `DrawTextArea` was unchanged (192.2 ms vs 189.4 ms), because zero-copy rendering was
-    already achieved through `LinePtr`/`LineLen`. `[MEAS 2026-12-02]`
-115. **`mcopy` silently refuses to overwrite an existing guest file without `-o`.** Restoring
-    `AUTOEXEC.BAT` after a ladder run appeared to succeed and left the 1,753-byte ladder version in place;
-    only the missing `echo` after `&&` revealed it. Always pass `-o` and then **verify the byte count**
-    with `mdir` - the guest boots either way, so a stale ladder `AUTOEXEC.BAT` is invisible until it
-    corrupts the next measurement. `[MEAS 2026-12-02]`
-116. **A 16-bit SIGNED `Integer` compared against a constant above 32,767 is the recurring bug family on
-    this target, and the i8086 build log names every instance of it for free.** Three found so far, all
-    invisible natively (native `Integer` is 32-bit): `IsPunctOrSymbolCP(cp: Integer)` - 177 of 334 ranges
-    compiled away, 4,453 code points answering wrong (FIXED, Batch 7a); `WaitTick`'s `i > 60000` - the
-    anti-hang bound was ALWAYS FALSE, so a stuck timer-0 counter spun forever, contradicting its own
-    comment (FIXED, 0 bytes); and the T5 case-fold table literals silently wrapping. **The detector is
-    the warning `Comparison might be always false due to range of constant and expression`: grep for it
-    on every i8086 build and keep the count at ZERO.** It went 307 → 1 → 0 across Batch 7a and the
-    `WaitTick` fix, and that count is better evidence than any probe. Corollary: **never suppress a
-    warning in this project** - the log is an instrument, not noise. Which is why the nested-comment
-    warnings in `cmarkutil.pas` and `cmark.pas` were worth fixing for 0 bytes each. **Current state of
-    the i8086 app build (2026-12-02): `Comparison might be always false` = 0, `Comment level` = 0, total
-    warnings = 3**, all three being `use extended syntax of NEW and DISPOSE for instances of objects`.
-    Those 3 are LEFT DELIBERATELY: hand-managed `New`/`Dispose` is what keeps managed bookkeeping off
-    the document path, which is the thing that fixed T1 - converting them is a behaviour change on the
-    fault path in exchange for a style suggestion. Both comment-level warnings were regex quantifiers
-    (`{1,31}`, `{0,61}`) written with literal braces inside brace-delimited comments; if you ever want
-    to write a quantifier in a comment, write it in words. `[MEAS 2026-12-02]`
-117. **When the compiler says a correct program is BIGGER, check whether the data wants to be a table
-    before paying.** The +9,120 B price tag on T25 was accepted as "the cost of correctness" for a day
-    and was actually the cost of one *shape*: widening a parameter re-materialises ~668 comparisons the
-    optimiser had deleted. Re-encoding the same 334 ranges as a sorted table + binary search cost
-    **−108 B app** instead, and is ~35x fewer comparisons per call. The general form: a long generated
-    comparison chain is data pretending to be code; on a 16-bit target that trade usually runs the other
-    way. **But note the trade it does make** - the table is 2,004 B of RODATA and **RODATA is in DGROUP**,
-    so it bought binary size with conventional RAM (+2,004 B DGROUP). Price both columns. `[MEAS 2026-12-02]`
-    **FOLLOW-ON, 2026-12-02 (Batch 7c) - and this is the sharper lesson: before you ACCEPT a trade between
-    the two columns, check whether the trade is even real.** The +2,004 B DGROUP was priced as the
-    unavoidable price of the table shape. It was not unavoidable; it was the price of a **lazy encoding**.
-    The starts were `LongInt` because the values are code points, but the highest is 129,940 and **no range
-    straddles U+10000**, so a `Word` plus a page bias holds every one of them. Re-encoding as page-biased
-    Words took **648 B off the binary AND 664 B off DGROUP** - both columns down, no trade at all, and the
-    hot loop got *faster* because a start now loads in one instruction instead of two. So when you have
-    decided "correctness costs N bytes of DGROUP", ask a second question: **does the data actually need the
-    width I gave it, or is it wide because the natural Pascal type is wide?** Two rules that came out of
-    it: (a) bound the data before choosing the type - let the generator PROVE the bound and refuse to write
-    if it breaks (`tools/gen_punctsym.awk` asserts no straddle, page-1-is-a-tail, and every biased start
-    fits a Word); (b) do not chase the last few hundred bytes into bit-packing - the 8086 has **no barrel
-    shifter**, so unpacking a shifted field is a multi-iteration loop in the hot path, which is how you
-    save 300 B and lose more than you saved in wall-clock time.
-118. **⛔ REDUCING THE ENTITY SET BELOW 2,125 IS NOT AVAILABLE, AND 652/652 CANNOT BE USED AS EVIDENCE
-    ABOUT IT.** CommonMark §2.5 defines the valid entity set by reference: "`&` + any of the valid HTML5
-    entity names + `;` … `html.spec.whatwg.org/entities.json` is used as an authoritative source". Ship a
-    subset and a valid entity renders as literal text where the spec requires the character - a
-    conformance failure, not a tradeoff, and "CommonMark only" is a locked decision. **The trap: our whole
-    suite exercises only 17 entity names, of which 4 are output-side auto-escapes and 2 are negative
-    cases, so 11 real input entities are tested out of 2,125. We could delete 2,114 of them and stay
-    652/652 green.** The 11 we do test are deliberately exotic (`&HilbertSpace;`,
-    `&ClockwiseContourIntegral;`, `&DifferentialD;`, `&ngE;`), so a "keep the common ones" subset would
-    have to be curated backwards from the spec examples to keep the gate green. **User decision
-    2026-12-02: keep all 2,125 permanently; do not re-propose a subset.** `[MEAS 2026-12-02]`
-119. **⛔ THE KEYSTROKE "RELIABLE CEILING" WAS NEVER A CEILING - THREE UNRELATED BUGS WERE WEARING ONE
-    COSTUME, AND THE FIX IS "USE key code", NOT "TYPE SLOWER".** This project spent sessions typing at
-    0.25 s (4 cps) on a number that measured exactly two points and misattributed the cause. Re-measured
-    2026-12-02 on the 4.77 MHz floor with `tools/vmprobes/keyrate.pas`, scored by **byte-diffing the file
-    the guest itself wrote** (never by reading hex off a screenshot - that is how wrong conclusions survive):
-    per-character **`key code`** delivered **264/264 and 132/132 bytes exactly at ~54 cps**, and 35/35
-    byte-exact at 0.25, 0.15, 0.10, 0.05, 0.02 and **zero** delay. The probe's backlog flag was **0 in
-    every burst** and late arrivals **0** - **the 16-deep BIOS ring never filled, so "the 8088 keyboard
-    ring overflows and drops silently" was simply false.** The three real causes: **(a)** one `keystroke`
-    call carrying a whole string loses ~70 % of it **at any rate** (15→7, 42→12) - that was `tygsys`, and
-    it looked rate-related only because the surviving tests were the per-character ones; **(b)** `keystroke`
-    on a digit or `.` emits a **keypad** key, which with NumLock off is an extended key, so INT 16h AH=00h
-    returns **ASCII `$00`** - a translation fault, identical at 0.25 s and 0.10 s; **(c)** a harness bug -
-    Ctrl-Z is **key code 6**, and 44 is **`/`**, so the "stop key" had been Ctrl-`/` and ended nothing.
-    **The general lesson: when a limit is attributed to the slowest hardware, measure the hardware before
-    accepting it.** The probe distinguishes the failure modes directly - backlog > 0 means the guest fell
-    behind (fix the consumer), backlog = 0 with a short count means the host never delivered (fix the
-    sender). Opposite fixes; the old single number could not tell them apart. `[MEAS 2026-12-02]`
-120. **A probe that exits after one measurement makes a sweep cost N launches, and that hides the result
-    in the harness budget.** The first KEYRATE consumed one burst and quit; a 10-point rate sweep would
-    have spent most of its wall time on 14 s floppy launches, so the sweep would have been cut short and
-    the "ceiling" would again have been an under-measurement. v2 stays resident: **Ctrl-Z ends a burst and
-    reports it, Ctrl-] summarises and quits**, so a whole sweep is one launch and the result fits on one
-    screen. Related trap: sending the stop key **three times** for reliability appends two spurious empty
-    bursts - harmless for counts, but it means the record separator `$00` is ambiguous when a burst also
-    contains `$00` (which the digit fault produces), so parse bursts by *count*, not by splitting on `$00`.
-    `[MEAS 2026-12-02]`
-
-
-1. **GNU `tar` is broken under Rosetta-in-container** (ENOSYS) — extract with Python `tarfile`
-   (`filter="fully_trusted"`) or on the host. `apt`/coreutils/Python are fine.
-2. **Webserver binds `127.0.0.1`** — set `webserver_bind_address = 0.0.0.0` **and**
-   `webserver_allow_remote = on` in `[webserver]`. **Requests must carry `Host: localhost`** (the
-   container IP or `127.0.0.1:8386` returns `Forbidden`), and **the API token is regenerated on every
-   DOSBox start** — re-read it after restarting.
-3. **`container commit`/`container export` are BROKEN** here (exporter chokes on the sparse 550 GB
-   `rootfs.ext4`) — use the COW-clone file swap.
-4. **Stale X11 locks persist** across stops; `start-stack.sh` clears `/tmp/.X99-lock` and
-   `/tmp/.X11-unix/X99` first. After `container start` only `sleep infinity` runs — start the GUI
-   stack explicitly. `start-stack.sh` can falsely report "already running" when only **zombies**
-   remain (PID 1 is `sleep`, which never reaps): check
-   `ps -eo pid,stat,comm | grep -w dosbox | grep -v Z`; if none are live, start DOSBox directly.
-   **Never two DOSBox instances** (symptoms: `Unauthorized`, empty API replies). Clean up with
-   `pkill -9 -x dosbox` — **never `-f`**, which kills your own exec session. A `kill -9`'d dead
-   DOSBox leaves an unreaped ZOMBIE that still shows high `%CPU`; it is harmless but looks like a
-   second instance, so expect zombie rows.
-5. **Boot can stall at "Booting from drive C…"** on the first try after a fresh stack start: clean
-   shutdown → start-stack → mount → boot. Confirm with the PNG frame.
-6. **Read app state from guest memory, not screenshots.** `GET /api/v1/video/frame` returns **JPEG**
-   (starts `FF D8 FF E0`), not PNG — save it as `.jpg` and upscale that (the old "strip to `\x89PNG`"
-   recipe produced a 1-byte file). `GET /api/v1/video/text` (and `screen.sh`) **show nothing while the
-   app runs** — the app writes directly to video memory. Better: `GET /api/v1/memory/<seg>/<ofs>/<len>`
-   returns **raw bytes**, accepts hex or decimal — read 4000 bytes from `0xB800` (colour) or `0xB000`
-   (mono) and take every even byte. That is a text terminal with no GPU and no vision calls.
-   Frame is 720×400; `?mode=raw` gives the native framebuffer. `/video/text` can lag the frame by 1–2 s.
-7. **This DOSBox does not reproduce real adapter rendering faithfully — unreliable for display work;
-   the real 86Box VM is ground truth.** Measured: mode 3 renders attribute nibbles swapped vs the
-   standard convention on the default machine type but both swapped and unswapped identically under
-   `machine=cga`; mode-7 reverse video renders on `svga_s3` but not on `machine=hercules`.
-   **Never "fix" display attributes to look right in this DOSBox** — that has broken real hardware.
-   Adapter switching for the emulator: append `[dos] machine=cga|hercules|svga_s3` to the conf (back it
-   up first — `/root/dosbox-conf-backup.txt`). This is the **container's** DOSBox conf, never an 86Box config.
-8. **Test binaries need 8.3 names** on DOS 3.3. DOS 3.3 has **no `MEM` command**; `dir /p` and `more`
-   swallow injected keystrokes — use plain `dir`. **A program that prints and exits beats one that
-   waits for a key.**
-9. **The input API lies: it returns `200 {"events_scheduled":N}` and silently drops the keystroke**
-   (~50% drop rate even 2–3 s apart; an `alt+<letter>` combo reliably wedges it into persistent **409**).
-   `POST /api/v1/input/*` also returns 409 while a previous burst drains, and a rejected keystroke is
-   lost. **Never assume a key landed** — verify by reading the **BIOS keyboard-buffer head at
-   `0040:001A`** before and after; if it did not advance the guest never received it. Use `/root/ks.py`.
-10. **`0040:001A` head/tail is also the hang detector.** head advanced + tail caught up → consumed.
-    **head frozen across retries → the guest is wedged** (a hung app never services the keyboard
-    controller). This is how the export hang was confirmed, and it beats reading the screen.
-    **A wedged guest swallows typed commands into the hung app, not `COMMAND.COM`** — a "successful"
-    relaunch may just be the old frozen screen. **Reboot before every test run.**
-11. **Injected keys DO reach a running app** (re-tested: `esc` exited cleanly and the text API then
-    showed `A>`). Two earlier "keys ignored" reports were the app frozen inside a test-only probe.
-    So the container is a valid fast loop for the TUI **with delivery-checked keystrokes**.
-    **A pager left open swallows your next typed command** — send a key to clear it, then re-issue.
-    `doskey.py` alone cannot tell a dropped key from an ignored one; `dostype.py` appends Enter and
-    can execute the highlighted menu item. **Shift+Tab reverse-walk does not work here** (arrives as
-    an extended code and is ignored); Tab-forward works.
-12. **Headless DOSBox's CON device fails.** A program that `WriteLn`s to stdout dies after ~a dozen
-    lines with `General Failure error reading device CON` / `Abort, Retry, Ignore, Fail?` and waits for
-    a key. **Probe programs must log to a FILE on C:** (`Rewrite`/`Append` + `WriteLn` + `Close` per
-    line) — reliable, and readable host-side with `mtype`. "stdout of a short-lived .EXE is visible at
-    the prompt" is **only true for short output**.
-13. **⚠ Do NOT hand-roll INT 21h AH=36H (free disk space) via `Intr()` — the numbers come back wrong.**
-    Measured on a 360 KB disk with 8,192 B free: `CX=512 BX=2790 DX=2847`, product **−228,084,736**; for
-    a non-existent D: it returned A:'s values instead of `AX=FFFF`. The RTL's **`DiskFree`** (system
-    unit, no SysUtils) measured it correctly. Two traps: `DiskFree` takes a **Byte drive NUMBER where
-    0 = default, 1 = A:, 2 = B:** (our internal 0-based number is `d + 1`) and returns **−1** for an
-    unknown drive. Generalise: on 16-bit, prefer the RTL over hand-rolled register arithmetic, and
-    never trust a product of three 16-bit registers.
-14. **A full disk on DOS 3.3 produces DOS's own `Abort, Retry, Fail?` drawn over the app, then the app
-    waits for a key.** The app installs **no INT 24h handler** (the only hook in the app is the INT 1Bh
-    break guard - see the interrupt-hooking constraint under *Decisions (locked)*) —
-    which is exactly why export **pre-flights free space**: DOS 3.3 has no "disk full" INT 21h error to
-    catch (MS-DOS 3.3 PG Table 1.15 lists 1..35, 36..49 Reserved; code 39 is DOS 4.0+ extended-error only).
-15. **A: is fine for READING but writes are ERRATIC, not reliably write-protected** — a probe write once
-    landed on the mounted image and survived onto the user's hand-test floppy. Never write to A: in tests.
-16. **`POST /api/v1/drive/swap {"drive":"A","image":"/abs/path"}` swaps A:'s image at RUNTIME** — put
-    throwaway binaries on a fresh 1.44 MB image and swap it in, which removes the whole
-    shutdown→`dd`/`mcopy`→`dd`→restart cycle (~90 s/run). Only the image being swapped in must not be open.
-    **An empty B: with A: unmounted causes an infinite "Insert diskette… strike any key" loop**, only
-    recoverable by rebooting DOSBox — never switch to an absent drive in a script.
-17. **Frame captures via `container exec … cat f.png > local.png` get banner junk prepended** — strip
-    everything before the magic bytes.
-18. **An empty filename binds a `TextFile` to CON, with NO error.** `Assign(f,'')` + `Rewrite` succeeds
-    (`IoResult=0`) and writes to the screen; `Reset` succeeds and the first `ReadLn`/`Eof` **blocks
-    forever on the keyboard**. `{$I-}` does not help — there is no error to read. This fakes a "hang"
-    and eats injected keystrokes as file input. **Reject an empty path before `Assign`.** (Was written
-    up under *OPEN BUG*; that write-up was pruned as irrelevant to T1 - the landmine itself stands.)
-19. **`dosbox-p2`** — the isolated second container (API on host **8387**). See the dedicated
-    *Second container `dosbox-p2`* section for everything: layout, the C: staging dance, and the
-    zero-typing run loop. (Historical note: it was cloned before `ks.py`/`doskey.py`/`doslowsype.py`
-    existed, so those had to be copied over from `dosbox-test`; they are there now.)
-20. **`printf` MANGLES batch files - this manufactured a fake bug.** `printf "b:\u1.md"` reads `\u1` as
-    a Unicode escape and emits `b:^A.md`, so the program got a garbage path, `ReadFileAll` failed
-    ("Open failed"), and the app exported an **empty** document - which a previous session recorded as a
-    size-dependent engine crash in ordered lists. **Write `.BAT` files with a heredoc + `sed 's/$/\r/'`
-    (or base64), never `printf`.** Always confirm the argument arrived: log `curfile=` and `nlines=`.
-21. **A crashed process LOSES ITS OWN LOG WRITES.** Append+close-per-line survives, but a hard death
-    truncates the file and you draw false conclusions from it. **Detect the fault and `Halt(0)`
-    explicitly** so the log flushes - that is what finally made the trace trustworthy.
-22. **Reading an EXISTING file out of a mounted image returns a STALE snapshot** - mtools sees old
-    clusters even after a clean emulator shutdown. **Write each run's trace to a FRESH filename** (new
-    files read back correctly); `copy tr.log t1.log` after each run works.
-23. **`GET /api/v1/memory/...` and `/video/text` can return data from a PREVIOUS boot.** A supposedly
-    "crash-surviving BDA trace channel" read this way reported identical values across boots, and the
-    screen showed a batch that had already exited. Treat memory/video reads as untrusted; **files are the
-    only reliable channel.** `GET /api/v1/memory/0x40/0x6C/2` (BIOS tick) does read live - use it to tell
-    "wedged" from "still running" (18.2 ticks/s).
-24. **Unquoted heredocs silently eat `$`-prefixed trace codes** (`$49` -> empty), corrupting instrumented
-    sources. Always `<<'EOF'`. `container exec -i dosbox-p2 bash -s <<'OUTER'` with an inner `<<'PY'`
-    works, but `exec -i` itself is flaky (once returned exit 7 having run nothing) - prefer `bash -lc`
-    with a **base64** payload for anything containing backslashes or `$`.
-25. **DOS 3.3 has no `%ERRORLEVEL%`** (DOS 4+); use `IF ERRORLEVEL n`. For typing into the guest,
-    `doslowsype.py "text" 8` + `doskey.py enter` is reliable where `dostype.py` intermittently returns
-    `HTTP 409` and silently drops the whole command - and a dropped command looks exactly like a program
-    that produced no output, so **always confirm the run actually happened** via a fresh marker file.
-26. **The `/dos/tl*.DSK` floppies read back `General Failure error reading drive B` in-guest** even
-    though their BPBs are byte-identical to a known-good image and mtools reads them fine. **Do not
-    debug the floppy - stage probes on C:** (the `322-raw.img` dd dance). The `catch` probe lost a whole
-    run this way because it still read `b:\t01.md`; retargeting it to `c:\t` is what finally produced data.
-27. **`dosbox-p2` boots with zero keystrokes** - its DOSBox conf `[autoexec]` mounts C:/B: and runs
-    `boot -l c`; wait ~24 s and check `/video/text` for `C>`. Conf backup:
-    `/root/dosbox-conf-backup.txt`. Full run loop: *Second container `dosbox-p2`* section.
-28. **A `.BAT` invoked with arguments gives the program an empty `ParamStr(1)`**; `Assign` then binds the
-    file to **CON** and `Reset` blocks forever (see gotcha 18). Also: **FPC's runtime-error text goes to
-    the console, not stderr - `2>` captures nothing.**
-29. **DOS 3.3 honours only ONE redirection per command**: `prog > f 2> g` silently drops the first.
-30. **Exceptions DO work on i8086, but only if `SysUtils` is linked** - a bare `try` fails with
-36. **`run_python`'s sandbox cannot run host compilers** — it is an in-memory filesystem with no host
-    access, so `subprocess` on `/opt/homebrew/bin/fpc` can never work. Use it for **text patching
-    only** (it is excellent at that, and it structurally cannot corrupt the repo); do build/test loops
-    in `shell_command`. Wasting three round-trips rediscovering this is a recorded loss.
-37. **Never hand-quote `sed -i` through `container exec bash -lc '…'`.** The nested quoting silently
-    ate `$V` and the backslashes and produced `LOGNAME = 'c:\.log'` — a wrong log path, silently.
-    **Write the commands to a file and pipe them in**: `container exec -i dosbox-p2 bash -s <
-    script.sh`, using a **quoted** heredoc inside. Inner `python3 - <<'PY'` heredocs work fine at that
-    level, and are the reliable way to edit a file inside the container.
-38. **`/video/text` goes blank or returns garbage while a probe runs** — it showed only `C>E` long
-    after the batch had moved on, and once returned mojibake. **Log files are the only trustworthy
-    channel.** Use the screen solely for the `ECHO RAN En` markers; read the logs after a graceful
-    shutdown (gotcha 22). **`mdel` the log names on C: before every staging pass** or you read the
-    previous run's file.
-39. **Probe observer effect is severe here.** Adding health checks *inside* `Parse`'s loop moved the
-    failure (E5 failed at k=16; E6, four checks deeper, hung at k=8) because the checks and their
-    locals change the stack frame and the allocation order. **Prefer semantic no-op ablations over
-    added instrumentation**, keep the instrumentation's static arrays small, and always re-run the
-    unmodified control build in the same boot.
-40. **Guard every 16-bit pointer trick with `{$ifdef CPU16}` or the native Mac smoke-test dies.**
-    `Move(p, fr, 4)` on a far pointer reads 4 of 8 pointer bytes on aarch64 and then dereferences
-    garbage → `Runtime error 216` inside `Parse`, which looks exactly like a real engine bug. Guard the
-    **body**, keep the `Length()` recording, and the native build stays runnable as a 652/652 check.
-41. **`fpc` native has no `MemAvail`/`MaxAvail`** — a probe that calls them is DOS-only; stub them
-    under `{$ifndef CPU16}` if you want the driver to syntax-check on the Mac.
-42. **Probe statics eat DGROUP fast.** Five `array[0..51] of packed record … array[0..15] of Char
-    end` arrays busted DGROUP by **2,176 B**. `PBM=34` with a 12-byte payload fit at 55,504.
-    Compute record-size × count × array-count before compiling, and check `bytes data` in the summary.
-43. **There is no `container cp`.** Push with `container exec -i <c> bash -c "cat > /abs/path" <
-    localfile` (**the `-i` is mandatory** or the file is empty) and pull with
-    `container exec <c> cat /abs/path > localfile`. `mktemp -d` directories on the host are not
-    reachable from the container, so stage into a fixed host dir.
-44. **A probe that hard-hangs leaves the batch stuck at its `ECHO` marker** — that IS the result (the
-    clean control E0 hangs, so the fault reproduces as a hang, not only an exception). Don't wait for
-    a completion marker: poll twice, then shut down and read the partial log.
-    "Identifier not found". Adding `SysUtils` to a probe can bust the 64 KB DGROUP ceiling, so check
-    `bytes data` in the compile summary after adding it.
-31. **`mkfs.vfat -s` is sectors-per-cluster, not sectors-per-track.** `mformat -f 1440` needs the file
-    to be **exactly 1440 KiB**.
-32. **The i8086 long-string header is 4 bytes** (`refcount` Int16 at `data-4`, `length` Int16 at
-    `data-2`) - **not the 12 bytes assumed on 32-bit.** Measure offsets before reasoning about
-    "one block past the end" arithmetic; a whole prior investigation was misdirected by this.
-33. **Never do file I/O inside a `SetMemoryManager` hook.** Two guard-allocator attempts were rendered
-    useless because the memory manager logged to a file, and the logging itself allocated - so the
-    instrument perturbed the very heap it was watching. Keep the trace ring buffer in **static memory**
-    and dump **exactly once at exit**.
-34. **A header word that reads as ASCII is document text, not corruption.** On this bug every
-    "corrupted header" reading (`$6F64`="do", `$6961`="ai") decoded to bytes of the source line. Before
-    theorising about a smash, **print the bytes and check whether they are text** - and make test inputs
-    **distinct per line** so a bad pointer names the line it came from. Identical filler lines make the
-    fault undiagnosable.
-35. **`edit_file_tool` can fail to match a string that plainly exists** (seen with a backtick+quote
-    sequence). Don't burn tokens retrying: rewrite the surrounding text to remove the offending span, or
-    delete the line by number with `sed -i '' 'Nd'` after taking a scratchpad backup. **Never recover by
-    writing the whole file** - a full-file write once wiped `rules.md`.
-
-45. **⚠ Boot in `dosbox-p2` takes ~30 s and a probe's own run time is not negligible.** Killing the
-    guest at ~25 s truncates the probe *mid-write*, which looks **exactly** like a hang: a
-    created-but-empty log file, no `ECHO` marker, high CPU. This produced a completely false
-    "the guard allocator hangs" conclusion, undone only by running a control. **Poll for the batch's
-    `ECHO …DONE` marker with 10 s polls for at least 6 polls (~60 s after the stack starts) before
-    calling anything a hang, and never conclude a hang without a control build in the same boot.**
-46. **To find where a probe dies, write ONE FRESH FILE PER STEP** (`Rewrite` only, never `Append`):
-    `C:\A1.LOG`, `A2.LOG`, … `mdir` alone then shows how far it got, and the result does not depend on
-    `Append` working. A multi-line append log cannot distinguish "died here" from "killed mid-write".
-47. **Call the REST API from INSIDE the container with `-H "Host: localhost"`** (gotcha 2) — the
-    host-published port did not answer for me at all. **`/video/text` can start returning
-    `{"error":"Internal server error"}` while the guest is wedged; `/video/frame` keeps working**, so
-    fall back to the frame and read it with your own vision.
-48. **FPC is case-insensitive:** `function B(b: Boolean)` fails with `Duplicate identifier "b"`, and a
-    procedure named `S` collides with a `string` var named `s` — the latter is nastier because it
-    parses as a string index and reports `Syntax error, ";" expected but "(" found`.
-49. **`GetMemoryManager` hangs on i8086 and `SetMemoryManager` kills the program** — see *A
-    user-installed memory manager is impossible on this target* under T1. Never propose a custom
-    allocator. `MemAvail` for a small probe in this guest is ~485–492 KB.
-50. **`-FU<dir>` (capital) sets the unit *output* dir and fails with `Can't create archive file` if the
-    dir does not exist; `-Fu<dir>` (lowercase) is the unit *search* path.** They differ by one letter.
-
-## Disk image hygiene (USER ORDER, 2026-11-30)
-**Wipe and reformat a disk image every time a new build goes on it** - applies to BOTH disk images.
-Do not accumulate old binaries on a scratch disk: build a fresh 1.44 MB FAT12 image rather than deleting
-files off a nearly-full one. Deploys still require the user's explicit word.
-
-### The four per-VM agent test disks (2026-12-02) - and how to get data to a VM
-`mktest-A/B/C/D.DSK` in the repo root, one per agent VM, 1,474,560 B FAT12 (`mformat -t 80 -h 2 -s 18`),
-labels `MKTEST_A`..`MKTEST_D`, 7 files each: `MARKIT.EXE` (the current build),
-`SAMPLE.MD`, `SAMPLE2.MD`, `GFMREF.MD`, `ENT3.MD`, `README.TXT`, `KEYRATE.EXE`. **The only difference
-between them is the volume label** - contents are identical, so which one sits in which VM does not matter
-functionally; identify a VM by its **window title**, not by the disk label. Gitignored (binaries, not source).
-**`mktest.DSK` (the old shared disk) is superseded by the four above. Leave it alone.**
-- **⛔ The floppy image CANNOT be hot-swapped while its VM runs** (86Box caches the directory at open).
-  **The workflow the user confirmed: `kill -9` the VM → rewrite the image → start the VM, and it picks the
-  changes up automatically.** This is the way to get files and instructions into a test system, and the way
-  a guest writes (`KEYRATE`'s `KR.TXT`) get back out. Never `mcopy` into an image a VM has open.
-- **A guest write changes the host image file**, so after a run the image md5 no longer matches its siblings
-  - that is expected, not corruption. Identify which image a VM used by its **mtime**, then read it.
-- **Host has no mtools**: all image work happens in the container, then `container cp`/base64 out.
-  **When piping a file INTO the container with `container exec -i`, the `< file` redirect is mandatory** -
-  omitting it produces a 0-byte image and a misleading `could not read boot sector`.
-- **`mktest.DSK`** (the shared test disk predating the four per-VM disks above) is FAT12, **wiped and
-  reformatted from zeros** with the blessed geometry: `mkfs.fat -F 12 -s 1 -r 224 -h 0` → 512 B/sec,
-  512 B/cluster, 1 reserved, 2 FATs, 9 sec/FAT, 224 root entries, 18 spt, 2 heads, 0 hidden, 2880
-  sectors — verify field-by-field with `fsck.fat -v`. **`mkfs.fat` defaults produce an image a real DOS
-  3.3 VM rejects with "Error in EXE file"** (gotcha 109). It is gitignored (`.gitignore:21`) like every
-  `.DSK`, so the image is its own only record: keep its md5 and `MARKIT.EXE` size with each build.
-  **Identify a test floppy by its volume label and `MARKIT.EXE` size, never by About** — `APP_BUILD`
-  increments only on a deploy, so several different binaries all report the same build number. Bump
-  `APP_BUILD` on request if hand-testing needs an unambiguous About string; never silently.
-
-
-## 86Box agent loop — THE TESTED PROCEDURE (follow verbatim; do NOT re-derive)
-**No VM names are recorded here on purpose.** Never assume a VM name, CPU class, RAM, guest DOS
-version, adapter, or which drive holds the scratch floppy: **ask**, then confirm drive letters in-guest.
-Config lives at `~/Library/Application Support/86Box/Virtual Machines/<name>/86box.cfg` — **read-only, never edit.**
-- **Relaunch (MUST include `--nohook`):**
-  `open -n -a 86Box --args --vmpath "$HOME/Library/Application Support/86Box/Virtual Machines/<vm>" --vmname <vm> --nohook --noconfirm`
-  then `sleep 8; pgrep -fl "vmname <vm>"` → `<vmpid>`; prompt appears ~25–40 s later.
-  **`--nohook` is mandatory** — without it the window lives on another Space and cannot be captured.
-- **Step 2 — window rectangle (no special permission):** compile `rect.swift` (uses
-  `CGWindowListCopyWindowInfo`, works from any process) into the **scratchpad** once per session, then
-  `./rect <vmpid>`. **`onscreen=true` is the pre-check for everything** — if false, the window is not
-  on the active Space and **no capture can show live content**: say so and stop rather than trying
-  capture tricks.
-- **Step 3 — read the screen:** `screencapture -x -R<x,y,w,h> shot.png` (**always `-R`, never `-l`**),
-  then upscale **4× nearest-neighbour** before reading (`run_python` + PIL `Image.NEAREST`; quick
-  alternative `sips -z h*4 w*4`). Verified readable at the user's current window size (a full `dir a:`
-  listing read correctly off a 4× upscale) — **do not ask the user to resize, move, or focus the window.**
-  ⛔ **`screencapture -l<windowID>` is BANNED** — it returns a stale frozen frame whenever the window
-  is off-Space or covered and produced byte-identical "screenshots" while the guest was typing.
-  `CGWindowListCreateImage` is always nil on this macOS; ScreenCaptureKit is unreachable from a snippet
-  runner. There is **no occlusion-proof capture path.** When in doubt read the window **title bar** —
-  the user's own VM windows can sit exactly on top of ours. `sips -c` silently does nothing if the crop
-  touches the bottom edge — re-check `pixelHeight`. **Never compare frames by md5 to detect change** —
-  the blinking cursor rewrites the frame constantly; view the PNG.
-- **Step 4 — typing: System Events, process frontmost, ONE KEY CODE AT A TIME.**
-  `tell application "System Events" → tell (first process whose unix id is <vmpid>) → set frontmost to
-  true → delay 0.5` then one `key code <n>` per character, then `key code 36` (Enter). Re-issue
-  `set frontmost to true` at the start of each burst. Enter = `key code 36`; wait 1.5–3 s after Enter
-  before capturing. Arrows 123–126, Alt = `keystroke "f" using option down`.
-
-  **Injection rates (measured 2026-12-02 on 8088 @ 4.77 MHz, DOS 6.22, with
-  `tools/vmprobes/keyrate.pas`, scored by byte-diff of the file the guest itself wrote, not by eye):**
-
-  | injection method | sent | received |
-  |---|---|---|
-  | `key code` per char, 0.25 / 0.15 / 0.10 / 0.05 / 0.02 / **0 s** | 35 | **35, byte-exact, every run** |
-  | `key code` per char, zero delay | 132 | **132 exact** (~57 cps) |
-  | `key code` per char, zero delay | 264 | **264 exact** (~54 cps) |
-  | `keystroke` per char | 35 | 35 arrive, but `1 2 3 .` come through as `$00` |
-  | **`keystroke` BULK** (whole string, one call) | 15 | **7** |
-  | **`keystroke` BULK** | 42 | **12** |
-
-  **Type per-character `key code`s; there is no reliable slow-rate ceiling.** The probe's backlog flag
-  (another key still queued in the BIOS ring) was 0 in every burst and late arrivals were 0: the 16-deep
-  keyboard ring never came close to filling, so a "ring overflow drops keys" story is wrong.
-  1. **`keystroke` carrying a whole string loses ~70 % of it at any rate** — a System Events
-     bulk-delivery fault, not timing. Reproducible at will at zero delay.
-  2. **`keystroke` with a digit or `.` arrives as a keypad key** — with NumLock off that is an extended
-     key, so INT 16h AH=00h returns ASCII `$00` and the guest reads End/PgDn instead of the character.
-  3. **Ctrl-Z is `key code 6` (Z)**; `key code 44` is `/`, so a "Ctrl-Z" built from 44 is Ctrl-`/` and
-     ends nothing.
-
-  **USE THIS TABLE (verified, `tools/vmprobes/ty.sh`):** letters
-  `a`=0 `b`=11 `c`=8 `d`=2 `e`=14 `f`=3 `g`=5 `h`=4 `i`=34 `j`=38 `k`=40 `l`=37 `m`=46 `n`=45 `o`=31
-  `p`=35 `q`=12 `r`=15 `s`=1 `t`=17 `u`=32 `v`=9 `w`=13 `x`=7 `y`=16 `z`=**6**; digits
-  `0`=29 `1`=18 `2`=19 `3`=20 `4`=21 `5`=23 `6`=22 `7`=26 `8`=28 `9`=25; `space`=49 `.`=47 `,`=43 `/`=44
-  `-`=27 `=`=24 `;`=41 (so `:` = 41+shift) `'`=39 `[`=21 `]`=**30** (so Ctrl-] = 30+ctrl) `\`=42 `` ` ``=50
-  `tab`=48 `enter`=36. Uppercase and `: _ ? "` = base code **using shift down**.
-  **A backslash cannot be used as a bash `case` pattern** (the quoting is re-interpreted and it silently
-  falls through to "no key code") — compare it with `[ "$1" = "$BS" ]` before the case.
-
-  **STILL MANDATORY — and these are SAFETY rules, not rate rules.** Reliable fast injection does NOT
-  relax them, because a keystroke the harness mis-targets lands in the user's editor or chat, not in the VM:
-  **one line per burst**; type it *without* Enter, capture, confirm the echo **character-for-character**,
-  **then** send Enter; if a keystroke does not appear send no more, re-activate and re-check. Typing into
-  a VM **steals the user's keyboard** — get a hands-off window first. **Ctrl-C does not terminate a guest
-  app.** **A bare Alt must be a HOLD** (`key down 58`, hold 1.2–1.5 s, `key up 58`); an instant
-  `key code 58` lands only sporadically, which can misleadingly look like "the harness can't press Alt".
-  **Overlapping VM windows make region capture lie:** `screencapture -R` grabs whatever is ON TOP of that
-  screen region, so it returns a perfectly readable screenshot of the **wrong machine**. Make the intended
-  VM frontmost immediately before capturing (the typer already does) and re-read the rect every time —
-  86Box moves windows between launches.
-  Working helpers, now committed: `tools/vmprobes/ty.sh <vmpid> ks|kc|ksbulk|ctrlz|ctrlq <delay> <text>
-  enter|noenter` (`DRY=1` generates the AppleScript and exits without touching the keyboard — use it to
-  catch a mapping bug instead of corrupting a prompt) and `tools/vmprobes/cap.sh <vmpid> <name>`.
-- **Step 5 — DEAD ENDS, spend nothing on these (re-tested; do not retry):**
-  `AXUIElementPostKeyboardEvent` (including the Xcode `RunCodeSnippet` + `dlsym` recipe) **returns 0 and
-  delivers nothing**; `CGEvent.postToPid` does not deliver; a locally compiled AX helper gets
-  `kAXErrorAPIDisabled` (-25202) because only Xcode's runner is Accessibility-trusted; `AXRaise` steals
-  focus and still does not fix capture. **Xcode MCP is not part of this loop.** Swift + AX memory rule
-  (this causes a SIGTRAP): bind the element first — `let app = AXUIElementCreateApplication(pid)` then
-  `Unmanaged.passUnretained(app).toOpaque()`; inlining lets ARC release it and the next AX call traps in
-  `_AXUIElementValidate`.
-- **Step 6 — guest-side facts:** **`a:prog` does NOT change the default drive** — the
-  letter applies to the program name only, so a relative file argument still resolves against C: (this
-  produced a misleading `Runtime error 2`). Either send `a:` Enter first or pass a fully qualified path.
-  Diagnostic programs live on the **scratch floppy**, so run them as `a:memprobe` from `C:\>` — and
-  **`MEMPROBE.COM` on the current scratch floppy is a keyboard-ring diagnostic, NOT a RAM probe** (it
-  prints `MEMPROBE2 keyboard ring pointers on 0040:`, swallows input ~5 s, and once supplied a bogus
-  "free RAM" reading). **The floppy image CANNOT be hot-updated while a VM runs** (86Box caches the
-  directory at open): always **kill VM → `mcopy` → relaunch**, and never `mcopy` into an image any VM
-  has open, including the deploy image. **Never write or re-encode a VM disk** — a `qemu-img`
-  raw→vpc round-trip once changed a disk's container geometry and 86Box refused the disk. **No VPC
-  round-trips, ever.** Deliver test builds on the scratch floppy. If repairing a VM disk looks
-  necessary, **stop and ask the user** — VM disks and their backups are the user's.
-  A tiny standalone probe that reports through **BIOS teletype** is far faster than app-level guessing
-  when display detection goes wrong — it is readable in any mode on any adapter, where direct
-  framebuffer writes are invisible (`scratchpad/tu/vmdiag.pas`).
-- **How to measure free RAM with the app loaded — SOLVED, use this.** DOS 3.3 is single-tasking, so put
-  the probe **inside a test-only copy of the app**: capture `MemAvail`/`MaxAvail` into globals at the
-  points of interest (first line of `main`, after load, at peak), then in `ExitApp` — after the video
-  mode is restored and the cursor is at 1,1 — `WriteLn` them; the RTL prints them straight to the
-  prompt, readable off a screenshot.
-  ⚠ Two traps: `MemAvail` at exit measures *retained* memory, not peak — capture a peak separately; and
-  **lazily-initialised structures never run** — the entity table is built on first entity lookup and
-  `sample.md` contains no named entities, so loading it moves only ~7.7 KB. Force the path (parse a
-  string containing `&amp;`) or the measurement proves nothing.
-- **Timing expectations (upper bounds to poll in 10 s increments, never a licence to sleep):**
-  relaunch → prompt ~30 s; **launch app from floppy ~14 s** (don't screenshot before ~12 s or you'll
-  conclude it hung); a `/B` bench run ~60 s.
-- **What the loop can prove:** adapter rendering and mode set/restore (CGA and VGA so far — EGA and mono
-  have never been exercised), bare-Alt menu behaviour, plain Save writing correct bytes to B:, clean exit
-  restoring a normal prompt, and keyboard injection at measured rates.
-
+## Harnesses — read the doc before the job
+- **Container work** (compile, size, link maps, conformance, corpus, guest logic, disk images) →
+  **[docs/harness-dosbox.md](docs/harness-dosbox.md)**: runtime, REST API, helpers, snapshots, mtools and
+  image geometry, build recipes, probe hygiene, host/agent tooling, harness inventory.
+- **VM work** (86Box: performance, real adapters, BIOS keyboard, pre-deploy validation) →
+  **[docs/harness-86box.md](docs/harness-86box.md)**: the tested loop, capture rules, measured injection
+  rates and key codes, test disks, RAM-with-app method. **The HARD CONSTRAINTS above always apply and
+  outrank it.**
+- **Default to the container** for logic questions; a real VM for machine questions (timing, adapter
+  rendering, BIOS input, real memory map) and for validation immediately before a deploy. **Neither** when
+  possible: a native Mac `fpc -Cr -Co -Ci` build is the fastest engine check. VM cost: ~30 s to a prompt,
+  ~14 s to launch from floppy, and it holds the user's keyboard for the whole burst.
+- **The container cannot inject modifier keys** (`/input/key` is 404; only literal `/input/type` works), so
+  Shift+Tab, every `Alt+<letter>`, F10 and Ctrl-C **cannot be verified there at all** — a container test
+  that appears to do nothing proves nothing. Anything needing a modifier is a hardware-pass item (Batch 9).
+- **Never call something a hang without a control build in the same boot**, and never believe a 0-byte
+  guest-written file: DOSBox flushes guest writes only on a graceful exit (**SIGTERM, never SIGKILL
+  first**).
+- **Never "fix" display attributes to look right in DOSBox** — it does not reproduce adapter rendering, and
+  doing that has broken real hardware. Ground truth for display is a real 86Box VM.
+- **Never build a floppy image with `mkfs.fat` defaults** — real DOS 3.3 reports "Error in EXE file" while
+  every host-side check passes. The blessed geometry and the verification standard are in the dosbox doc.
 ## Symbolising a DOS crash address (PROVEN — use this instead of guessing)
 1. Rebuild the **exact** crashing binary with **`-Xm`** and verify the output size matches byte-for-byte
    (that proves the map belongs to that binary).
@@ -1107,7 +335,19 @@ overwhelming majority of the data segment is the engine's constant tables — th
   directives like `{$M}`.
 * Entity blob format: `&semi;` contains `0x3B`, so `;` can never be a name/value separator.
 * try/except size is the **`except` clause**, not the `try` block (all five sites measured −336 B).
-
+* **A control that changes two things measures nothing.** Emptying a typed-const initializer also deletes
+  its static literal, and a smaller load block raises `MemAvail` by exactly that much — which is what a
+  published "+18.6 KB startup copy" actually measured. Change one thing; check the arithmetic against the
+  map. A typed-const `string` is already an AnsiString in RODATA (blob = `Length(S) + 9`), so a 4-byte
+  symbol pointing at a RODATA blob is **zero copy**, not evidence of a startup copy.
+* **Price both columns** — app size *and* DGROUP (`RODATA` is in DGROUP) — and before accepting a trade,
+  check the encoding width: page-biased `Word`s took 648 B off the binary **and** 664 B off DGROUP where a
+  `LongInt` table had been priced as unavoidable. Let the generator prove the bound and refuse to write if
+  it breaks. Don't bit-pack a hot path: the 8086 has **no barrel shifter**, so unpacking is a loop.
+* **Gate a helper's removal on the map, not a source grep** (`fpc_ansistr_concat_multi` count in
+  `MARKIT.map` = 0): one intermediate that is still multi-operand keeps the call alive.
+* **Measure edit latency on a mid-document insert**, not at the end of the document: the refactor that was
+  faster at end-of-document was **63× slower** mid-document.
 **Sources:** [Size Matters](https://wiki.freepascal.org/Size_Matters) ·
 [FPC §$M and string memory](https://www.freepascal.org/daily/doc/prog/progsu104.html) ·
 [TSystemCodePage = Word](https://www.freepascal.org/docs-html/rtl/system/tsystemcodepage.html) ·
@@ -1115,48 +355,21 @@ overwhelming majority of the data segment is the engine's constant tables — th
 [TDE 5.1v (PD) on the FreeDOS mirror](https://ibiblio.org/pub/micro/pc-stuff/freedos/files/edit/tde/5.1v/)
 — PD ⇒ no clean-room restriction, unlike GPL FreeDOS EDIT / Blocek.
 
-## Compile recipes (PROVEN — use exactly these)
-**Full DOS build (LARGE model):**
-```
-cd /root/tui   # markit.pas + cmark.pas + cmarkutil.pas + entities.inc + casefold.inc + punctsym.inc
-rm -f cmark.ppu cmark.a cmarkutil.ppu cmarkutil.a markit.a markit-large.exe
-/root/fpc-dos/bin/ppcross8086 -Tmsdos -WmLarge -CX -XX \
-  -Fu/root/fpc-dos/lib/fpc/3.2.2/units/msdos/8086-large/rtl \
-  -Fu/root/fpc-dos/lib/fpc/3.2.2/units/msdos/8086-large/rtl-console \
-  -Fu/root/tui -o/root/tui/markit-large.exe /root/tui/markit.pas
-echo "COMPILE_EXIT=${PIPESTATUS[0]}"   # MUST verify 0 — `tail` in a pipe hides the real exit code
-```
-- **`-WmLarge` is LOCKED** (small model overflows the 64 KB code limit). `-CX -XX` smartlink required.
-- **Stack size now comes from the SOURCE**: `{$M $2000,$0}` in `dos/markit.pas` sets the 8 KB stack, so
-  the stock recipe needs no `-Cs` flag and a build cannot silently revert to the RTL's 16 KB default.
-  Verify with `grep '^ STACK||STACK' MARKIT.map` -> `0x2000`.
-- **`-O2 -Os` = −8,296 B**, user-approved and in the current *test* binary, but **never
-  VM-validated** — until it is, the shipped recipe is exactly the block above. `-O3 -Os` −8,312;
-  `-Os` alone −32; `-Xs` = 0 (no symbol table in a DOS EXE).
-- **⚠ Compile every variant in a FRESH directory** — reusing one with `.ppu`/`.o` silently links units
-  built with different options and produces fake numbers. Proof of a real rebuild: the log shows
-  `Compiling …/cmark.pas` and ~8,100 lines.
-- **Always re-stage the source before compiling:**
-  `container exec -i dosbox-test bash -c 'cat > /root/tui/FILE' < <local file>` (`-i` required).
-  **Re-stage + recompile + redeploy to C: before every guest test** — stale binaries caused misdiagnosis.
-  `/root/tui/` holds leftover diagnostic programs — harmless clutter.
-**Native CommonMark conformance (fastest check, on the Mac):**
-```
-mkdir /tmp/cm_check && cd /tmp/cm_check
-fpc -Fu<abs-core> -Fu<abs-tests> -FE/tmp/cm_check <abs>/tests/cm_test.pas && ./cm_test   # expect 100% (652/652)
-```
-**A stale `cmark.ppu` in any `-Fu` dir is silently picked up and compiles against the OLD unit, faking
-failures.** Clean scratch dir + absolute paths avoids it. Harness: `tests/cm_test.pas` +
-`spec_data.inc` + `spec.txt` (652 cases); `build/fail_baseline.txt` = the original 147-failure baseline.
-
+## Compile recipes
+The DOS build recipe, the native conformance recipe and every flag live in
+**[docs/harness-dosbox.md](docs/harness-dosbox.md)** ("Building"). Non-negotiables: **`-WmLarge` LOCKED**,
+`-CX -XX` smartlink, stack from `{$M $2000,$0}` in the source (no `-Cs`), **fresh directory per variant**,
+**re-stage before every compile**, `sb.sh` takes its optimisation flags as arguments, and the i8086 log
+stays warning-clean by the gate under *Fault families*.
 ## Deploy workflow (PROVEN) — ONLY on the user's explicit word
-1. Increment `APP_BUILD` in the app source. 2. Rebuild with the recipe above.
+1. Increment `APP_BUILD` in the app source. 2. Rebuild with the container recipe
+(`docs/harness-dosbox.md`).
 3. Graceful-shutdown DOSBox so the image flushes: `POST /api/v1/control/shutdown`, wait for exit.
 4. `mcopy -ov -i /dos/markit35.DSK /root/tui/markit-large.exe ::/MARKIT.EXE`; verify with `mdir -i`.
 5. Restart the stack, mount C: + A:, `boot -l c`, **run the app and confirm About shows the new build**.
 6. Sync back: `container exec dosbox-test base64 /dos/markit35.DSK > /tmp/img.b64` then
-   `base64 -D -i /tmp/img.b64 -o <workingdir>/markit35.DSK`; verify md5. (**Do not use `cat` for this -
-   it now returns 0 bytes for binary content; gotcha 70.**)
+   `base64 -D -i /tmp/img.b64 -o <workingdir>/markit35.DSK`; verify md5. (**`cat` returns 0 bytes for
+   binary content — use `base64`.**)
 
 ## Comment standard (house law)
 
@@ -1196,9 +409,11 @@ is not counted (the bible's own measure).
 - 2026-12-01: **User** installed four retrocomputing skills (`msdos-programming`, `realmode-pc`,
   `pc-video-adapters`, `fpc-dos`) under `~/.lmstudio/skills/` and directed their use for codebase review.
 - 2026-12-02: **User** order — verify suspect skill claims against external sources and delete the bad
-  information at source. **Two installed skills were reinstalled via `skill.install`**, staged in the
-  session scratchpad; nothing under `~/.lmstudio/` was written with file tools or shell. No correction
-  produced a source-code change — the app was already right on every point.
+  information at source. **Four skills reinstalled via `skill.install`** (`fpc-dos`, `msdos-programming`,
+  `msdos-command-line`, `realmode-pc`), staged in the session scratchpad; nothing under `~/.lmstudio/`
+  was written with file tools or shell. Every added fact carries a citation; two existing skill claims
+  were found wrong and corrected at source (typed-const `string` is zero-copy, not startup-copied;
+  `0040:001A` is the keyboard ring HEAD, not the tail). No correction required a source-code change.
 - 2026-12-02: **User** order — updated builds may be written to the test floppies (`mktest*.DSK`) in the
   container and synced back. **`markit35.DSK` has never been written by the agent**; no deploy and no
   `APP_BUILD` increment without the explicit word.
