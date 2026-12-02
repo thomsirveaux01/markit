@@ -1,4 +1,4 @@
-# DOSBox container harness — `dosbox-test`
+# DOSBox container harness — `dosbox-test` (DOS 3.30) and `dos622-test` (DOS 6.22)
 
 **Read before container work.** FPC/i8086 language facts → `fpc-dos` skill; MS-DOS kernel →
 `msdos-programming`; command line → `msdos-command-line`. Project law, gates and the work list → `rules.md`.
@@ -8,6 +8,18 @@ Apple `container` CLI v1.7.1 — **not** Docker/Colima/OrbStack. Ubuntu 26.04, a
 4 CPU / 1 GB, host port 8386. Main process `sleep infinity`; drive it with `container exec`. No
 `container ps` — use `container list`; `container stop` prints a spurious `options.json` error but works. Stop it when not needed; GUI-stack
 shutdown procedure is in `rules.md`.
+- **Two containers.** `dosbox-test` (host port 8386) = MS-DOS 3.30, the long-standing build/test box.
+  `dos622-test` = MS-DOS **6.22** (`/dos/dos622.img`), built 2026-12-02 from the repo's `dos-622.vhd`; it
+  carries EDIT.COM / QBASIC / EDIT.HLP, so it is the only place EDIT can be run as a reference. No port
+  published — every helper runs through `container exec`. **Both are shared with other agents**: never
+  build from the shared `/root/stage` (see Building).
+- **Cloning a container:** `container create` takes the image **positionally** with `--name` and defaults
+  to **arm64** — pass `-a amd64` or the copied amd64 binaries will not run. Rootfs files are all the same
+  sparse 550,829,555,712 B size, so swaps are size-compatible:
+  `rm <new>/rootfs.ext4 && cp -c dosbox-test.bak/rootfs.ext4 <new>/rootfs.ext4`. Do **not** copy
+  `rootfs.json` (it points at the source container's path). A `.bak` clone is an older snapshot and is
+  **missing newer helper scripts** — copy `ks.py doskey.py dostype.py doslowsype.py vread.py screen.sh
+  start-stack.sh` in from the live container.
 - **Emulator:** dosbox-automation 0.85.1 at `/root/dosbox-automation-0.85.1-7567ec4-linux-x86_64/`, headless
   under Xvfb `:99`.
 - **REST API** `http://localhost:8386`; token `/root/.config/dosbox-automation/webserver/api_token`.
@@ -21,7 +33,9 @@ shutdown procedure is in `rules.md`.
   running", not "auth broken". The tool pipeline redacts `$(cat …/api_token)` to `***`; read it inside a
   Python helper (`open(path).read().strip()`).
 - **Guest:** MS-DOS 3.30 on C: (`/dos/322-raw.img`), mounted `-t hdd -fs none -chs 64,2,40`, `boot -l c`.
-  Source media `~/Downloads/Microsoft MS-DOS 3.30 (5.25)/`.
+  Source media `~/Downloads/Microsoft MS-DOS 3.30 (5.25)/`. The **6.22** guest is `/dos/dos622.img`
+  (83,993,600 B raw, partition at **LBA 17**), mounted `-t hdd -fs none -chs 965,10,17`, `boot -l c`;
+  confirmed booting to `C:\>` and launching EDIT.COM (menu bar + Untitled box, by readback).
 - **Boot:** start stack → mount c → mount a → `boot -l c` → ~25 s → confirm with the **PNG frame**, not
   `/video/text`. Reboot: shutdown endpoint → ~8 s → `container exec -d dosbox-test /root/start-stack.sh` →
   token reappears in 10–40 s → re-mount → boot. Can stall at "Booting from drive C…" on the first try after
@@ -71,11 +85,31 @@ shutdown procedure is in `rules.md`.
 - Injected keys **do** reach a running app (`esc` exits cleanly): a valid fast TUI loop with
   delivery-checked keys. A pager left open swallows the next command — clear it, re-issue. `dostype.py`
   appends Enter and can execute the highlighted menu item; `doskey.py` alone cannot tell a dropped key from
-  an ignored one. Shift+Tab arrives as an extended code (does not work); Tab does.
-- **No MODIFIER keys** — `POST /api/v1/input/key` is **404** here (`f10`, `F10`, `tab`, `shift+tab`,
-  `lshift+tab` tested); only `/input/type` works, so Shift+Tab / `Alt+<letter>` / F10 / Ctrl-C cannot be
-  verified at all and a test that appears to do nothing proves nothing (see `rules.md`). Plain-text typing is
-  a good "is it wedged" smoke test. `[MEAS 2026-12-02]`
+  an ignored one. Tab works; Shift+Tab is untested, not a known failure (see the next two bullets).
+- **Named keys work — via `/input/sequence`, not `/input/key`.** `POST /api/v1/input/key` is **404**
+  (re-measured 2026-12-02 with `KBD_tab`), but `POST /api/v1/input/sequence` answers
+  `200 {"events_scheduled":N,"status":"ok"}` and takes explicit press/release events named `KBD_*` — which
+  is exactly what `ks.py` / `doskey.py` send. So **`esc tab back del end home up down left right pgup pgdn
+  ins f1 f2 f10`, letters and digits are all expressible, and they do land**: `a tab b`, `back`, `del`,
+  `home`, `end` and `f1` were each confirmed by rendered effect in EDIT.COM, not just by the API reply.
+  The old line "only `/input/type` works, so F10 / Tab / Backspace cannot be verified at all" was wrong
+  about the endpoint and is deleted. `[MEAS 2026-12-02, dos622-test]`
+- **Modifiers are constructible but UNTESTED.** `doskey.py` builds `shift+tab`, `ctrl+c`, `alt+x` by
+  pressing `KBD_leftshift` / `KBD_leftctrl` / `KBD_leftalt` around the key and releasing after it, so the
+  sequence endpoint can express them — a capability, not a result. None of the three has been confirmed to
+  reach a guest, and `Alt+<letter>` has historically wedged DOSBox into a persistent **409**. A test that
+  appears to do nothing still proves nothing; plain-text typing remains a good "is it wedged" smoke test.
+  `[MEAS 2026-12-02]`
+- **`ks.py` "DELIVERED" does NOT mean the key did anything.** The check is the BIOS keyboard-buffer
+  head/tail, so it proves only that a scan code entered the buffer and left it — not that the app acted.
+  Measured in EDIT: `f2`, and `f10` followed by `enter`, each reported `DELIVERED (head 20->22, tail 22)`
+  and produced **no visible effect**, while `f1` opened `HELP: Survival Guide`. Function keys therefore do
+  reach the guest, and a silent function key is a real outcome rather than a dropped key. Discriminate
+  with rendered text, never with the delivery line. `[MEAS 2026-12-02]`
+- **Menu navigation without Alt** has been driven in MARKIT in-container (prior agent, **not re-verified
+  here**): `f10` → `right` → `enter` → `down` → `enter` reached Help → About. `vread.py` reads characters
+  only, so menu *focus* is an attribute and invisible in the readback — confirm from what appears next.
+  The same `f10`/`enter` pair produced no dropdown in EDIT.COM, so do not assume the two apps agree.
 - Keystrokes at a `C>` prompt are unreliable even through `ks.py`: two commands merged into
   `DFCHECK > DFLOG.TXTCFDUMP > CFLOG.TXT` with every key reporting DELIVERED (the head advances for both
   Enters, so the delivery check lies). **Anything that must run goes in `AUTOEXEC.BAT` and boot** — zero
@@ -133,6 +167,13 @@ shutdown procedure is in `rules.md`.
   unmounted loops "Insert diskette… strike any key" forever** (reboot-only) — never switch to an absent
   drive in a script. The `/dos/tl*.DSK` floppies read back `General Failure error reading drive B` in-guest
   despite byte-identical BPBs: **don't debug the floppy, stage probes on C:**.
+- **VHD → DOSBox-usable raw:** `qemu-img` is already installed in the container (10.2.1) —
+  `qemu-img convert -O raw in.vhd out.img`. The repo's `dos-622.vhd` is a **dynamic** VHD (`cxsparse`,
+  80.1 MiB virtual); convert it, then `imgmount` the **whole disk** with `-fs none` and the right geometry
+  or DOSBox will not find the partition. Working line for `dos622.img`:
+  `imgmount 2 /dos/dos622.img -t hdd -fs none -chs 965,10,17` (partition at LBA 17 → mtools offset
+  `@@8704`). Put `imgmount` + `boot -l c` in the conf's **`[autoexec]`**, never in typed keys — typing at
+  the `Z:` prompt is unreliable. Original conf kept as `dosbox-automation.conf.orig`.
 - No `MEM.COM` on the guest C:, and `CHKDSK` on the 32 MB FAT16 image takes >60 s (it ate a whole boot in
   `AUTOEXEC.BAT`) — never put `CHKDSK` in a batch other steps depend on. RAM size: BIOS word `0040:0013`
   via the memory API (reads 640 KB, no code). Free memory: `MemAvail` inside the program.
@@ -161,6 +202,17 @@ echo "COMPILE_EXIT=${PIPESTATUS[0]}"   # MUST verify 0 — `tail` in a pipe hide
 - **Always re-stage before compiling** (`container exec -i dosbox-test bash -c 'cat > /root/tui/FILE' <
   <local>`), and re-stage + rebuild + redeploy to C: before **every** guest test — stale binaries cause
   misdiagnosis. `/root/tui/` holds leftover diagnostic programs (harmless clutter).
+- **⛔ Never build from the shared `/root/stage`.** Another agent works in the same container and
+  `/root/stage/cmark.pas` has changed mid-session under one (a GFM `TFlavor` variant, 126,526 B,
+  md5 `39cd66d1…` vs the repo's `c7c0480e…`), breaking a build. Build in a **private fresh directory** and
+  **md5-verify every staged file against the repo** before compiling (`md5sum` in the container vs `md5`
+  on the Mac). A stale `.ppu` in a reused dir also **suppresses warnings and fakes the warning count** —
+  that is how the project's #1 gate nearly got reported broken. `rm -rf` + `mkdir` the build dir every
+  time; proof of a real rebuild is `8320 lines compiled` in the log.
+- **Size comparisons are only valid within one flag set.** The current test-binary recipe carries
+  `-O2 -Os -Xm`: from the repo sources it reproduces **156,318 B / DGROUP `0x92F0` / md5
+  `eff12e79d5ccfd5c90b1ccae8c613849`** byte-for-byte (verified twice, 2026-12-02). The same sources
+  without `-O2 -Os` give **165,084 B / DGROUP `0x927E`** — an 8,766 B gap that is flags, not code.
 - `/root/sb.sh <name> -O2 -Os` builds and prints size + DGROUP. **Flags are ARGUMENTS**: without them you
   get an unoptimised build (197,074 B) comparable to nothing.
 - **The i8086 log is an instrument: keep `Comparison might be always false` = 0 and `Comment level` = 0.
@@ -218,6 +270,18 @@ failures** — clean scratch dir + absolute paths.
   helper lists (`/root/engonly/engonly.pas` and both builds are in the container).
 - A `Halt(0)` from inside the app leaves the screen in text mode, so later `ECHO` markers print over the last
   editor frame. Cosmetic — read the log files, not the screen.
+
+## Reference: MS-DOS EDIT.COM behaviour (measured in `dos622-test`, 2026-12-02)
+
+Typed characters **do** reach EDIT — the earlier report that they do not was wrong (wedged guest, not a
+harness limit). `a` `TAB` `b` renders `a       b` with the cursor at col 10, so **EDIT's tab stop is 8**.
+Backspace does **not** remove a tab in one press: from `a<TAB>` (End → col 9) one Backspace leaves End at
+**col 8** — one column of the tab's span goes per press — and clearing `a<TAB>b` took **9** Backspaces
+(1 for `b`, 7 across the tab, 1 for `a`), the final line verified genuinely empty by End → col 1. So EDIT
+is *not* a model for "one Backspace deletes one indent level": on this point it is the annoyance, not the
+reference. Readback caveat: a tab renders as spaces, so the screen cannot tell a tab from spaces — the
+column readout is the only instrument, and a leftover leading tab silently contaminated the first attempt
+at this experiment. **Always verify the starting state with `End` + column, never by looking at the line.**
 
 ## Host and agent tooling
 - `run_python`'s sandbox is an in-memory filesystem with no host access: it **cannot run host compilers**
