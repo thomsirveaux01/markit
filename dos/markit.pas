@@ -34,6 +34,9 @@ const
   EDIT_LEFT   = 2;
   EDIT_RIGHT  = 78;
 
+  { CP437 cells per TAB stop. A power of two: column maths uses AND, not a divide. }
+  TAB_STOP    = 8;
+
   { AT_BG is constant; AT_TEXT/AT_INV/AT_DIM are set by InitVideo per adapter
     class. Blink bit 7 stays CLEAR in every attribute (MDA/VGA would blink). }
   AT_BG   = $00;  { black on black, empty dark cell (both modes) }
@@ -762,15 +765,20 @@ begin
               Chr($80 or (cp and $3F));
 end;
 
-{ Count characters (not bytes) in s[1..upto]; safe at any byte offset. }
-function CharCount(const s: string; upto: Integer): Integer;
+{ Screen cells used by the first `upto` bytes of s: one per character, except a
+  TAB, which advances to the next TAB_STOP column. The old version assumed one cell
+  per character and drew every TAB from another app as a circle. }
+function VCols(const s: string; upto: Integer): Integer;
 var b: Integer;
 begin
   Result := 0; b := 1;
   while (b <= upto) and (b <= Length(s)) do
   begin
-    Inc(Result);
-    Inc(b, Utf8CharLen(Ord(s[b])));
+    if Ord(s[b]) = 9 then
+      Inc(Result, TAB_STOP - (Result and (TAB_STOP - 1)))
+    else if not IsCont(Ord(s[b])) then
+      Inc(Result);
+    Inc(b);
   end;
 end;
 
@@ -2238,7 +2246,7 @@ end;
 
 procedure DrawTextArea;
 var
-  i, j, b, cell, base, n: Integer;
+  i, j, b, cell, base, n, vcol, pad: Integer;
   line: string;
   visH, visW: Integer;
   ch, oem: Byte;
@@ -2266,9 +2274,25 @@ begin
       b := HScroll + 1;
       while (b > 1) and (b <= Length(line)) and IsCont(Ord(line[b])) do Dec(b);
       cell := 0;
+      vcol := VCols(line, b - 1);   { TABs before the window shift every column }
       while (b <= Length(line)) and (cell < visW) do
       begin
         ch := Ord(line[b]);
+        if ch = 9 then
+        begin
+          { TAB: emit spaces to the next stop; keep the column count true even
+            when the padding runs past the right window edge }
+          pad := TAB_STOP - (vcol and (TAB_STOP - 1));
+          while (pad > 0) and (cell < visW) do
+          begin
+            Shadow[base + cell].Ch   := 32;
+            Shadow[base + cell].Attr := AT_TEXT;
+            Inc(cell); Dec(pad); Inc(vcol);
+          end;
+          Inc(vcol, pad);
+          Inc(b);
+          Continue;
+        end;
         if ch < $80 then
         begin oem := ch; n := 1; end
         else
@@ -2276,6 +2300,7 @@ begin
         Shadow[base + cell].Ch   := oem;
         Shadow[base + cell].Attr := AT_TEXT;
         Inc(cell);
+        Inc(vcol);
         Inc(b, n);
       end;
     end;
@@ -2373,7 +2398,7 @@ begin
   for i := 5 downto 1 do
   begin s[i] := Chr(48 + (v mod 10)); v := v div 10; end;
   s[6] := ':';
-  v := CharCount(Lines[CurLine], CurCol) + 1;
+  v := VCols(Lines[CurLine], CurCol) + 1;   { screen column, so TABs count }
   for i := 9 downto 7 do
   begin s[i] := Chr(48 + (v mod 10)); v := v div 10; end;
   FormatPos := s;
@@ -2664,12 +2689,12 @@ begin
   begin c := 1; r := STATUS_ROW; end
   else
   begin
-    { cursor cell counts CHARACTERS (UTF-8), not bytes, from the first
-      visible character to the cursor }
+    { the caret sits at a screen COLUMN: one cell per character, a TAB to its
+      stop, counted from the first visible character }
     line := Lines[CurLine];
     b := HScroll + 1;
     while (b > 1) and (b <= Length(line)) and IsCont(Ord(line[b])) do Dec(b);
-    c := EDIT_LEFT + (CharCount(line, CurCol) - CharCount(line, b - 1));
+    c := EDIT_LEFT + (VCols(line, CurCol) - VCols(line, b - 1));
     r := EDIT_TOP + (CurLine - VScroll);
     if c < EDIT_LEFT then c := EDIT_LEFT;
     if c > EDIT_RIGHT then c := EDIT_RIGHT;
@@ -2869,7 +2894,7 @@ begin
   FillRect(25, 10, 55, 14, 32, AT_INV);
   DrawBox(25, 10, 55, 14, AT_INV);
   PutStr(28, 11, 'Save changes?', AT_INV);
-  PutStr(30, 13, '< Y >  < N >  < C >', AT_INV);
+  PutStr(27, 13, '< Yes >  < No >  < Cancel >', AT_INV);
   FlushVideo;
   repeat
     NextKey;
@@ -2967,10 +2992,11 @@ begin
   else
   begin
     case KeyCh of
-      #$1B: HandleEsc;        { Esc: DOS returns AL=$1B, not #1 }
+      { Esc is deliberately unbound here: it backs out of menus and dialogs and
+        must never quit the editor. Exit is File|Exit, which calls HandleEsc. }
       #13: InsertNewline;
       #8:  DoBackspace;
-      #9:  InsertChar('    ');
+      #9:  InsertChar(#9);   { real TAB byte: the renderer expands it, Backspace deletes it }
     else
       if (KeyCh >= #32) and (KeyCh <> #127) then
       begin
