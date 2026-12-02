@@ -183,6 +183,9 @@ deliberate `NEW`/`DISPOSE`-for-objects hints. Confirmed on target before deployi
 **byte-identical to `sample-export.htm`**. The pre-deploy image is backed up at
 `~/markit-floppy-backup/markit35.DSK.pre-deploy-build22`.
 
+**Working tree is two fixes ahead of the deployed floppy** (Edit-menu chord labels, browser absolute
+paths): current build **181,214 B**, DGROUP `0x9798` = **38,808 B**. A deploy needs the user's explicit word.
+
 **Sizes do not add up linearly:** re-measure whole, never sum deltas. One item at a time, each approved
 separately.
 
@@ -198,9 +201,6 @@ separately.
   refuses with `Nothing selected`.
 * **Export onto the document's own `.md` is untested on target** — `OwnNameOk` is deliberately `False` there,
   so it must prompt. Single-branch read of `PathIsExistingFile`.
-* **The browser's File Name field does not accept an absolute path.** With the browser rooted on `A:`, typing
-  `C:\NAME.HTM` gives `Export failed: cannot create file` — the path is composed from the browser's own
-  drive/directory instead of being parsed. Picking the drive in the Dirs/Drives box works around it.
 * **Reconcile with the GFM engine work** — a separate agent is adding GFM support in another checkout; its
   changes and this repo's have to be merged when it finishes. Never build from the shared `/root/stage`.
 
@@ -253,13 +253,13 @@ the native reference · HTML export byte-compared · mode set and restore · the
 `Alt+F`/`Alt+H`, F10) · Shift+Tab walk · clean exit restoring a normal prompt.
 
 ### Parked — ready, no work without an order
+* **Clipboard remainder (T33) — PARKED 2026-12-02 by user order.** (a) `CLIPBOARD.TXT` disk interop, which
+  needs a decision about where to write it; (b) mouse-drag selection, which needs a mouse driver, of which
+  there is still none at all. Line-mode copy and the `Ctrl+Ins` binding are the open items above.
 * **MARKIT-vs-`EDIT.COM` snappiness** — not measured. `EDIT.COM` runs in the `dos622-test` container (MS-DOS
   6.22) and typed keys reach it reliably there; the keystroke-rate comparison itself still needs a VM.
 
 ### Deferred — needs a fresh decision before any work
-* **Clipboard remainder** — (a) `CLIPBOARD.TXT` disk interop, which needs a decision about where to write it;
-  (b) mouse-drag selection, which needs a mouse driver, of which there is still none at all. Line-mode copy
-  and the `Ctrl+Ins` binding are open items above.
 * **Options menu remainder** — colour schemes, WYSIWYG view, find/replace, and `Save options` (waits on the
   `.ini`). `Tabs` is the only setting in the menu today.
 * **Scrollbars on/off option** (user intent, not yet ordered as work). EDIT shows the right-hand vertical
@@ -269,7 +269,16 @@ the native reference · HTML export byte-compared · mode set and restore · the
   area its own right edge. **The scrollbar-off geometry has never been cell-measured** — measure it first.
 * **T20 export progress** — one pass over a document that already fits conventional RAM, no measured slow
   phase: a progress bar is not justified.
-* **T16 unmeasured engine ideas** — fixed buffers for the remaining per-char appends, table-driving
+* **Size levers, measured 2026-12-02** (map-aggregated on the current build, 181,214 B / DGROUP 38,808 B);
+  none ordered yet. `-O2 -Os` = **−9,392 B EXE / +208 B DGROUP**, blocked only on VM validation. `RunBench`
+  (the `/B` startup benchmark, dev-only) = **−705 B EXE**. `RealBuf` = **−4,000 B DGROUP**, but the flush diff
+  would then read video memory per cell instead of a RAM mirror — a latency risk, and DGROUP headroom is
+  26,728 B, so it is not needed. **Dead source is not a size lever:** smartlinking already drops 8,840
+  sections, so unreachable code costs 0 B. DGROUP is 42% entity blob (16,480 B, already v3 prefix-compressed
+  at ~7.8 B/entity — the only lever is dropping entities, which stays declined) and 21% the two video buffers.
+  The FPC RTL is 34,813 B of CODE (24%) and is long strings + heap + exception tables, not features; the only
+  lever there is abandoning managed strings, which walks into the T1 fault family. `uses Dos` costs 47 B.
+  Still unmeasured from the old T16 list: fixed buffers for the remaining per-char appends, table-driving
   `HtmlBlockType`, collapsing repeated set expressions, dynamic→fixed/linked arrays (~1.7 KB, but it changes
   RAM behaviour, so it is its own decision).
 * **Document ceiling** — `MaxDocBytes` is 32,767 bytes on the 16-bit build (`TODO(buffer-pooling)`,
