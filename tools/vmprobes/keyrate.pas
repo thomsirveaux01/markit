@@ -45,9 +45,8 @@ begin
   TickW := PWord(Ptr($0040, $006C))^;
 end;
 
-{ "Is a key still queued?" - the app's own KeyQueued test. Comparing the two
-  ring pointers for equality is the only BIOS-agnostic form: the ring base and
-  wrap differ between BIOSes, so a computed depth would not port. }
+{ "Is a key still queued?" -- the app's own KeyQueued test: comparing ring
+  pointers for equality is the only form that ports across BIOS ring layouts. }
 function Queued: Boolean;
 begin
   Queued := PWord(Ptr($0040, $001A))^ <> PWord(Ptr($0040, $001C))^;
