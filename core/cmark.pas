@@ -77,13 +77,8 @@ type
 
   TWriteProc = procedure(const S: string);
 
-  { A link reference definition: its destination and title.
-    Both are pooled slices, so this record has NO managed field. It used to be
-    two long strings, which made `array of TLinkRef` a MANAGED dynamic array -
-    and it was the only managed dynamic array in the engine that grew solely
-    because a document contained a link reference definition. Documents
-    containing one are exactly the documents that died on the i8086 target.
-    See rules.md T1. }
+  { A link reference definition's destination and title as pooled slices: as
+    longstrings this record made TLinkRef a managed array, which killed i8086. }
   TLinkRef = record
     url: TSlice;
     title: TSlice;
@@ -92,12 +87,8 @@ type
 
   TParser = object
   private
-    { The document's split lines: a raw growable array of pooled slices.
-      It used to be `array of string` - a dynamic array is a MANAGED type even
-      when its elements are not, and this one sat inside a heap-allocated class
-      instance, which is precisely the fatal shape measured in rules.md T1, on
-      top of costing a separate heap string (16-20 B of header) per line.
-      This was the last managed field in the engine. }
+    { The document's split lines as a raw growable array of pooled slices:
+      `array of string` is managed even when its elements are not. }
     FLines: PSlice;
     FLineCount, FLineCap: Integer;
     { Parse's scratch parent-chain array, raw for the same reason and grown on
@@ -355,13 +346,8 @@ begin
   Move(s[start], Result.p^, len);
 end;
 
-{ Copy(s, start, len) over a raw character buffer of n bytes. FPC's Copy
-  semantics were MEASURED, not assumed: empty for len <= 0 and for a start past
-  the end; a start below 1 clamps up to 1 with the count UNCHANGED (FPC returns
-  5 characters for Copy('abcdefghij', 0, 5)); the result truncates at the end.
-  The end-test is written `len > n - start + 1` rather than `start + len - 1 > n`
-  on purpose: on a 16-bit target Integer is Int16 and `start + len` can overflow
-  silently, because range checking is unavailable there. }
+{ Copy(s,start,len) over an n-byte buffer. The end test is `len > n - start + 1`,
+  not `start + len - 1 > n`: on Int16 the sum can overflow silently. }
 function SliceCopyP(base: PChar; n, start, len: Integer): string;
 begin
   Result := '';
@@ -884,13 +870,8 @@ end;
 
 { True if S (already lowercased) is one of the CommonMark block-level tag names. } 
 function IsBlockTagName(const S: string): Boolean;
-{
-  One packed |-delimited blob instead of 62 separate AnsiString constants: the
-  array form costs 62 far pointers plus a 4-byte header per string on this
-  target, and every comparison was a call into the string-equality helper.
-  S arrives already lowercased and only ever [a-z0-9], so the delimiters make
-  the match whole-word. Measured -890 B, DGROUP -778 B.
-}
+{ One packed |-delimited blob instead of 62 AnsiString constants: the array form
+  costs a far pointer plus 4-byte header per string (-890 B, DGROUP -778 B). }
 const
   Blob: string = '|address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h1|h2|h3|h4|h5|h6|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul|';
 var
@@ -1159,13 +1140,8 @@ var
     Result := LineLen(curLine);
   end;
 
-  { Bounds-checked on purpose. Every call site is already guarded, and the
-    native -Cr suite proves no site ever went out of range when the old form
-    would have raised ERangeError - but the old form failed LOUDLY and this one
-    would read through a Nil pool pointer straight into the interrupt vector
-    table, which is this project's worst fault family (T1, and the >=2,050-line
-    wedge). One compare against zero is cheap insurance against that, so it
-    stays even though it is provably never taken. }
+  { Bounds-checked on purpose: every call site is guarded and the -Cr suite proves
+    it, but a Nil pool would read the IVT -- the worst fault family on this target. }
   function CurCh(o: Integer): Char;
   var
     b: PChar;
@@ -1519,14 +1495,8 @@ begin
   Result := False;
 end;
 
-{ Parses a list marker at the start of ALine (after up to 3 spaces).
-  ContentStart = 1-based position of the first non-blank char after the
-  marker (0 if the marker is at end of line).
-  ContentCol = number of columns to strip to reach item CONTENT on
-  continuation lines (marker_offset + marker width + gap, per cmark's
-  parse_list_marker padding rule: gap is the column-width of the spaces after
-  the marker, but only 1 column if the gap is >=5 or the marker is at EOL).
-  MarkerChar = the bullet character for bullet lists (unused for ordered). } 
+  { Parses a list marker after up to 3 spaces. ContentCol = columns to strip on
+    continuation lines (offset + width + gap; gap = 1 if >= 5 or marker at EOL). }
 function ParseListMarker(const ALine: string; out IsOrdered: Boolean;
   out Delim: Byte; out Start: LongInt; out MarkerWidth: Integer;
   out ContentStart: Integer; out ContentCol: Integer;
@@ -1673,15 +1643,8 @@ var
   i, start, n: Integer;
   c: Char;
 begin
-  { TWO passes, and the first one is the cheap one: count the line breaks, then
-    allocate the line array EXACTLY ONCE.
-    Growing it geometrically instead asked the allocator for 4, 8, ... 2,048 and
-    finally 4,096 six-byte records - one contiguous 24,576-byte request, issued on
-    a heap that a 2,050-line document has already ground down to a few kilobytes.
-    That single request is the allocation whose failure used to wedge the machine
-    (BUG T28), and the doubling also copied the whole array at every step. A count
-    pass costs one scan of text that is already in memory; it buys both of those
-    away and makes the line array O(n) instead of O(n squared). }
+  { Two passes: count line breaks first, then allocate the line array exactly
+    once; geometric growth peaked at one 24,576-byte contiguous request. }
 
   { pass 1 - count. Deliberately the SAME scan as pass 2 below (same start/end
     bookkeeping, same CRLF rule) so the two cannot disagree about the line count. }
@@ -2396,18 +2359,8 @@ begin
   end;
 end;
 
-{ The 2125 HTML5 named character references (entities.inc) are searched IN PLACE in
-  the packed blob: nothing parsed into strings, nothing allocated, so the table
-  costs exactly the bytes it is stored in.
-  Blob (v3), byte-wise sorted, entries of  HEADER REPLBYTES NAMESUFFIX :
-  HEADER = 0x80 + (prefix << 3) + (len - 1); prefix = leading bytes shared with the
-  previous name (0..15), len = replacement length (1..8). Name bytes are
-  [A-Za-z0-9] (< 0x80), so a byte >= 0x80 can only be a header: no name terminator
-  and no replacement separator. The replacement sits between header and name, so
-  it is skipped by length, never scanned, and may hold any byte. Every
-  ENT_BLOCK_SIZE-th entry stores its full name and is indexed in ENT_BLOCK_OF; both
-  come from tools/gen_entities.awk, so data and index cannot drift. Search = binary
-  search the block starts, then walk one block; a miss stops at the sort pass. }
+{ The 2125 named references are matched IN PLACE in the packed blob (layout is
+  specified in the entities.inc header): nothing parsed, nothing allocated. }
 
 const
   ENT_NAME_MAX = 31;   { longest entity name; the generator asserts the same }
@@ -2424,12 +2377,8 @@ begin
   EntBlobLen := Length(ENT_DATA);
 end;
 
-{ Decode the entry whose HEADER byte is at APos. APre/APreLen are the previous
-  entry's name and are unused when the entry stores its name in full (prefix 0).
-  Returns the name length, or ENT_NAME_MAX + 1 when it does not fit the buffer.
-  Sets ANext to the offset of the NEXT entry's header (past the blob after the
-  last entry) - the name scan already stops exactly there, so walking forward
-  costs nothing extra - and ARepl/AReplLen to this entry's replacement bytes. }
+{ Decodes the entry whose HEADER byte is at APos: APre/APreLen carry the previous
+  name, ANext the next header, ARepl/AReplLen the bytes; returns the name length. }
 function EntDecodeEntry(APos: Word; const APre: TEntName; APreLen: Integer;
   var ANm: TEntName; var ANext: Word; var ARepl: Word; var AReplLen: Integer): Integer;
 var
@@ -2710,12 +2659,8 @@ begin
   else Result := Char(Ord('A') + v - 10);
 end;
 
-{ How many output bytes PercentEncodeUrl below produces for
-  one input character. ONE function, because the length pass and the fill pass
-  must agree exactly or the buffer is wrong - an ordinary URL is entirely
-  unreserved characters, where the output is the same length as the input, and
-  guessing a multiplier instead of measuring would allocate six times what a
-  normal URL needs on a heap that has very little to spare. }
+{ Output bytes PercentEncodeUrl produces for one input character: the length pass
+  and the fill pass must agree exactly, and a guessed multiplier over-allocates. }
 function HrefEscLen(c: Char): Integer;
 begin
   if (c in ['a'..'z','A'..'Z','0'..'9']) or
@@ -2726,13 +2671,8 @@ begin
   else Result := 3;                          { %XX }
 end;
 
-{ Percent-encode a URL per CommonMark (cmark houdini_escape_href). ASCII only
-  for now; non-ASCII passes through (entity decoding is a later phase).
-  Two passes: HrefEscLen sums the exact output length, then the bytes are
-  written once into an exactly-sized string. The previous version appended with
-  `Result := Result + ...` per byte AND per character of each escape - for a URL
-  of nothing but spaces that is three reallocations and three full re-copies of
-  everything so far, per input character. }
+{ Percent-encodes a URL per cmark houdini_escape_href: HrefEscLen sums the exact
+  length, then bytes are written once. Non-ASCII passes through for now. }
 function PercentEncodeUrl(const S: string): string;
 var
   i, len, need: Integer;
@@ -3089,13 +3029,8 @@ type
   PStr = ^string; { pointer to a (long) string, for out-params }
   TInlineParser = object
 private
-  { The inline parser's own text. BOTH of these used to be `string` fields of a
-    heap-allocated class that the block parser creates and destroys once per
-    line - and again for every nested emphasis or link parse. That is the exact
-    fatal shape measured in rules.md T1: New/Dispose of a heap record with
-    managed fields, several alive at once. They are raw GetMem buffers owned and
-    freed by hand now, so the compiler emits no automatic bookkeeping anywhere
-    on the document path. This was the last of it. }
+  { The inline parser's own text as raw GetMem buffers, not `string` fields: a
+    heap class with managed fields is the fatal i8086 shape. }
   FSourceP: PChar;
   FSourceLen: Integer;
   FRoot: PInline;
@@ -3335,15 +3270,8 @@ begin
   Result := c in [' ', #9, #11, #12, #13, #10];
 end;
 
-{ URI autolink: scheme ":" then any number of characters outside
-  0x00-0x20 and <> then ">".  scheme = [A-Za-z] followed by 1 to 31 of
-  [A-Za-z0-9.+-], so 32 characters at most.  Returns end pos (index of '>') or 0.
-  NB: quantifiers are written in words, never as regex braces. A literal
-  open-brace inside a brace-delimited comment opens comment level 2 and makes the
-  compiler warn, and the i8086 build log is this project's diagnostic - it is how
-  the 16-bit-signed-parameter bugs were found - so these files stay warning-free.
-  The count to keep at zero is "Comparison might be always false"; comment-level
-  warnings are the same discipline. }
+{ URI autolink: scheme ":" then chars outside 0x00-0x20 and <> then ">"; returns
+  the index of '>' or 0. Never write `{n,m}` here: braces nest comments -> warn. }
 function TInlineParser.ScanAutolinkUri(j: Integer): Integer;
 var
   i: Integer;
@@ -3740,14 +3668,8 @@ begin
   end;
 end;
 
-{ pos = index of '<'. Returns the 1-based index just past a complete inline
-  HTML element (autolink URI, autolink email, comment, CDATA, declaration,
-  processing instruction, or tag), or 0. Mirrors cmark handle_pointy_brace
-  ordering.
-
-  The grammar itself lives in ScanRawHtmlEnd - it used to be duplicated here
-  verbatim (rules.md T11). ScanRawHtmlEnd returns the index OF the element's
-  terminating '>', so this caller adds the 1 to get "just past". }
+{ pos = index of '<'. Returns the index just past a complete inline HTML element,
+  or 0; ScanRawHtmlEnd gives the index OF the '>' so this caller adds the 1. }
 function TInlineParser.ScanHtmlEnd(pos: Integer): Integer;
 var
   j, i: Integer;

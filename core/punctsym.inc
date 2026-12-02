@@ -1,50 +1,29 @@
 (*!
- * punctsym.inc - Unicode whitespace + P/S categories for emphasis
- * flanking (cmark 0.31.2 src/utf8.c).
+ * punctsym.inc - Unicode whitespace + P/S categories for emphasis flanking
+ * (cmark 0.31.2 src/utf8.c).
  *
  * AUTO-GENERATED - do not edit by hand.
- * Generator: tools/gen_punctsym.awk (run it with LC_ALL=C).
- * Data lineage: the hand-transcribed comparison chain this file
- *   replaced, which was itself cmark_utf8proc_is_punctuation_or_symbol.
- * FORMAT: v3 (sorted range table, page-biased Word starts).
- *   334 ranges covering 8580 code points (parsed 334 from
- *   the source chain,  adjacent pairs merged):
- *   199 ranges in page 0, 135 in page 1.
+ * Generator: tools/gen_punctsym.awk (run it with LC_ALL=C). Data lineage: the
+ * hand-transcribed comparison chain it replaced (cmark_utf8proc_is_punctuation_or_symbol).
+ * FORMAT: v3, 334 sorted ranges over 8580 code points (199 in page 0, 135 in page 1).
  *
- * WHY A TABLE AND NOT THE COMPARISON CHAIN IT REPLACED.
- *   The old chain declared `cp: Integer`. On i8086 Integer is 16-bit
- *   SIGNED (max 32,767) but the constants here run to 129994, so the
- *   compiler proved 177 of the 334 ranges unreachable and deleted them:
- *   emphasis flanking was wrong for every code point above U+7FFF on
- *   the target, and native tests could not see it because native
- *   Integer is 32-bit. Widening the parameter alone costs +9,120 B,
- *   because it makes all of those comparisons live code again. A
- *   sorted range table buys the same correctness for ~2 KB of RODATA
- *   and one binary search, at ~35x fewer comparisons per call on a
- *   4.77 MHz 8088.
+ * ARITHMETIC RULE: every comparison is between SIGNED LongInt values and the
+ * range test is written `cp - s >= n`, never `cp > s + n - 1`, so no intermediate
+ * can overflow. Never introduce LongWord here: signed/unsigned mixing inside an
+ * expression is the bug class this file exists to avoid. PSSymLen is a Word only
+ * because 7 ranges exceed 255; widen it into a LongInt local before comparing.
  *
- * ARITHMETIC RULE: every comparison here is between SIGNED LongInt
- * values, and the range test is written `cp - s >= n` rather than
- * `cp > s + n - 1` so no intermediate can overflow. Do NOT introduce
- * LongWord here: signed/unsigned mixing inside an expression is
- * exactly the class of bug this file exists to fix. PSSymLen is a
- * Word only because 7 ranges exceed 255; it is widened into a LongInt
- * local before it is ever compared.
+ * STARTS ARE PAGE-BIASED WORDS: PSSymStart holds the true start for the first
+ * PSSymPageSplit entries and (true start - 65536) for the rest. The generator
+ * asserts no range straddles U+10000 and that page 1 is a contiguous tail, so one
+ * compare picks the bias. Keep `if mid >= PSSymPageSplit then Inc(s, 65536)`:
+ * dropping it silently re-points every astral range at the BMP. 65536 is a named
+ * LongInt constant, never a bare literal, for the same 16-bit reason.
  *
- * STARTS ARE PAGE-BIASED WORDS. PSSymStart holds a Word per range:
- * the true start for the first PSSymPageSplit entries, and
- * (true start - 65536) for the rest. The generator ASSERTS that no
- * range straddles U+10000 and that page 1 is a contiguous tail, so
- * one compare against PSSymPageSplit picks the right bias. The
- * reconstruction `if mid >= PSSymPageSplit then Inc(s, 65536)` must
- * stay - dropping it silently re-points every astral range at the
- * BMP. 65536 is a named LongInt constant, never a bare literal, for
- * the same 16-bit reason as above.
- *
- * PROOF. After any regeneration run BOTH:
- *   tests/punct_test.pas  ref chain vs table, every cp U+0000..U+10FFFF
+ * PROOF after any regeneration, run BOTH:
+ *   tests/punct_test.pas  chain vs table, every cp U+0000..U+10FFFF
  *   tests/cm_test.pas     652 spec examples
- *!*)
+ !*)
 
 function IsSpaceCP(cp: LongInt): Boolean;
 begin

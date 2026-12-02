@@ -3,49 +3,27 @@
  *
  * AUTO-GENERATED - do not edit by hand.
  * Generator: tools/gen_entities.awk (run it with LC_ALL=C). Data lineage: cmark
- * 0.31.2 src/entities.inc, 2125 entities. FORMAT: v3
- * After any regeneration, prove the data is unchanged with:
+ * 0.31.2 src/entities.inc, 2125 entities. FORMAT: v3. Prove a regeneration with:
  *   diff <(awk -v MODE=decode -f tools/gen_entities.awk NEW.inc) \
  *        <(awk -v MODE=decode -f tools/gen_entities.awk OLD.inc)
  *
- * ENT_DATA is a packed run of (name, replacement) pairs:
- *     entry := HEADER REPLBYTES NAMESUFFIX
- *   - HEADER    : ONE byte, always >= 0x80, packing the two fields that v2
- *                 spent a whole punctuation character each on:
- *                   header = 0x80 + (prefix << 3) + (len - 1)
- *                 prefix = bytes shared with the PREVIOUS name (0..15; forced
- *                 to 0 at every ENT_BLOCK_SIZE-th entry, whose offset is
- *                 listed in ENT_BLOCK_OF, so a lookup binary-searches the block
- *                 starts and then scans at most ENT_BLOCK_SIZE delta-coded
- *                 names); len = replacement length, 1..8.
- *                 The HIGH BIT is what makes one byte enough: name bytes are
- *                 [A-Za-z0-9] and therefore always < 0x80, so a byte >= 0x80
- *                 can only ever be a header - the name needs no terminator and
- *                 the replacement needs no separator. v2 could not do this
- *                 because its header bytes had to stay printable ASCII; a
- *                 high-bit byte written as #ddd costs four source chars and
- *                 ONE binary byte, so the packing is free.
- *   - REPLBYTES : len raw UTF-8 bytes, placed BEFORE the name so the reader
- *                 reads the length from the header and skips them without
- *                 scanning. Multi-code-point references (ngE = U+2267 U+0338)
- *                 are the concatenated UTF-8 bytes. A replacement may contain
- *                 ANY byte at all - including 0x3B (';' in &semi;) and bytes
- *                 >= 0x80 - because nothing ever scans through one.
- *   - NAMESUFFIX: the rest of the name, [A-Za-z0-9], running up to the next
- *                 header byte (or the end of the blob). Names are byte-wise
- *                 sorted, so the run is sorted and each block is a contiguous
- *                 slice.
- * Bytes >= 0x80, the literal delimiter, the hash escape marker, semicolon, and
- * control bytes are written as #ddd (exactly three digits) so this file stays
- * pure ASCII and the compiler can never code-page-convert it.
- * Looked up in place - nothing is parsed into strings at run time (see cmark.pas).
- * ENT_BLOCK_OF holds the 1-based BYTE offset of every ENT_BLOCK_SIZE-th entry
- * (offsets are into the bytes ENT_DATA holds, not into this source text); each
- * such entry stores its name in full, which is what makes binary search possible.
- * v3 needs NO decode table: v2 emitted a 256-byte ENT_PREFIX_OF array whose only
- * job was telling name bytes from prefix/length chars, and the high bit now does
- * that with one comparison.
- *!*)
+ * ENT_DATA is a byte-wise sorted run of  HEADER REPLBYTES NAMESUFFIX :
+ *   HEADER    : one byte, always >= 0x80, = 0x80 + (prefix << 3) + (len - 1);
+ *               prefix = bytes shared with the PREVIOUS name (0..15), len =
+ *               replacement length (1..8). Name bytes are [A-Za-z0-9], always
+ *               < 0x80, so a byte >= 0x80 can only be a header: no name
+ *               terminator and no replacement separator are needed.
+ *   REPLBYTES : len raw UTF-8 bytes, placed BEFORE the name so the reader skips
+ *               them by length; multi-code-point references are concatenated.
+ *               A replacement may hold ANY byte (';' in &semi;, bytes >= 0x80)
+ *               because nothing ever scans through one.
+ *   NAMESUFFIX: the rest of the name, [A-Za-z0-9], up to the next header byte.
+ * Every ENT_BLOCK_SIZE-th entry forces prefix 0 (name in full) and its 1-based
+ * byte offset (into ENT_DATA, not this source) is in ENT_BLOCK_OF: a lookup
+ * binary-searches the block starts, then scans at most one block. Bytes >= 0x80,
+ * the delimiter, the # escape marker and control bytes are written #ddd (exactly
+ * three digits) so this file stays pure ASCII and cannot be code-page-converted.
+ !*)
 const
   ENT_COUNT = 2125;
   ENT_BLOCK_SIZE = 16;

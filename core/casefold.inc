@@ -3,12 +3,10 @@
  *
  * AUTO-GENERATED - do not edit by hand.
  * Generator: tools/gen_casefold.py. Data lineage: cmark 0.31.2 src/case_fold.inc.
- * FORMAT: v2 (range table). 302 records = 198 runs + 104 exceptions, 471 CFRepl
- * bytes. Replaces a 1,559-entry per-code-point table plus 4,658 replacement bytes
- * (11,622 B) with 2887 B. The generator PROVES the two tables agree for every code
- * point U+0000..U+1FFFF before writing this file, and asserts every constant fits
- * the LongWord it is declared as - see the header of tools/gen_casefold.py for the
- * 16-bit-wrap bug that this file must never bring back.
+ * FORMAT: v2 range table, 302 records (198 runs + 104 exceptions), 471 CFRepl
+ * bytes. The generator PROVES agreement with the per-code-point table it replaced
+ * for every cp U+0000..U+1FFFF and asserts every constant fits the LongWord it is
+ * declared as (a 16-bit wrap here is silent -- see tools/gen_casefold.py).
  *
  * CFStart[i] is the first code point of record i; CFInfo[i] describes it:
  *   bit 31 = 1  exception: bits 0..23 byte offset into CFRepl, bits 24..27 length
@@ -16,7 +14,7 @@
  *                          bits 10..26 delta+65536; covers start+stride*k for
  *                          k in 0..count-1, each folding to cp+delta
  * Records are sorted by CFStart and their covered sets are disjoint.
- *!*)
+ !*)
 const
   CFRecCount = 302;
   CFReplCount = 471;
