@@ -34,8 +34,9 @@ const
   EDIT_LEFT   = 2;
   EDIT_RIGHT  = 78;
 
-  { CP437 cells per TAB stop. A power of two: column maths uses AND, not a divide. }
-  TAB_STOP    = 8;
+  { CP437 cells per TAB stop: 4 = the CommonMark 0.31.2 section 2.2 measure, so the
+    screen agrees with the export. Power of two: the maths is an AND, not a divide. }
+  TAB_STOP    = 4;
 
   { AT_BG is constant; AT_TEXT/AT_INV/AT_DIM are set by InitVideo per adapter
     class. Blink bit 7 stays CLEAR in every attribute (MDA/VGA would blink). }
@@ -782,6 +783,29 @@ begin
   end;
 end;
 
+{ Byte position of the character occupying visual column `want` (0-based). A TAB
+  spans its padding, so this never lands mid-character or part-way into a tab. }
+function ByteAtCol(const s: string; want: Integer): Integer;
+var b, v, w: Integer;
+begin
+  b := 1; v := 0;
+  while b <= Length(s) do
+  begin
+    if v >= want then Break;
+    if Ord(s[b]) = 9 then
+      w := TAB_STOP - (v and (TAB_STOP - 1))
+    else if IsCont(Ord(s[b])) then
+      w := 0
+    else
+      w := 1;
+    if v + w > want then Break;   { want falls inside this character's span }
+    Inc(v, w);
+    Inc(b);
+  end;
+  Result := b;
+  if Result > Length(s) then Result := Length(s);
+end;
+
 { INT 1Bh hook: the default BIOS Ctrl-Break kills the app without our teardown, leaving the video
   mode unrestored; we restore, then chain to the BIOS handler. Ctrl-C stays the raw escape hatch. }
 procedure CtrlBreakHook; interrupt;
@@ -1154,8 +1178,10 @@ begin
 end;
 
 procedure UpdateScroll;
-var visH, visW: Integer;
+var visH, visW, curV, hsV: Integer;
+  line: string;
 begin
+  line := Lines[CurLine];
   visH := EDIT_BOTTOM - EDIT_TOP + 1;
   visW := EDIT_RIGHT - EDIT_LEFT + 1;
   if CurLine < VScroll then VScroll := CurLine;
@@ -1163,8 +1189,14 @@ begin
   if VScroll < 0 then VScroll := 0;
   if VScroll > High(Lines) then VScroll := High(Lines);
   if VScroll < 0 then VScroll := 0;
-  if CurCol < HScroll then HScroll := CurCol;
-  if CurCol >= HScroll + visW then HScroll := CurCol - visW + 1;
+  { columns, not bytes: a TAB spans several columns, so byte maths scrolls at
+    the wrong point -- and part-way into a TAB -- on a tabbed line }
+  curV := VCols(line, CurCol);
+  hsV  := VCols(line, HScroll);
+  if curV < hsV then
+    HScroll := CurCol
+  else if curV >= hsV + visW then
+    HScroll := ByteAtCol(line, curV - visW + 1) - 1;   { ByteAtCol returns 1-based }
   if HScroll < 0 then HScroll := 0;
   { a scroll change re-exposes different lines: everything must be rebuilt }
   if (VScroll <> LastVScroll) or (HScroll <> LastHScroll) then
@@ -2595,20 +2627,21 @@ const
   txt: array[0..5] of string = (
     'Time to Mark It!',
     '',                          { version line, filled below from constants }
-    '',
-    'A Markdown editor for DOS.',
-    'MIT licensed.',
+    '2026 Andrew Cunningham',
+    'Vibe-coded locally with open-weight',
+    'Apache 2.0 models on Apple Silicon Macs',
     '');
 begin
-  FillRect(20, 8, 60, 16, 32, AT_INV);
-  DrawBox(20, 8, 60, 16, AT_INV);
+  { 57 columns: the credit lines need 39 and the old 41-column box had room for 36. }
+  FillRect(12, 8, 68, 16, 32, AT_INV);
+  DrawBox(12, 8, 68, 16, AT_INV);
   for r := 0 to High(txt) do
-    PutStr(24, 10+r, txt[r], AT_INV);
+    PutStr(15, 10+r, txt[r], AT_INV);
   { IntToStr, not Str(): this was the program's only Str() call and Str() pulls
     the RTL value-to-string machinery. Two appends, never a `+` chain. }
   vs := APP_VERSION + ' build ';
   vs := vs + IntToStr(APP_BUILD);
-  PutStr(24, 11, vs, AT_INV);
+  PutStr(15, 11, vs, AT_INV);
   PutStr(32, 15, '< Press any key >', AT_TEXT);
 end;
 
