@@ -3024,8 +3024,14 @@ begin
       bt  = boot: first instruction to first full paint, ms
       tp  = typing path (one dirty row + flush + chrome checks), ms
       ch  = full chrome redraw, ms        fs = full-screen video write, ms
-      cpu = 50k-add loop, ms (~190 on a real 8 MHz 8088; a much bigger number
-            means the VM is underclocked and scales every figure here)
+      cpu = 50k-add loop, ms. MODELLED from the disassembly of this very loop
+            (objdump -b binary -mi8086 of the built EXE: 21 instructions /
+            60 bytes, fetch-bound at 60 x 4 = 240 clocks/iteration, so
+            ~2,514 ms at 4.77 MHz). MEASURED 3,789.8 ms on the 8088 @
+            4.77 MHz VM = 362 clocks/iter; the 1.5x excess over the model is
+            DRAM-refresh DMA steals. An earlier "~190 ms on a real 8 MHz
+            8088" note here was wrong by ~20x - do not reintroduce a
+            baseline that has not been derived or measured.
       k17 = BIOS keyboard flags, q = key queued, a = Alt presses seen,
       n   = keys consumed by NextKey }
     { Sequential appends throughout. A 22-operand `+` chain compiled to one
@@ -3339,9 +3345,12 @@ begin
     benches, back on to display them. }
   PerfOn := False;
   PerfPhases := False;
-  { CPU baseline: 50,000 adds. A real 8 MHz 8088 does this in ~125 ms; a much
-    bigger number means the VM is running below full speed and scales every
-    other figure here. }
+  { CPU baseline: 50,000 adds. The loop as compiled is 21 instructions /
+    60 bytes and FETCH-bound (60 x 4 = 240 clocks/iteration on the 8088), so
+    50,000 iterations is ~12M clocks = ~2,514 ms at 4.77 MHz. Measured
+    3,789.8 ms on the 8088 @ 4.77 MHz VM (362 clocks/iter; refresh DMA steals
+    plus queue re-init on the taken jump). A previous "~125 ms on a real 8 MHz
+    8088" note here disagreed with the other one and was wrong by ~20x. }
   t0 := BiosTicks;
   CpuSink := 0;
   for j := 1 to 50000 do CpuSink := CpuSink + j;
