@@ -17,13 +17,8 @@ const
   ROWS = 25;
   CELLS = COLS * ROWS;
 
-  { layout (1-based, EDIT-style window frame):
-    row 1  menu bar
-    row 2  top border + filename notch (up arrow at the scrollbar top)
-    rows 3..22  text, between left/right border columns
-    row 23 bottom border (down arrow at the scrollbar bottom)
-    row 24 horizontal scrollbar (left/right arrows at the ends)
-    row 25 status line }
+  { EDIT-style frame: 1 menu, 2 top border, 3..22 text, 23 bottom border,
+    24 h-scrollbar, 25 status; scroll arrows sit at the border/scrollbar ends. }
   MENU_ROW    = 1;
   TITLE_ROW   = 2;
   EDIT_TOP    = 3;
@@ -72,12 +67,8 @@ var
   { ---- video ---- }
   VColor: array[0..CELLS*2-1] of Byte absolute $B800:$0000;
   VMono:  array[0..CELLS*2-1] of Byte absolute $B000:$0000;
-  { Word aliases of the same two apertures. A text-mode cell is char+attr, and
-    little-endian makes it exactly one Word (low byte = char, high byte = attr),
-    so the flush can push ONE far word store per cell instead of two far byte
-    stores. On an 8088 in the LARGE model every far access reloads the segment,
-    which is why the byte-wise full-screen flush measured 94.7 ms (24 us/byte).
-    The byte arrays stay for the byte-wise paths. }
+  { A text cell is char+attr = one little-endian Word, so the flush can push one
+    far word store per cell; every far access reloads the segment on an 8088. }
   VColorW: array[0..CELLS-1] of Word absolute $B800:$0000;
   VMonoW:  array[0..CELLS-1] of Word absolute $B000:$0000;
   IsMono: Boolean;
@@ -211,12 +202,8 @@ const
 function GetVideoMode: Byte;
 var reg: Registers;
 begin
-  { INT 10h AH=0Fh (Return Video Mode) is supported by every PC video BIOS
-    including MDA/Hercules and returns the real INT 10h mode number.
-    (The old INT 1Ah AX=1A00 probe was wrong on CGA-era BIOSes: it returns
-    a display CODE there, not a mode - and where INT 1Ah is an IRET stub,
-    AL stayed 0 -> OrigMode 0 -> exit dropped the machine into 40-column
-    mode 0, the "huge DOS prompt on exit" bug.) }
+  { INT 10h AH=0Fh returns the real mode on every PC video BIOS including MDA;
+    INT 1Ah AX=1A00 returns a display code, not a mode, and can be an IRET stub. }
   FillChar(reg, SizeOf(reg), 0);
   reg.AH := $0F;
   Intr($10, reg);
@@ -226,13 +213,8 @@ end;
 function MonoAdapter: Boolean;
 var reg: Registers;
 begin
-  { BIOS equipment word (INT 11h) AH bits 5+4 = initial video mode:
-    $30 = 80x25 MONO primary (MDA/Hercules), $20 = 80x25 color, $10 = 40x25
-    color. These bits live in AH (equipment word bits 13-12) - NOT in AL.
-    (Testing AL instead reads the parallel-printer count bits, which made
-    build 8 see a "mono"/"EGA" adapter on the real 86Box CGA VM, whose
-    BIOS returns AX=$006D.) Many BIOSes leave these bits zero, so this is
-    only a tie-breaker, never the primary signal. }
+  { INT 11h video mode is AH bits 5+4 ($30 mono 80x25, $20/$10 color) - AL's
+    matching bits are the printer count. Often zero, so a tie-breaker only. }
   FillChar(reg, SizeOf(reg), 0);
   Intr($11, reg);
   Result := (reg.AH and $30) = $30;
@@ -267,14 +249,8 @@ begin
   until (t <> t0) or (i > 30000);
 end;
 
-{ Sample a 6845 status port continuously for ~40 ms (about 2.5 complete
-  60 Hz refresh cycles) and report whether ANY bit changed. The bits that
-  move are the per-scanline display-enable bit (~64 us period) and the
-  vertical-retrace bit, which is only set for ~45 us of each 16.6 ms frame:
-  a two-sample test spaced one timer tick (214 us) apart therefore misses
-  them ~99% of the time and reported "no CGA, no MDA" on the real 86Box CGA
-  VM. A card-less slot / un-decoded address reads constant, so absence still
-  tests false. Cost when a card is absent: ~40 ms (once at startup). }
+  { Sample a 6845 status port for ~40 ms: display-enable and retrace bits are set
+    for only ~45 us per frame, so a two-sample test misses them ~99% of the time. }
 { NOTE: the parameter must NOT be named "port" - FPC is case-insensitive and
   a local named Port/port shadows the Port[] intrinsic ("Illegal qualifier"). }
 function CrtcToggles(crtcAddr: Word): Boolean;
@@ -390,13 +366,8 @@ end;
 function EgaPlusAdapter: Boolean;
 var reg: Registers;
 begin
-  { BIOS equipment word (INT 11h) AH bit 3 (equipment word bit 11): set only
-    when an EGA/MCGA/VGA adapter is attached. CGA-class (and PCjr/Tandy) and
-    MDA/Hercules test false. The bit is in AH, NOT AL - AL bit 3 is a
-    parallel-printer count bit (that false positive is what made build 8 ask
-    a CGA card for mode 7). (An INT 1Ah AX=1A00 probe was tried first - real
-    CGA BIOSes implement it as "unsupported", but DOSBox-X implements INT 1A
-    on EVERY machine type, so it falsely reports EGA+ under machine=cga.) }
+  { INT 11h AH bit 3 (word bit 11) is set only for EGA/MCGA/VGA; CGA-class and
+    MDA/Hercules test false. AL bit 3 is a printer count - a false EGA there. }
   FillChar(reg, SizeOf(reg), 0);
   Intr($11, reg);
   Result := (reg.AH and $08) <> 0;
@@ -424,24 +395,11 @@ end;
 procedure InitVideo;
 var useColor: Boolean;
 begin
-  { Adapter-aware setup: mode 7 monochrome text at $B000 on MDA/Hercules
-    and EGA+ (the guaranteed mono EDIT look); color text mode 3 at $B800
-    on CGA-class (which has no mode 7 and no $B000 - forcing mode 7 there
-    was the CGA black screen). Original mode is restored on exit.
-    /M forces mono mode 7, /C forces color mode 3 (escape hatch for
-    adapters the INT 11h bits misclassify, e.g. CGA+mono combo cards). }
+  { Mode 7 mono at $B000 on MDA/Hercules and EGA+; CGA-class has no mode 7 or
+    $B000, so it gets color mode 3. /M and /C force either one. }
   OrigMode := GetVideoMode;
-  { Adapter class decision, in order of trust:
-    1. INT 11h AH bit 3 (EGA/MCGA/VGA present) - and an EGA strap-configured
-       for a mono panel genuinely wants mode 7.
-    2. NOT EGA + EGA/VGA ROM signature present -> treat as EGA-class mono.
-    3. CGA CRTC port $3DA live -> color mode 3.  (The case that fixes the
-       real-CGA black screen: XT-class BIOSes misreport the equipment word
-       (the 86Box genxt/CGA VM returns AX=$006D), so only a live CRTC tells
-       the truth. The old INT 11h-only logic forced mode 7 + $B000 into a
-       board that has neither = pure black.)
-    4. MDA CRTC port $3BA live -> mono mode 7.
-    5. Nothing answered: trust the INT 11h AH video bits, else color. }
+  { Live CRTC probes outrank INT 11h because XT-class BIOSes misreport the
+    equipment word (86Box genxt/CGA returns AX=$006D): only $3DA proves CGA. }
   if EgaPlusAdapter then
     useColor := False
   else if EgaVgaRom then
@@ -456,12 +414,8 @@ begin
   else if ParamForceMono then useColor := False;
   if useColor then
   begin
-    { CGA-class color text mode. Attribute byte = (blink<<7)|(bg<<4)|fg, so
-      $07 = white on black (text) and $70 = black on white (reverse chrome) -
-      the same visual mapping the mono path uses. (Builds 5-8 had these two
-      SWAPPED, which on real CGA rendered body text black-on-white and the
-      menu bar white-on-black - verified on the 86Box CGA VM. The test DOSBox
-      swaps the nibbles, which is what hid it: rules.md "nibble-swap" quirk.) }
+    { CGA attribute byte = (blink<<7)|(bg<<4)|fg, so $07 is white-on-black text
+      and $70 black-on-white chrome; the mono path uses the same mapping. }
     SetVideoMode(3);
     if GetVideoMode = 3 then
     begin
@@ -583,11 +537,8 @@ end;
 procedure HideCursor;
 var reg: Registers;
 begin
-  { INT 10h AH=01 CH=$30 CL=$00 hides the cursor universally: the 6845 stores
-    only 5 bits of CH, so CGA/MDA see start=16 > end=0 (invalid shape =
-    cursor off); VGA/BIOS honors start>end too. The old AH=$20 is
-    AT-class+ only - on CGA, AX=$2000
-    means "disable cursor emulation" and AH=01 never re-enables it. }
+  { CH=$30 CL=$00 hides the cursor everywhere: the 6845 stores 5 CH bits, so
+    CGA/MDA see start>end = off. AX=$2000 is AT-class only and irreversible. }
   FillChar(reg, SizeOf(reg), 0);
   reg.AH := $01; reg.CH := $30; reg.CL := $00;
   Intr($10, reg);
@@ -595,15 +546,8 @@ end;
 
 { ============================ drive probe ============================ }
 
-{ BIOS disk reset + drive parameters (INT 13h) NEVER raise the DOS critical
-  error (INT 24h) and never hang - unlike DOS disk calls on a missing or
-  empty drive, which prompt "Abort, Retry, Fail?" and kill the app on
-  Abort. The browser calls this before FindFirst on a floppy drive so ~B~
-  on a one-drive machine (or an empty real B:) shows an empty list instead
-  of a crash. (An INT 24h "Fail" handler was tried first and removed: it
-  could not be exercised in the test environment - DOSBox-X never raised
-  INT 24 there - and RBIL warns FAIL gets converted to ABORT when not
-  allowed, which silently kills the app. Revisit against real hardware.) }
+{ INT 13h reset/params never raise INT 24h or hang, unlike DOS disk calls on a
+  missing or empty drive; the browser calls this before FindFirst on floppies. }
 function DrivePresent(d: Byte): Boolean;
 var reg: Registers;
 begin
@@ -649,11 +593,8 @@ begin
   Bda1E := PWord(Ptr($0040, $001E))^;
 end;
 
-{ ---- /P A-B controls: the SAME address read both ways -------------------
-  If Mem[] and Ptr()^ ever disagree, the intrinsic is not addressing the byte
-  we asked for. 0040:0049 is the control that settles it without any input:
-  it holds the current video mode and MUST read $03 on a CGA machine in mode 3
-  ($07 on mono). The telemetry prints it as m49=ptr[mem]. }
+{ /P A-B control: 0040:0049 holds the video mode and must read $03 in CGA mode 3
+  ($07 mono), so Mem[] vs Ptr()^ disagreement about one byte is visible. }
 function Bda17Mem: Byte; begin Bda17Mem := Mem[$0040:$0017]; end;
 function Bda17Ptr: Byte; begin Bda17Ptr := PByte(Ptr($0040, $0017))^; end;
 function Bda18Mem: Byte; begin Bda18Mem := Mem[$0040:$0018]; end;
@@ -661,11 +602,8 @@ function Bda18Ptr: Byte; begin Bda18Ptr := PByte(Ptr($0040, $0018))^; end;
 function Bda49Mem: Byte; begin Bda49Mem := Mem[$0040:$0049]; end;
 function Bda49Ptr: Byte; begin Bda49Ptr := PByte(Ptr($0040, $0049))^; end;
 
-{ Left or right Alt currently held down, per the BIOS keyboard flag bytes
-  (0040:17 bit 3 = left Alt, 0040:18 bit 3 = right Alt / extended). Every
-  poll that sees the bit set bumps AltSeen, so "can this build read the Alt
-  flag at all?" is answerable with an Alt+letter keystroke (which the agent
-  harness CAN deliver reliably) instead of needing a bare-Alt press. }
+{ Left/right Alt held, per BIOS flags 0040:17 bit 3 and 0040:18 bit 3; any poll
+  that sees it bumps AltSeen, so Alt+letter proves the flag is readable. }
 function AltHeldNow: Boolean;
 var now: Boolean;
 begin
@@ -746,13 +684,8 @@ begin
   Intr($16, reg);
   KeyCh    := Chr(reg.AL);
   KeyScan  := reg.AH;
-  { The shift/Ctrl/Alt state must be read from the BIOS flag byte, NEVER from a
-    register: INT 16h AH=00h returns only AH=scan / AL=ASCII and preserves CX,
-    so the previous `KeyFlags := reg.CH` was ALWAYS 0 - which silently killed
-    every AT-class Alt+letter path and made Shift+Tab unreachable. 0040:0017 is
-    the same byte AltHeldNow polls above, and is maintained by every BIOS class
-    (verified on the 86Box XT BIOS). Sampled immediately after the blocking
-    read, while the modifier is still physically down. }
+    { Modifiers come from the BIOS flag byte 0040:0017, never a register: INT 16h
+      AH=00h preserves CX, so the old `KeyFlags := reg.CH` was always 0. }
   KeyFlags := PByte(Ptr($0040, $0017))^;
   Inc(KeyCount);
   LastKeyCh := Ord(KeyCh);
@@ -776,12 +709,8 @@ begin
   Result := (KeyFlags and $08) <> 0;
 end;
 
-{ ============================ UTF-8 <-> CP437 ============================
-  The document buffer and files on disk are UTF-8 (rules.md); the screen is
-  CP437. Display converts per visible character (ASCII fast path), the
-  keyboard converts CP437 extended keys to UTF-8 before insertion, and save
-  / HTML export write the buffer unchanged. CurCol/HScroll stay BYTE offsets
-  into the line; movement functions keep them on character boundaries. }
+{ Buffer/files are UTF-8, screen CP437: display converts on read, keyboard on
+  insert, save/export unchanged. CurCol/HScroll stay byte offsets into a line. }
 const
   { Unicode value of CP437 bytes $80..$FF (IBM set). }
   CpuTbl: array[0..127] of Word = (
@@ -801,11 +730,8 @@ const
     $03A6,$0398,$03A9,$03B4,$221E,$03C6,$03B5,$2229,
     $2261,$00B1,$2265,$2264,$2320,$2321,$00F7,$2248,
     $00B0,$2219,$00B7,$221A,$207F,$00B2,$25A0,$00A0);
-  { Common Unicode punctuation with no CP437 glyph -> best display-only
-    approximation (the buffer keeps the original UTF-8; saving is lossless).
-    All dash variants map to plain '-': mapping the em dash to the CP437
-    box-drawing horizontal $C4 rendered a stray-looking bar segment in the
-    middle of running text (user report 2026-11-28). }
+  { Unicode punctuation with no CP437 glyph gets a display-only approximation
+    (buffer keeps UTF-8); dashes map to '-' not $C4, which read as a bar. }
   AliasCp:  array[0..15] of Word = (
     $00AD,$2010,$2011,$2012,$2013,$2014,$2018,$2019,
     $201A,$201B,$201C,$201D,$201E,$201F,$2026,$2032);
@@ -923,14 +849,8 @@ begin
   Result := s;
 end;
 
-{ ============================ perf instrumentation (/P) ====================
-  PIT counter 0 counts DOWN at 1.193182 MHz from 65536 and reloads every
-  54.9 ms. Latch-and-read gives 0.84 us resolution, which is the right scale
-  for per-frame render costs on an 8 MHz 8088. TicksBetween unwraps one
-  reload, so a phase longer than 54.9 ms under-reports by that much - fine
-  for what we measure (and the boot timer uses the free-running INT 1Ah
-  counter instead, which does not wrap on that scale). All of this is inert
-  unless /P is on the command line. }
+{ PIT counter 0 counts down at 1.193182 MHz and reloads every 54.9 ms; unwrapped
+  latch reads give 0.84 us resolution. Inert unless /P is on the command line. }
 function PitTicks: LongInt;
 var lo, hi: Byte;
 begin
@@ -948,13 +868,8 @@ begin
   TicksBetween := d;
 end;
 
-{ BIOS timer tick counter (INT 1Ah, 1.193182 MHz, 32-bit CX:DX).
-  ⚠ DOES NOT WORK ON THIS BIOS: the real 86Box genxt/XTIDE machine returns
-  CX=DX=0 from INT 1Ah AH=00 (measured with the /P overlay: every INT 1Ah
-  derived number read 0.0). Kept only because it is the portable way to get
-  sub-millisecond time on machines that do implement it - do NOT use it as a
-  measurement source here; use the BIOS tick word at 0040:6C (18.2065 Hz) for
-  anything aggregate, and the bench below for per-frame costs. }
+{ INT 1Ah AH=00 returns CX=DX=0 on the real 86Box genxt/XTIDE BIOS: use the tick
+  word at 0040:6C for aggregate time and the PIT bench for per-frame costs. }
 function ClockTicks: LongInt;
 var reg: Registers;
 begin
@@ -1339,14 +1254,8 @@ begin
   Result := spc * bytesec * freeclus;
 end;
 
-{ Normalize a path the user gave us (command line or browser name field).
-  "B:FILE" is a DRIVE-RELATIVE path: DOS resolves it against that drive's
-  current directory, which we never set for a drive we never selected, and
-  the RTL does not insert the separator for us - so `MARKIT B:SAMPLE.MD`
-  opened nothing and reported "Open failed" (real 86Box 8088/CGA VM, build 9).
-  Rewrite it to the absolute root form "B:\FILE", which is what typing a
-  drive letter means at the prompt, and a bare "B:" to "B:\". Anything else
-  (already-absolute "B:\DIR\FILE", plain "FILE") is returned unchanged. }
+  { "B:FILE" is drive-relative (a CWD we never set, and the RTL adds no
+    separator), so rewrite it to the absolute root form "B:\FILE". }
 function NormPath(const path: string): string;
 var
   s: string;
@@ -1367,11 +1276,8 @@ begin
   end;
 end;
 
-{ ---- whole-file read / write ------------------------------------------------
-  Why an Open or Save failed, so the status line can name the reason instead of
-  just saying "failed". As with the export writer there is deliberately no
-  "disk full" detection after the write: MS-DOS 3.3 (our minimum spec) has no
-  such INT 21h error code, so a full disk reaches us as an I/O error code. }
+{ Why an Open or Save failed, so the status line can name the reason instead of
+  just "failed"; a full disk reaches us as a plain I/O error code. }
 const
   FIO_OK     = 0;
   FIO_NOFILE = 1;   { could not open, or could not create, the file }
@@ -1386,15 +1292,8 @@ const
     DGROUP permanently. } 
   IOBUF = 4096;
 
-{ Largest document this target can hold in ONE string. On a 16-bit target a
-  long string's length is stored in a signed Int16 (the header is 4 bytes:
-  refcount at data-4, length at data-2 - see rules.md), so a document past
-  32767 bytes ends up with a Length() that reads NEGATIVE. That is what made
-  both of these functions lie: the writer's loop condition was false on the
-  first test, so it wrote an EMPTY file and returned success, and the reader
-  could not represent such a file at all. Refuse over-size documents here,
-  with a clear message, rather than truncating silently. Supporting documents
-  larger than one string is the buffer-pooling project, not this function. }
+{ A longstring length is a signed Int16, so a document past 32767 bytes reports a
+  negative Length(); refuse it here rather than writing an empty file. }
 const
   {$ifdef CPU16}
   MaxDocBytes = 32767;
@@ -1436,12 +1335,8 @@ begin
       every chunk. Deliberately NOT FileSize(): on this target it returns Int64
       and costs ~377 B of runtime (FILESIZE + do_FileSize + do_FilePos +
       do_Seek) to learn what the loop finds out anyway. }
-    { The read buffer is taken from the heap here and handed straight back in
-      the finally below. It used to be a 4,096-byte global array, which meant
-      DGROUP - the 64 KB near-data segment, the scarcest space in this program -
-      carried it permanently even though it is only ever live inside this
-      function. Open and Save are cold paths, so one transient 4 KB heap
-      allocation is a cheap trade. }
+    { Heap buffer handed back in the finally below: a 4 KB global would sit in
+      DGROUP permanently, and open/save are cold paths. }
     GetMem(buf, IOBUF);
     if buf = Nil then
     begin
@@ -1532,11 +1427,8 @@ begin
     begin
       want := Length(data) - i + 1;
       if want > IOBUF then want := IOBUF;
-      { The 4th parameter is how many records were ACTUALLY written. MS-DOS
-        reports a partial write as "no error" (INT 21h/AH=40h returns carry
-        clear with AX < CX), so comparing it is the only way to notice a
-        truncated file - the same check OutFlush does for export. Ignoring it
-        is what let a short write be reported to the user as a successful Save. }
+      { AH=40h reports a partial write as "no error" (carry clear, AX < CX), so
+        the actual-count parameter is the only way to spot a truncated file. }
       BlockWrite(f, data[i], want, n);
       err := IoResult;
       if (n <> want) or (err <> 0) then
@@ -1665,11 +1557,8 @@ end;
 function FindFirstCls(var sr: SearchRec; attr: Word;
   const spec: string): Boolean; forward;
 
-{ Size of an existing file, or -1 if it is absent or cannot be queried.
-  The free-space pre-flight needs this because an OVERWRITE reuses the clusters
-  the target already holds, so its current size counts towards the space
-  available for the new copy. Without that allowance a small edit to a large
-  file on a nearly-full floppy would be refused wrongly. }
+{ Size of an existing file, or -1. An OVERWRITE reuses the target's clusters, so
+  its current size counts as free space for the new copy. }
 function ExistingFileSize(const path: string): LongInt;
 var sr: SearchRec;
 begin
@@ -1689,11 +1578,8 @@ begin
   Result := False;
   eol := #10;
   if UseCRLF then eol := #13#10;
-  { Size pre-flight, in LongInt arithmetic, BEFORE the document is assembled.
-    On the 16-bit build a document larger than one string can hold produced a
-    concatenation whose Length() read negative, and the writer then created an
-    EMPTY file (truncating whatever was there) and reported success. Refusing
-    here means the existing file is left untouched. }
+  { Size pre-flight in LongInt arithmetic before assembling the document: an
+    over-long string's negative Length() once created an EMPTY file silently. }
   need := 0;
   for i := 0 to High(Lines) do
   begin
@@ -1706,13 +1592,8 @@ begin
     FileErrCode := 0;
     Exit;
   end;
-  { Free-space pre-flight. Export has had one since build 19; Save did not, so
-    saving to a full disk went straight through DOS's own Abort, Retry, Fail?
-    (there is no INT 24h handler - gotcha 14) and, worse, Rewrite truncates the
-    target at OPEN, so a write that then failed could leave an EMPTY file where
-    the document used to be. Refusing before opening keeps the old file intact.
-    FreeBytesOn returns -1 when the geometry is unusable (old DOS, absent
-    drive): skip the check rather than refuse everything, as export does. }
+    { Refuse before opening so a full disk cannot leave an empty file where the
+      document was (Rewrite truncates at OPEN). FreeBytesOn = -1: skip check. }
   have := FreeBytesOn(PathDrive(path));
   if have >= 0 then
   begin
@@ -1725,12 +1606,8 @@ begin
       Exit;
     end;
   end;
-  { Build the file image at EXACTLY the length the pre-flight just computed,
-    instead of `data := data + Lines[i]`: that concatenation reallocated and
-    copied the whole document for every line (O(n^2) - 23 MB of copying for a
-    2,050-line document) and, because the copy is made BEFORE the old string is
-    released, it needed nearly twice the document size at the worst possible
-    moment. `need` is already the exact total, so this is one allocation. }
+  { `need` is the exact total, so one allocation: `data + line` per line is
+    O(n^2) copying and needs ~2x the document at the worst moment. }
   SetLength(data, need);
   if need > 0 then
   begin
@@ -1765,13 +1642,8 @@ end;
   so a string is quadratic (5,231 writes for 5,883 B of HTML) and its realloc churn died OOM. }
 const
   HtmlBufSize = 512;
-  { Why an export failed. There is deliberately NO "disk full" detection after
-    the write: MS-DOS 3.3 (our min spec) has no such INT 21h error code - the
-    MS-DOS 3.3 Programmer's Guide Table 1.15 lists codes 1..35 and marks 36..49
-    "Reserved", and "insufficient disk space" (39) exists only as a DOS 4.0+
-    extended-error code. Disk-full is therefore caught BEFORE anything is
-    created, by the free-space pre-flight in ExportHtml; code 39 is still
-    recognised for DOS 4.0+ if a write fails that way anyway. }
+  { No post-write "disk full" detection exists: MS-DOS 3.3 has no such INT 21h
+    code (39 is a DOS 4.0+ extended code), so full disks are caught up front. }
   EXP_OK        = 0;
   EXP_NOFILE    = 1;   { could not create the file }
   EXP_DISKFULL  = 2;   { free-space pre-flight refused (or IOResult 39) }
@@ -1790,11 +1662,8 @@ var
   n, err: LongInt;
 begin
   if (OutLen = 0) or not OutOpen then Exit;
-  { I/O checking is switched OFF around the write below on purpose: under the
-    default (checking ON) a write error RAISES, and this final flush happens
-    outside the try..except around parse/render, so a full or unreadable disk
-    would kill the editor instead of reporting "Export failed". Capture the
-    code and let the caller decide. }
+  { I/O checking OFF around the write: with it on a write error raises outside
+    the try..except and kills the editor instead of reporting "Export failed". }
   {$I-}
   BlockWrite(OutFile, OutBuf, OutLen, n);
   err := IoResult;
@@ -1890,25 +1759,16 @@ begin
   total := 0;
   for i := 0 to High(Lines) do Inc(total, Length(Lines[i]) + 1);
 
-  { The export joins the whole document into ONE string before parsing it, and a
-    16-bit string cannot hold more than MaxDocBytes. `total` used to be an
-    Integer, so on a large document this sum wrapped through zero: the wrap then
-    sized the join with a negative length and asked for `total * 2 + 2048` bytes
-    of disk. Refuse here, BEFORE anything is created or truncated. } 
+  { The export joins the document into one string, so refuse past MaxDocBytes;
+    `total` as an Integer wrapped negative and sized the join and the ask. }
   if total > MaxDocBytes then
   begin
     ExportErrKind := EXP_TOOBIG;
     Exit;
   end;
 
-  { Space pre-flight, BEFORE anything is created or truncated. A full disk has
-    no reliable error code on DOS 3.3 (see the EXP_* comment above), so this is
-    the only place it can be reported honestly - and checking first means a
-    failed export never leaves a 0-byte or half-written file behind. The
-    estimate is deliberately generous: HTML is always larger than the Markdown
-    it came from (tags, plus & escaping), and a document that has to fit in
-    conventional RAM is small enough that 2x plus slack is never a false alarm
-    on a disk with room for it. } 
+    { Space pre-flight before anything is created or truncated: DOS 3.3 has no
+      reliable full-disk error code, so a failed export leaves no 0-byte file. }
   need := LongInt(total) * 2 + 2048;
   free := FreeBytesOn(PathDrive(path));
   if (free >= 0) and (free < need) then
@@ -1919,12 +1779,8 @@ begin
 
   { Join the lines ONCE, at the exact final size. "body := body + line" in a
     loop is the same quadratic trap the output buffer fell into. }
-  { NET 1 - before anything is created. This copy of the whole document is the
-    largest allocation the export makes, and unlike the engine's raw GetMem calls
-    a string allocation the heap cannot satisfy RAISES. Nothing here has touched
-    the disk yet, so a failure can simply be reported and return: no file, no
-    cleanup, editor intact. The escaped title and the normalised output path are
-    inside this net for the same reason - they allocate too. }
+  { NET 1, before anything is created: the whole-document copy is the largest
+    allocation and a failed string allocation raises, so there is nothing to undo. }
   try
     SetLength(body, Integer(total));   { <= MaxDocBytes, checked above }
     pos := 1;
@@ -1972,11 +1828,8 @@ begin
       ExportErrKind := EXP_EXCEPTION;
     end;
 
-    { ---- 2. CREATE. Only now, with a converted document in hand, is a file
-      justified. TParser is an object, not a class: New/Dispose, no VMT, no
-      TObject family. Note the pair this replaces - `p := TParser.Create` with
-      `p.Destroy` - ran the destructor but never freed the instance, so every
-      export leaked one parser record. Dispose frees it. }
+    { 2. CREATE: only now, with a converted document in hand, is a file
+      justified. TParser is an object, not a class: New/Dispose, no VMT. }
     if ExportErrKind = EXP_OK then
     begin
       Assign(OutFile, outpath);
@@ -2097,11 +1950,8 @@ begin
   if BPath = '' then BPath := '\';
 end;
 
-{ The LFN API returns pure-8.3 entries (files without an LFN) with the
-  dot replaced by an underscore ("SAMPLE_MD"). Restore the dot so the name
-  can be used to open the file. The separator is the rightmost underscore
-  whose left part is <=8 chars and right part is <=3 chars. Directories are
-  never converted (an 8-char dir name may legitimately contain an _). }
+{ The LFN API returns pure-8.3 entries with the dot as an underscore
+  ("SAMPLE_MD"); restore it at the rightmost 8.3-shaped underscore, files only. }
 function Fix83Name(const n: string): string;
 var
   u, total: Integer;
@@ -2186,13 +2036,8 @@ begin
   if (BDrive <= 1) and not DrivePresent(BDrive) then
     ok := False
   else
-    { $37, NOT $3F: bit 3 is the volume-label attribute, and asking for it makes
-      DOS return the disk's volume label as if it were a file - it then landed
-      in BFiles as a zero-length entry the user could try to open. The 3.3 PR
-      gives the recipe directly: "to search all directory entries except the
-      volume label, set the attribute byte to 16H"; $37 is the same set with our
-      own directory bit kept. RBIL notes mask bits 0 and 5 are ignored, so $37
-      and $16 behave identically here. }
+    { $37 not $3F: bit 3 is the volume-label attribute, which makes DOS return the
+      disk label as a zero-length file entry (3.3 PR: use $16 to skip it). }
     ok := FindFirstCls(sr, $37, fullpath);
   if ok then
   begin
@@ -2235,11 +2080,8 @@ begin
   end;
 end;
 
-{ Opens the file browser. seedFile is optional: when given, it is a full path
-  (or a bare name) used to pre-fill the drive, the directory and the File Name
-  field, so a "save a copy as..." dialog opens where the user already is with
-  the obvious name in place. FreeDOS-EDIT behaviour. The name is clipped to
-  what the field can draw (columns 23..68). }
+{ Opens the browser; seedFile (path or bare name) pre-fills drive, directory and
+  File Name field, clipped to what the field can draw (columns 23..68). }
 procedure BeginBrowser(mode: Byte; const seedFile: string = '');
 var
   d, i: Integer;
@@ -2271,11 +2113,8 @@ begin
     end
     else
     begin
-      { Bare name (no directory separator). A leading "X:" was already applied
-        to BDrive above, so it MUST be stripped here: leaving it in BName makes
-        CloseBrowser compose "B:\" + "b:sample.html" = B:\b:sample.html, which
-        is not a valid path and made export of any drive-relative document (e.g.
-        one opened as `markit b:sample.md`) fail with "cannot create file". }
+      { Bare name: the "X:" prefix was applied to BDrive above and must be
+        stripped here, or CloseBrowser composes "B:\" + "b:name" = bad path. }
       if (Length(seedFile) >= 2) and (seedFile[2] = ':') and
          (UpCase(seedFile[1]) >= 'A') and (UpCase(seedFile[1]) <= 'Z') then
         BName := Copy(seedFile, 3, Length(seedFile) - 2)
@@ -2400,15 +2239,8 @@ begin
   end;
 end;
 
-{ Export ALWAYS asks where to write. It used to silently write file.html next
-  to a named document with no say for the user; now it opens the browser on the
-  document's own drive and directory with the derived name already in the File
-  Name field, which can be edited or replaced. The export itself runs in the
-  browser's completion handler (BrowserMode 3).
-  The derived extension is .HTM, not .HTML (user order 2026-12-01): the minimum
-  spec is MS-DOS 3.3, which has 8.3 names only and silently truncates a
-  four-character extension to three - so the name the app offered and the name
-  that actually reached the directory were different things. } 
+  { Export always asks where to write (browser mode 3, derived name editable); the
+    extension is .HTM because DOS 3.3 truncates a 4-character extension. }
 procedure DoExport;
 begin
   if CurFile = '' then
@@ -2485,11 +2317,8 @@ var
   visH, visW: Integer;
   ch, oem: Byte;
 begin
-  { The buffer is UTF-8; each character (1-4 bytes) occupies ONE screen
-    cell holding its CP437 glyph (ASCII takes the fast path). HScroll is a
-    byte offset snapped back to a character start per line.
-    8088 perf: only DIRTY rows are cleared and rebuilt. Typing one character
-    dirties one row (~80 cells) instead of the whole 20-row area (~1540). }
+  { UTF-8 buffer, one CP437 screen cell per character (ASCII fast path);
+    HScroll is a byte offset snapped to a character start per line. }
   visH := EDIT_BOTTOM - EDIT_TOP + 1;
   visW := EDIT_RIGHT - EDIT_LEFT + 1;
   for i := 0 to visH-1 do
@@ -2849,11 +2678,8 @@ begin
     close, every visible row must be rebuilt afterwards }
   Overlay := InBrowser or InHelp or InAbout;
   if (Overlay <> PrevOverlay) or (InMenu <> PrevInMenu) then MarkAllDirty;
-  { Chrome caching (8088): the menu bar, title, frame, borders, scrollbars and
-    status line are static unless one of their inputs changes, and typing
-    changes none of them. While an overlay or a popdown is open they are
-    redrawn every frame anyway (cheap insurance against anything painted over
-    them). This is what took a plain keystroke from ~50 ms to a few ms. }
+  { Chrome (menu/title/frame/scrollbars/status) is static unless an input
+    changes, and typing changes none; overlays force a redraw as insurance. }
   ForceChrome := Overlay or InMenu or (Overlay <> PrevOverlay) or
                  (InMenu <> PrevInMenu) or not ChromeStaticOk;
   PrevOverlay := Overlay;
@@ -2946,12 +2772,8 @@ begin
   end;
 end;
 
-{ /P only: times whole render paths over many iterations with the BIOS tick
-  word (0040:6C) - the only clock on this BIOS that provably advances (INT 1Ah
-  returns 0 here, and the PIT latch read gave internally inconsistent phase
-  numbers). Results are tenths of a millisecond per iteration, shown in the
-  status line as tp (typing path) / fu (full repaint). A few seconds on an
-  8 MHz 8088; that delay IS the measurement. }
+{ /P only: times render paths with the BIOS tick word (0040:6C), the only clock
+  here that provably advances; results are tenths of a ms per iteration. }
 procedure RunBench;
 var i: Integer; j: LongInt; t0, dt: LongInt;
 begin
@@ -2961,12 +2783,8 @@ begin
     benches, back on to display them. }
   PerfOn := False;
   PerfPhases := False;
-  { CPU baseline: 50,000 adds. The loop as compiled is 21 instructions /
-    60 bytes and FETCH-bound (60 x 4 = 240 clocks/iteration on the 8088), so
-    50,000 iterations is ~12M clocks = ~2,514 ms at 4.77 MHz. Measured
-    3,789.8 ms on the 8088 @ 4.77 MHz VM (362 clocks/iter; refresh DMA steals
-    plus queue re-init on the taken jump). A previous "~125 ms on a real 8 MHz
-    8088" note here disagreed with the other one and was wrong by ~20x. }
+  { CPU baseline: 50,000 adds of a 21-instruction/60-byte fetch-bound loop =
+    ~12M clocks, ~2,514 ms at 4.77 MHz (measured 3,790 ms with DMA steal). }
   t0 := BiosTicks;
   CpuSink := 0;
   for j := 1 to 50000 do CpuSink := CpuSink + j;
@@ -3044,14 +2862,8 @@ end;
 procedure HandleEsc; forward;
 procedure ExecuteMenuItem; forward;
 
-{ Alt+letter can arrive in two BIOS encodings:
-  AT+ class : printable char + Alt bit in KeyFlags (0040:0017 bit 3)
-  PC/XT class and DOSBox: null char + the letter's scan code, no Alt bit
-  (probed in the test DOSBox: Alt+F -> AL=0 AH=$21, and CH read 0 there - but
-   that CH=0 was meaningless, not evidence: INT 16h preserves CX and KeyFlags
-   was wrongly sourced from CX until 2026-12-02, so it was 0 on every machine.)
-  Bare Alt arrives as (0,$0F) on AT-class BIOSes; on PC/XT it is invisible
-  (F10 remains the fallback there). }
+  { Alt+letter arrives as char + Alt bit (AT-class) or null + scan code (PC/XT,
+    DOSBox); bare Alt is (0,$0F) on AT only, so F10 is the XT fallback. }
 function LetterFromScan(s: Byte): Char;
 begin
   case s of
@@ -3191,12 +3003,8 @@ begin
       BeginBrowser(2)
     else
     begin
-      { A failed save must NOT quit. The user chose "save then exit"; if the
-        write failed and we exit anyway the document is gone and nothing ever
-        said so - silent data loss, on the one path that exists to protect an
-        unsaved buffer. Stay in the editor with the reason on the status line,
-        so they can free space, save somewhere else, or quit and discard
-        deliberately. }
+      { A failed save must not quit: "save then exit" that exits anyway is
+        silent data loss on the path that exists to prevent it. }
       if SaveFile(CurFile) then
         ExitApp
       else
