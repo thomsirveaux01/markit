@@ -1,9 +1,6 @@
 (*!
- * cmarkutil.pas — char / string / UTF-8 / case-folding helpers for the
- * CommonMark parser core. Split out of cmark.pas so the DOS large-model
- * (far data) build keeps every code segment under the 16-bit 64KB limit.
- * Self-contained: no cmark types, SysUtils-free.
- *!*)
+ * cmarkutil.pas - char/string/UTF-8/case-fold helpers, split out of cmark.pas so
+ * the DOS large-model build keeps every code segment under 64 KB. No SysUtils. !*)
 {$mode objfpc}{$H+}
 unit cmarkutil;
 
@@ -43,8 +40,6 @@ implementation
 
 { UAX#15 full case-folding table (cmark 0.31.2 src/case_fold.inc). } 
 {$I casefold.inc}
-
-{ ===================== char / string helpers ===================== }
 
 
 function IsBlankChar(c: Char): Boolean;
@@ -95,9 +90,8 @@ begin
   Result := c - (SC - 1);
 end;
 
-{ Strip exactly N columns of leading whitespace from S (S starts at absolute
-  column SC). A tab that straddles the strip boundary is replaced by the
-  spaces it would occupy after the boundary. Requires IndentFrom(S, SC) >= N. } 
+{ Strips N columns of leading whitespace from S (at column SC); a tab straddling
+  the boundary becomes the spaces it would occupy after it. Needs Indent >= N. }
 function StripCols(const S: string; SC, N: Integer): string;
 var
   i, c, tabEnd, boundary: Integer;
@@ -238,12 +232,8 @@ begin
             not ((code >= $D800) and (code <= $DFFF));
 end;
 
-{ Encode a Unicode code point as UTF-8 bytes in a (byte) string.
-  The sequence length is decided FIRST, so the result is allocated once at its
-  final size and every byte is written in place. The previous version grew it by
-  one byte at a time (`s := s + AnsiChar(...)`), which meant one reallocation and
-  one re-copy per byte - up to four of each for a single character, in the
-  middle of entity and escape handling. }
+{ Encodes a code point as UTF-8 in a (byte) string: the sequence length is decided
+  first, so it is allocated once and every byte is written in place. }
 function CodePointToUtf8(code: LongInt): string;
 var
   n: Integer;
@@ -407,9 +397,8 @@ begin
   end;
 end;
 
-{ Normalize a link-reference label the way cmark does (normalize_reference):
-  case fold, trim, collapse internal whitespace runs to a single space.
-  Returns '' if the label is empty or all whitespace. } 
+{ Normalizes a link-reference label as cmark does: case fold, trim, collapse
+  internal whitespace runs to one space; '' if empty or all whitespace. }
 function NormalizeLabel(const S: string): string;
 var
   i, w: Integer;

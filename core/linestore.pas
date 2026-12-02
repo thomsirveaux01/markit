@@ -38,10 +38,8 @@ type
 
   TLineStore = object
   private
-    { Entries are addressed through a byte offset rather than through a declared
-      `array[0..N] of Word` for the reason the engine gives for its slice arrays:
-      a declared bound would either cap the line count or raise a range error
-      under the native -Cr conformance build. }
+    { Addressed by byte offset, not a declared `array[0..N] of Word`: a bound
+      would cap the line count or range-error under the native -Cr build. }
     function WordAt(i: Integer): PWord;
     function GetStart(i: Integer): Integer;
     procedure PutStart(i, v: Integer);
@@ -50,8 +48,7 @@ type
     { Make room for n index entries (n includes the sentinel slot). }
     function WantEntries(n: Integer): Boolean;
     { Insert m bytes of s at 1-based offset p; delete m bytes at p. Neither
-      touches the index - every caller fixes the entries itself, so the text
-      edit and the index edit stay visible in one place at each call site. }
+      touches the index -- each caller fixes the entries at its own call site. }
     procedure InsertBytes(p, m: Integer; const s: string);
     procedure DeleteBytes(p, m: Integer);
   public
@@ -80,21 +77,15 @@ type
     { Start of line i, public for the same reason. }
     function StartOf(i: Integer): Integer;
 
-    { Split `data` into lines, normalising CRLF and lone CR to LF, and take over
-      the result.  Returns False (leaving the store exactly as it was) if the
-      text cannot be held or the index cannot be grown.  crlf/lf come back with
-      the counts the caller needs to choose which ending to write back: the
-      detect-on-open / preserve-on-save rule is a shared rule, so it lives here
-      rather than in each front-end. }
+    { Splits `data` into lines (CRLF and lone CR -> LF) and takes over the result;
+      False leaves the store untouched. crlf/lf counts come back for save. }
     function LoadFrom(const data: string; out crlf, lf: Integer): Boolean;
   end;
 
 implementation
 
-{ Index growth is +25 %, not doubling, for the reason the engine's GrowCap
-  gives: it bounds the largest single request at 1.25x the need instead of 2x,
-  which on a heap this fragmented is the difference between succeeding and
-  failing. }
+{ Index growth is +25 %, not doubling: it bounds the largest single request at
+  1.25x the need instead of 2x, which on this heap is pass or fail. }
 function LsGrowCap(n: Integer): Integer;
 begin
   if n < 16 then n := 16;
@@ -304,9 +295,8 @@ begin
   { Then every entry at or after the new line's own start moves right by delta. }
   for j := i + 1 to Count + 1 do
     PutStart(j, GetStart(j) + delta);
-  { Both branches put the new line's start at p: for an insert that is where the
-    old line i began, and for an append p is the old sentinel, which is exactly
-    where the text after the appended LF begins. }
+  { Both branches put the new line's start at p: an insert begins the old line i
+    there, an append has p as the old sentinel, right after the appended LF. }
   PutStart(i, p);
   Count := Count + 1;
   PutStart(Count, Length(Buf) + 2);
@@ -341,12 +331,8 @@ begin
   crlf := 0; lf := 0;
   n := Length(data);
 
-  { Pass 1: exact line count and ending counts. The split below always produces
-    (breaks + 1) lines - the segment after the last break becomes a line even
-    when it is empty - so this is exact, not a guess, and it is always >= 1.
-    Sizing once here is what the front-end used to do with SetLength(+1) per
-    line, which reallocated and copied the pointer array once PER LINE and held
-    the old and new arrays at the same time. }
+  { Pass 1 counts lines and endings exactly: the split always yields breaks+1
+    lines (the tail after the last break is a line even when empty), so >= 1. }
   li := 1;
   i := 1;
   while i <= n do
@@ -364,9 +350,8 @@ begin
 
   if not WantEntries(li + 1) then Exit;
 
-  { The normalised text is exactly `input - one byte per CRLF`, so this is one
-    exact allocation and nothing else. It is filled with Move: loading
-    allocates once and never builds a string per line. }
+  { The normalised text is exactly `input - one byte per CRLF`: one exact
+    allocation, filled with Move, and never a string per line. }
   outLen := n - crlf;
   keepLen := Length(Buf);
   SetLength(Buf, outLen);
