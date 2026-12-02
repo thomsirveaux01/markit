@@ -225,6 +225,24 @@ the intact archive plus `8086-large` units from the **i386** package extracts cl
 DNS but no outbound HTTPS** (`curl` → `000`), so `apt` cannot be used: download on the Mac, push in with
 `container exec -i … bash -c "cat > /abs/path"`.
 
+## Open: latent CM-path buffer overrun (handed off 2026-12-02 — not yet root-caused)
+**Confirmed:** the committed engine is *correct* — the G3 workaround (`f1f7dcd`) keeps the heap layout
+byte-identical to G2, so the overrun stays dormant and all gates pass (cm 652/652 · corpus IDENTICAL ·
+gfm 671/675). The *clean* table design (column count/alignments/visited as `TBlock` fields, row scratch in
+`TParser`; repro worktree `g2wt` = G2 + those fields, no G3 logic) **crashes reliably on a native-Mac corpus
+run**, and the crash is **layout-dice-dependent** (see *SURVIVING IS NOT SAFE* above).
+**Leading suspect:** the growable arrays, not the parser — per the T28 note above, a cliff near 2ⁿ is an
+allocation-shape signature (a geometric ×2 grower asking for one contiguous block). Inspect the capacity
+bookkeeping in `SliceArrAppend` / `PtrArrGrow` / `RefArrAppend` and the inline `BufNeed`/`BufAppend` for an
+off-by-one or a write past a stale capacity; growing `TBlock`/`TParser` shifts the layout so a latent
+over-write lands on something live.
+**Dead end (do not repeat):** a native-Mac guard-page custom memory manager traps the write but then wedges
+in the Mac RTL's string-heap interaction (0 frees seen through the manager, yet block bases reused) — a
+Mac-RTL artifact, not the engine bug; custom managers are already forbidden on the i8086 target.
+**Suggested next step:** reproduce on the **16-bit DOS target** (tighter RAM surfaces the over-write),
+symbolise per *Symbolising a DOS crash address*, then fix the grow path in source. Keep the committed
+workaround until the fix is proven on-target.
+
 ## Harnesses & validation
 - **Container work** (compile, size, link maps, conformance, corpus, guest logic, disk images) →
   **[docs/harness-dosbox.md](docs/harness-dosbox.md)**. **VM work** (performance, real adapters, BIOS
