@@ -193,7 +193,11 @@ do not rewrite either test before that last measurement exists.
 
 **Parked — the remainder:** clean Save As byte-check · rebuild + re-stage `HWPROBE` (the binaries on the
 floppies predate `0859401`: blank `Hz=`, mislabeled `BDA_10_kbdlen`) · the `40:84` rows−1 reading is
-unresolved and must be re-measured, not guessed. Shift+Tab, the browser's starting drive and Ctrl-C were all
+unresolved and must be re-measured, not guessed · **`ATTRSWATCH`: one boot, one screenshot — draw `$07 $0F
+$70 $78 $01 $08 $04` as labelled swatches on both a black field and a reverse-video field, on mono and on
+colour.** This converts every remaining mono-attribute question into a measurement — notably whether `$78`
+(documented "reverse video + foreground intensity", hardware-confirmed "dark green on green") really renders
+as a usable dim for grayed menu items, which is what `AT_DIM` now assumes. Shift+Tab, the browser's starting drive and Ctrl-C were all
 settled by hand at the keyboard on 2026-12-02 -- they are bugs now, not open questions: see below.
 
 ### Open bugs — confirmed on target (2026-12-02, hand-test on the mono VM)
@@ -428,6 +432,14 @@ DNS but no outbound HTTPS** (`curl` → `000`), so `apt` cannot be used: downloa
   guest-written file: DOSBox flushes guest writes only on a graceful exit (**SIGTERM, never SIGKILL first**).
 - **Never "fix" display attributes to look right in DOSBox** — it does not reproduce adapter rendering and
   doing that has broken real hardware. Display ground truth = a real 86Box VM.
+- **⚠ Our mono target renders `$07` and `$70` at DIFFERENT luminances — measure the pixels, do not read the
+  IBM table.** Pixel-measured from a user capture of the mono VM (2026-12-02): a space at `$70` (menu bar,
+  status bar, open-menu field) is `rgb(13,193,46)`; a glyph **or a solid `█`** at `$07` (body text, both
+  scrollbars) is `rgb(3,148,22)` — **body text is 23% dimmer than the UI field**. Both samples are
+  100%-coverage cells, so coverage/anti-aliasing cannot explain the gap. IBM's table and our
+  `pc-video-adapters` skill both say normal foreground = 2/3 and reverse background = 2/3, i.e. **equal**,
+  so the table does not predict our accepted target — two wrong conclusions were reached from it in one
+  session. **Levels beyond `$07`/`$70` in 86Box mono are UNMEASURED** → `ATTRSWATCH` under Batch 9 parked.
 - **Never build a floppy image with `mkfs.fat` defaults** — real DOS 3.3 reports "Error in EXE file" while
   every host-side check passes. Blessed geometry and verification standard: dosbox doc.
 - **Build recipe** (DOS + native conformance, all flags): dosbox doc, "Building". Non-negotiables:
