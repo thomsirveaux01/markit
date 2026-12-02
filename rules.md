@@ -154,11 +154,12 @@ bar order **File Edit Options Help**; `Alt+E` opens Edit, which costs Export HTM
 design; Edit = `Undo U · Redo R · Cut X · Copy C · Paste V`, all **disabled** and drawn `AT_DIM`, navigable
 but executing nothing; a disabled item's status row reads `Not available yet`). `AT_DIM` was dead code and
 is now **`$78` on both paths** — dim on the `AT_INV` field, the only surface it is drawn on. Current test
-binary **159,172 B**, DGROUP `0x961A` = **38,426 B** (27 KB headroom under the 64 KB segment limit)
+binary **159,188 B**, DGROUP `0x961A` = **38,426 B** (27 KB headroom under the 64 KB segment limit)
 (the byte figure once printed here as 38,002 was a bad hex→decimal conversion of the same `0x946A`),
 against the 512 KB ceiling (T34 cost +146 B / +2 B; T35 cost **+16 B / DGROUP unchanged**; Phase 1
-**+640 B / +432 B DGROUP**, almost all RODATA for the new labels and descriptions; comparison warnings 0,
-the 3 deliberate NEW/DISPOSE hints, 8,577 lines compiled).
+**+640 B / +432 B DGROUP**, almost all RODATA for the new labels and descriptions; **T30+T31 +16 B / DGROUP
+unchanged**; comparison warnings 0,
+the 3 deliberate NEW/DISPOSE hints, 8,584 lines compiled).
 **Verified on target (container, DOS 3.30):** four captions at cols 1/8/15/right; `Alt+E` opens Edit;
 attribute readback of video memory confirms `Redo/Cut/Copy/Paste` = `$78` while the selected `Undo` = `$07`
 and the armed caption = `$07`; Enter on a disabled item runs nothing, keeps the menu open and shows
@@ -210,24 +211,29 @@ unresolved and must be re-measured, not guessed · **`ATTRSWATCH`: one boot, one
 $70 $78 $01 $08 $04` as labelled swatches on both a black field and a reverse-video field, on mono and on
 colour.** This converts every remaining mono-attribute question into a measurement — notably whether `$78`
 (documented "reverse video + foreground intensity", hardware-confirmed "dark green on green") really renders
-as a usable dim for grayed menu items, which is what `AT_DIM` now assumes. Shift+Tab, the browser's starting drive and Ctrl-C were all
-settled by hand at the keyboard on 2026-12-02 -- they are bugs now, not open questions: see below.
+as a usable dim for grayed menu items, which is what `AT_DIM` now assumes. Shift+Tab and the browser's
+starting drive were settled by hand at the keyboard on 2026-12-02, filed as **T31** and **T30**, and **both
+are now FIXED and container-verified**; Ctrl-C was settled as reserved-for-Copy (T32, closed).
 
 ### Open bugs — confirmed on target (2026-12-02, hand-test on the mono VM)
-* **T30 — Save As ignores the document's drive and directory.** With a document open from `B:`, Save As opens
-  the browser on `A:\`. Root cause is visible in the code: the Save As paths call `BeginBrowser(2)` with **no
-  seed** ([dos/markit.pas:3059](<dos/markit.pas:3059>), also :2228, :3127), and `BeginBrowser` then defaults
-  to `BDrive := GetDrive` (the DOS current disk) with `BPath` reset to the drive root
-  ([dos/markit.pas:2090](<dos/markit.pas:2090>)). Export does it right -- it seeds with
-  `ChangeExt(CurFile, '.htm')` (:2245) -- so the contract is honoured for export and broken for Save As.
-  Fix direction: seed Save As from `CurFile` the way export does. Violates the export contract, not a taste call.
-* **T31 — Shift+Tab does not walk focus backwards.** Confirmed by hand in the Save As dialog (forward Tab
-  works). The handler exists (`#9` + `KeyFlags and $03` → `BrowserPrevFocus`, :3306) but almost certainly never
-  fires: **Shift+Tab arrives as `AL=$00`, scan `$0F`, `0040:17=$02` — MEASURED 2026-12-02, no longer an
-  expectation** (`tools/vmprobes/keydump.pas`, in-container). An extended key with null ASCII, the same class
-  as the keypad-key trap documented in the harness doc, so `case KeyCh of #9` never sees it and the
-  shift-flag test cannot help because the ASCII never was `#9`. **Fix: match scan `$0F` with null ASCII, not
-  `#9`** — the house-law measurement that gates this change now exists, and it needed no VM.
+* **T30 — Save As ignored the document's drive and directory. FIXED 2026-12-02, verified on target.**
+  Was: with a document open from another drive, Save As opened the browser on the DOS current disk. The
+  File|Save As item called `BeginBrowser(2)` with **no seed**, and `BeginBrowser` then defaulted to
+  `BDrive := GetDrive` with `BPath` reset to the root. Export had always seeded correctly, so the fix is to
+  do what export does: `BeginBrowser(2, CurFile)`. **The rule that survives: any browser opened against the
+  current document must seed from `CurFile`** — the other two mode-2 call sites are guarded by
+  `CurFile = ''`, which is why they were never bugs.
+  **Verified in-container on both halves:** doc in `C:\MDOC\` → Save As opens on `C:\MDOC`; doc opened from
+  `A:` with the DOS current drive `C:` (the reported shape, via a scratch floppy) → Save As opens on `A:\`,
+  name pre-filled. Nothing was ever written to `markit35.DSK` or to A:.
+* **T31 — Shift+Tab did not walk focus backwards. FIXED 2026-12-02, verified on target.**
+  **Shift+Tab arrives as an EXTENDED key: `AL=$00`, scan `$0F`, `0040:17=$02` (measured, not expected),** so
+  the `#9` handler could never see it — the ASCII was never `#9`, which is why no amount of shift-flag
+  testing could help. Fix: match scan `$0F` in the extended-key branch. **Deliberately NOT gated on the
+  shift flag**: `NextKey` samples `0040:17` *after* `Intr()` and that sample can lose the modifier (see the
+  `Ctrl+Ins` caveat), and plain Tab is never extended while Ctrl/Alt+Tab are unbound, so the scan code alone
+  is both the correct and the more robust match. **Verified in-container by attribute readback:** Tab×4 puts
+  focus on Cancel (`$07`), one Shift+Tab moves it back to OK (`$07`, Cancel `$70`).
 * **T32 — Ctrl-C: never was an escape hatch, and nothing uses it — reserved for Copy.** Measured on
   target: inert (no exit, no message, editing unaffected). Code-level reason, read directly: the editor
   dispatch handles Esc/Enter/Backspace/Tab/printables only and drops every control character at the
@@ -294,7 +300,8 @@ DOS 3.30 ×2, DOS 6.22 ×2) are the accepted stand-in for hardware.
 **The checklist, per VM:** open from a cold prompt on each drive letter · plain Save and Save As, each
 byte-compared against the native reference · HTML export byte-compared · mode set and restore · the menu
 contract (bare Alt, arrows, `Alt+F`/`Alt+H`, F10) · Shift+Tab walk · clean exit restoring a normal prompt.
-T30/T31/T32 are items inside it — a full pass closes them.
+**T32 (Ctrl-C reserved for Copy) still sits inside it.** T30 and T31 were fixed and container-verified
+2026-12-02, so a VM pass now only has to **re-confirm** them on a real BIOS, not establish them.
 
 ### Parked — ready, no work without an order
 * **MARKIT-vs-`EDIT.COM` snappiness** — still not measured. `EDIT.COM` **has** now been run, in the

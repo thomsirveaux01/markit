@@ -189,6 +189,13 @@ shutdown procedure is in `rules.md`.
   unmounted loops "Insert diskette… strike any key" forever** (reboot-only) — never switch to an absent
   drive in a script. The `/dos/tl*.DSK` floppies read back `General Failure error reading drive B` in-guest
   despite byte-identical BPBs: **don't debug the floppy, stage probes on C:**.
+- **To test cross-drive behaviour (document on `A:` while the current drive is `C:`):** `boot.sh` mounts
+  `/dos/markit35.DSK` as A: — **never use it for this**, that is the hand-test deploy floppy. Copy the script
+  with the image path swapped (`sed 's#/dos/markit35.DSK#/dos/p1t30.DSK#' /root/boot.sh > …`), put the test
+  doc on a fresh 1,474,560 B `mkfs.fat -F 12 -s 1 -r 224` image, and launch the app from `AUTOEXEC.BAT` with
+  an `A:\` path. Reads from A: are reliable (measured 2026-12-02). **`ASSIGN A: C:` is NOT a substitute** —
+  MARKIT loaded nothing and sat at "Untitled" with **no error message**, so a drive-redirect trick is not a
+  stand-in for a real second drive, and a silent no-load is itself worth knowing.
 - **VHD → DOSBox-usable raw:** `qemu-img` is already installed in the container (10.2.1) —
   `qemu-img convert -O raw in.vhd out.img`. The repo's `dos-622.vhd` is a **dynamic** VHD (`cxsparse`,
   80.1 MiB virtual); convert it, then `imgmount` the **whole disk** with `-fs none` and the right geometry
