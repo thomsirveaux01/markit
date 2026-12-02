@@ -18,6 +18,11 @@
 - **Never quit the 86Box application, and never touch the user's own VMs.** Only agent VMs the user
   explicitly designates are ours — **the VM set changes; ask, never assume.** Kill only our own VM
   process (`kill -9 <vmpid>`, found via `pgrep -fl "vmname <vm>"`); SIGTERM is ignored.
+- **⛔ Agent desktop scope is the VMs and NOTHING ELSE (USER ORDER, 2026-12-02).** No Finder, no opening
+  or closing or rearranging windows or files outside the VMs, no other applications, no desktop
+  automation. `set frontmost` on an agent 86Box process is in scope; touching anything else on the
+  user's desktop is not. If a capture looks occluded, **assume the frame is untrustworthy and verify**
+  - do not move windows to make it readable, and do not blame the user's screen layout.
 - **⛔ Typing into an 86Box VM STEALS THE USER'S KEYBOARD — the user has complained repeatedly.**
   Input requires 86Box frontmost, so a keystroke the harness loses lands in the user's editor or
   chat. Therefore: **never batch a multi-command run**; type one short line, screenshot it, **read
