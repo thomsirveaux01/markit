@@ -3566,12 +3566,14 @@ end;
 
 { Focusable buttons: Tab/Shift+Tab/arrows walk, Enter takes, Esc cancels, Y/N/C work.
   Esc is AL=$1B and never extended, so the scan-$01 test this replaced was dead code. }
-function AskYesNoCancel(const q: string): Char;
+{ defSel picks the focused button: 0 Yes / 1 No / 2 Cancel. Destructive prompts pass 1 so
+  the answer that loses data is never the one Enter takes. } 
+function AskYesNoCancel(const q: string; defSel: Byte = 0): Char;
 const BTN: array[0..2] of Char = ('Y', 'N', 'C');
 var sel: Byte;
   res: Char;
 begin
-  sel := 0;
+  sel := defSel;
   repeat
     FillRect(25, 10, 55, 14, 32, AT_INV);
     DrawBox(25, 10, 55, 14, AT_INV);
@@ -3611,6 +3613,32 @@ begin
   { The dialog is painted outside the overlay model, so nothing else would rebuild the
     rows it covered: without this its box stays on screen after it closes. }
   MarkAllDirty;
+end;
+
+{ True when `path` names an existing FILE (a directory is not an overwrite target).
+  $10 = directory attribute; FindFirstCls takes the raw DOS attribute mask. }
+function PathIsExistingFile(const path: string): Boolean;
+var sr: SearchRec;
+begin
+  Result := False;
+  if path = '' then Exit;
+  if FindFirstCls(sr, $37, path) then
+    Result := (sr.Attr and $10) = 0;
+end;
+
+{ Overwrite guard: saving to a name that already belongs to ANOTHER file is data loss, so
+  ask, defaulting to No. Saving over the document's own name is the ordinary save path and
+  must not nag, so it is exempt -- a case-insensitive compare, as DOS resolves names. }
+function ConfirmOverwrite(const path: string): Boolean;
+var nm: string;
+begin
+  if (CurFile <> '') and (UpCase(path) = UpCase(CurFile)) then Exit(True);
+  if not PathIsExistingFile(path) then Exit(True);
+  { The box is 29 cols wide with the text at col 28, so the name must fit 16 chars; the
+    browser's name field allows 46, and DOSBox long names reach here verbatim. }
+  nm := ExtractFileName(path);
+  if Length(nm) > 16 then SetLength(nm, 16);
+  Result := AskYesNoCancel('Overwrite ' + nm + '?', 1) = 'Y';
 end;
 
 { T36: New and Open destroy the document, so they need the Exit guard; Cancel or a failed
@@ -3795,11 +3823,11 @@ begin
       $50: begin Inc(MenuItem); if MenuItem >= numItems then MenuItem := 0; end;
       $4B: begin Dec(MenuSel); if MenuSel < 0 then MenuSel := MenuCountMenus-1;
              MenuItem := 0; end;
-      { Right opens the flyout when this item owns one; only then does it move menus }
-      $4D: if MenuHasFlyout(MenuSel, MenuItem) then
-           begin SubOpen := True; SubItem := TabStopIndex; end
-           else begin Inc(MenuSel); if MenuSel >= MenuCountMenus then MenuSel := 0;
-                  MenuItem := 0; end;
+      { Right ALWAYS moves menus. Opening the flyout here made Help unreachable: Right
+        landed in the flyout, and a flyout swallows Right by design, so the bar dead-ended.
+        Enter is the documented opener of a flyout (a setting, not a command). }
+      $4D: begin Inc(MenuSel); if MenuSel >= MenuCountMenus then MenuSel := 0;
+             MenuItem := 0; end;
       $44, KEY_ALTARM: begin InMenu := False; InMenuBar := True; end;  { Alt / F10: back to the bar }
     else
       begin
@@ -3987,7 +4015,11 @@ begin
         case BrowserMode of
           1: LoadFile(BResult);
           2: begin
-               if SaveFile(BResult) then
+               { Ask BEFORE the browser's write can clobber another file; No/Cancel leaves
+                 the document dirty and unsaved, exactly as a cancelled browser does. }
+               if not ConfirmOverwrite(BResult) then
+                 PendingExit := False
+               else if SaveFile(BResult) then
                begin
                  StatusMsg := 'Saved';
                  if PendingExit then ExitApp;   { T43: Exit -> Yes on an untitled doc }
