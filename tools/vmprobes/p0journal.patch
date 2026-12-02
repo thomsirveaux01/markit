@@ -1,0 +1,216 @@
+{ Phase 0 measurement rig for the Edit-menu/undo work: a PATCH, never a second copy
+  of the app source, so it cannot drift into a parallel source of truth. Apply to
+  dos/markit.pas, build the result in a PRIVATE container directory as MARKITD.EXE,
+  run `MARKITD /J <file>` from AUTOEXEC.BAT: it logs C:\P0LOG.TXT and exits.
+  Build flags identical to the test binary (-WmLarge -CX -XX -O2 -Os -Xm).
+  DO NOT re-add the chain-GetMem-until-exhaustion loop: it killed the probe (see below).
+  Status: measured 2026-12-02 against build-22 sources; re-derive the patch whenever
+  dos/markit.pas moves, it is a context diff and will not apply cleanly for long. }
+--- a/dos/markit.pas
++++ b/dos/markit.pas
+@@ -161,6 +161,8 @@
+   BenchCpu: LongInt;      { ms for the CPU baseline loop (VM speed check) }
+   CpuSink: LongInt;       { keeps the baseline loop from being optimised out }
+   ParamBench: Boolean;    { /B = run the startup benchmark (slow) }
++  ParamJournal: Boolean;  { /J = private Phase 0 diagnostic build: log RAM + edit cost, exit }
++  JFirst: Boolean;        { /J: first write to the log rewrites it, later ones append }
+   KeyCount: LongInt;      { keystrokes consumed by NextKey }
+   TelTick: LongInt;       { last BIOS tick the /P telemetry line was redrawn on }
+   LastKeyCh: Byte;        { last INT 16h record, for the telemetry line }
+@@ -2901,7 +2903,167 @@
+     PerfFlush  := TicksBetween(t3, t4);   { video diff + writes           }
+     PerfFrame  := TicksBetween(t0, t4);   { whole RenderAll               }
+     PerfPit    := TicksBetween(p0, t4);   { same span: must equal PerfFrame }
++  end;
++end;
++
++{ ================= Phase 0 diagnostic rig (/J) =================
++  NOT part of the shipped binary: a private build that logs the app's OWN free RAM
++  and mid-document edit cost to C:\P0LOG.TXT, then exits. The replica probe
++  (tools/vmprobes/memprobe.pas) measures a 34 KB program, so its MemAvail is the
++  app's figure plus ~120 KB of code this program does not carry - fine for a shape,
++  not for sizing a tape. MaxAvail is the largest single free block, which is what an
++  undo tape needs. Files only: headless CON dies after a dozen WriteLn. }
++
++procedure ExitApp; forward;
++
++procedure JLine(const s: string);
++var jf: Text;
++begin
++  Assign(jf, 'C:\P0LOG.TXT');
++  if JFirst then Rewrite(jf) else Append(jf);
++  if IOResult <> 0 then Exit;
++  WriteLn(jf, s);
++  Close(jf);
++  IOResult;
++  JFirst := False;
++end;
++
++{ DOS's OWN answers, in bytes, independent of the RTL heap manager, so they
++  cross-check MemAvail/MaxAvail. AX=4800 BX=0 asks for nothing and returns the largest
++  free block in AX (paragraphs) WITH CARRY SET - that is the success path here, so the
++  carry is reported rather than treated as a failure. AX=4A00 BX=FFFF reports our own
++  block size without changing it. /cf1 means carry set. }
++function JParaStr(fn: Word): string;
++var r: Registers;
++begin
++  FillChar(r, SizeOf(r), 0);
++  r.AX := fn;
++  if fn = $4A00 then r.BX := $FFFF else r.BX := 0;
++  MsDos(r);
++  JParaStr := IntToStr(LongInt(r.AX) * 16) + '/cf' + IntToStr(Ord((r.Flags and fCARRY) <> 0));
++end;
++
++procedure JSnap(const tag: string);
++var mv, xv: LongInt;
++begin
++  { MemAvail/MaxAvail printed TWO ways: the RTL value as IntToStr gives it, and the
++    low 16 bits read as UNSIGNED. BIG.MD made MemAvail print -12744, which is only
++    explainable as a 16-bit signed overflow of 52792 - the same "Integer above 32767"
++    family as the rest of this port. Until that is settled neither figure can be
++    quoted, so the DOS-level probes below are the numbers of record. }
++  mv := MemAvail; xv := MaxAvail;
++  JLine(tag + ' rtl MemAvail=' + IntToStr(mv) + '/' + IntToStr(LongInt(Word(mv)))
++    + '  MaxAvail=' + IntToStr(xv) + '/' + IntToStr(LongInt(Word(xv))));
++  JLine(tag + ' dos largest=' + JParaStr($4800)
++    + '  own_block=' + JParaStr($4A00));
++end;
++
++procedure RunJournal;
++const NITER = 100; { perf loops }
++      CHMAX = 400; { ceiling on the 4 KB chain, so a runaway cannot loop forever }
++      CHUNK = 4096;
++var i, midl, t0, dt, got: Integer;
++  sz: LongInt;   { NOT Integer: 49152 overflows a 16-bit signed Integer }
++  s: string;
++  blk: array[0..CHMAX-1] of Pointer;
++  q: Pointer;
++  total: LongInt;
++begin
++  JFirst := True;
++  JLine('P0LOG dos build ' + IntToStr(APP_BUILD));
++  JSnap('J start     ');
++  JLine('J lines=' + IntToStr(Length(Lines)) + '  curfile=' + CurFile);
++  JSnap('J loaded    ');
++  if Length(Lines) < 4 then begin JLine('P0LOG TOO SMALL'); ExitApp; end;
++
++  { ---- can ONE contiguous block of tape size be had? ----
++    M- is switched on below so a failed GetMem returns Nil instead of RAISING: an OOM
++    raise cannot be delivered on an exhausted heap (rules.md), so a raising probe would
++    die here and take the log with it. Scoped to the probe only. }
++  {$M-}
++  for i := 1 to 5 do
++  begin
++    case i of
++      1: sz :=  8192;
++      2: sz := 16384;
++      3: sz := 24576;
++      4: sz := 32768;
++      5: sz := 49152;
++    end;
++    q := Nil;
++    GetMem(q, sz);
++    if q = Nil then JLine('J single ' + IntToStr(sz) + ' FAILED')
++    else begin FreeMem(q, sz); JLine('J single ' + IntToStr(sz) + ' OK'); end;
++  end;
++
++  { ---- how much in TOTAL, as many blocks: the practical heap budget ----
++    4 KB chunks until the allocator says no. Answers what MemAvail cannot be trusted
++    to say, and whether the heap can grow past one 64 KB segment at all. }
++  got := 0; total := 0;
++  while got < CHMAX do
++  begin
++    q := Nil;
++    GetMem(q, CHUNK);
++    if q = Nil then Break;
++    blk[got] := q;
++    Inc(got);
++    total := total + CHUNK;
++  end;
++  { truncated=1 means the chain hit CHMAX, so the figure is a floor not a total }
++  JLine('J chain4k blocks=' + IntToStr(got) + '  bytes=' + IntToStr(total)
++    + '  truncated=' + IntToStr(Ord(got >= CHMAX)));
++  for i := 0 to got - 1 do FreeMem(blk[i], CHUNK);
++  {$M+}
++  JSnap('J afterchain');
++
++  { mid-document, never the end: an insert at the end of a line is the case that
++    once hid a 63x regression behind a fast-looking measurement }
++  midl := Length(Lines) div 2;
++  CurLine := midl;
++  CurCol := Length(Lines[midl]) div 2;
++  JLine('J at line=' + IntToStr(midl) + '  col=' + IntToStr(CurCol)
++    + '  linelen=' + IntToStr(Length(Lines[midl])));
++
++  { 1. the typing path: real InsertChar + the real per-keystroke render }
++  t0 := BiosTicks;
++  for i := 1 to NITER do
++  begin
++    InsertChar('x');
++    RenderAll;
+   end;
++  dt := BiosTicks - t0;
++  JLine('J type+render  ms10per=' + IntToStr(TicksToMs10Per(dt, NITER))
++    + '  ticks=' + IntToStr(dt));
++  JSnap('J after type');
++
++  { 2. insert then undo it by hand: the shape of an undo push that is later
++        reverted, i.e. what the tape itself must not make expensive }
++  t0 := BiosTicks;
++  for i := 1 to NITER do
++  begin
++    InsertChar('y');
++    DoBackspace;
++  end;
++  dt := BiosTicks - t0;
++  JLine('J ins+del      ms10per=' + IntToStr(TicksToMs10Per(dt, NITER))
++    + '  ticks=' + IntToStr(dt));
++
++  { 3. the string work alone, no video at all: the ceiling on what an undo record
++        could add before it dominates the keystroke }
++  t0 := BiosTicks;
++  for i := 1 to NITER do
++  begin
++    InsertChar('z');
++    DoBackspace;
++    s := Lines[CurLine];
++    s := Copy(s, 1, CurCol) + 'q' + Copy(s, CurCol + 1, MaxInt);
++  end;
++  dt := BiosTicks - t0;
++  JLine('J str only     ms10per=' + IntToStr(TicksToMs10Per(dt, NITER))
++    + '  ticks=' + IntToStr(dt) + '  slen=' + IntToStr(Length(s)));
++  JSnap('J end         ');
++  JLine('P0LOG GOODBYE');
++  ExitApp;
+ end;
+ 
+ { /P only: times render paths with the BIOS tick word (0040:6C), the only clock
+@@ -3370,7 +3532,9 @@
+     else if (ParamStr(i) = '/P') or (ParamStr(i) = '/p') then
+       PerfOn := True
+     else if (ParamStr(i) = '/B') or (ParamStr(i) = '/b') then
+-      ParamBench := True;
++      ParamBench := True
++    else if (ParamStr(i) = '/J') or (ParamStr(i) = '/j') then
++      ParamJournal := True;
+   PerfPhases := True;   { live phase timing on; RunBench turns it off itself }
+   LastVScroll := -1;
+   LastHScroll := -1;
+@@ -3401,7 +3565,8 @@
+     IsFileArg := not ((ParamStr(i) = '/M') or (ParamStr(i) = '/m') or
+                       (ParamStr(i) = '/C') or (ParamStr(i) = '/c') or
+                       (ParamStr(i) = '/P') or (ParamStr(i) = '/p') or
+-                      (ParamStr(i) = '/B') or (ParamStr(i) = '/b'));
++                      (ParamStr(i) = '/B') or (ParamStr(i) = '/b') or
++                      (ParamStr(i) = '/J') or (ParamStr(i) = '/j'));
+     if IsFileArg then
+     begin
+       LoadFile(ParamStr(i));
+@@ -3416,6 +3581,7 @@
+     RenderAll;
+     if ParamBench then RunBench;  { /B only: takes ~a minute on an 8088 }
+   end;
++  if ParamJournal then RunJournal;  { /J diagnostic build: logs and exits }
+   repeat
+     NextKey;
+     if InBrowser then
