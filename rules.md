@@ -246,10 +246,13 @@ Backspace + Del no-ops then `File|Exit` goes **straight to `C>` with no prompt**
 has a blank line above and below the credit and closes clean.
 
 **T39 drive enumeration — measured negatives, expensive to relearn.** **INT 21h/36h is NOT a safe
-presence probe:** on an empty/missing diskette it raised **INT 24h** ("General Failure error reading drive A
-/ Abort, Retry, Fail?") and wedged the browser. This **contradicts the `msdos-programming` skill**; the
-`FFFF`-invalid-drive return is correct and multi-sourced (MS-DOS PRM 2.0, `SYSCALL.txt`, RBIL) but its
-"with no INT 24h prompt" claim is not, and is corrected at source. **INT 21h/32h rejected** (RBIL: it reads
+presence probe:** on a present-but-empty diskette drive it raised **INT 24h** ("General Failure error
+reading drive A / Abort, Retry, Fail?") and wedged the browser `[MEAS 2026-12-02, container guest DOS 3.30
+under DOSBox — not yet re-run on a VM]`. This **contradicts the `msdos-programming` skill**; the
+`FFFF`-invalid-drive return is correct and multi-sourced (MS-DOS PR 3.3, RBIL, R. Brown's book) but its
+"with no INT 24h prompt" claim is not, and is corrected at source. RBIL/PR say nothing either way about a
+hard error here, so the mechanism argument is the one the skill already cites: answering 36h needs the BPB,
+which means reading the disk, which is exactly what prompts. **INT 21h/32h rejected** (RBIL: it reads
 the disk to update the DPB, and returns `FFh` for **network** drives, so it would hide them). **INT 21h/0Eh
 rejected** (DOS 3.0+ returns the greatest of 5 / `LASTDRIVE` / drives present — it invents letters).
 What works: **INT 11h** diskette count (bits 7–6 = count−1, only when bit 0 is set — the AT-era encoding
