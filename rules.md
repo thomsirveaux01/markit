@@ -181,359 +181,65 @@
   TDE 5.1v is **Public Domain** (licence confirmed), so it is a legitimate reference for the
   allocator/DGROUP work.
 
+
 ## Current state (2026-12-02)
 
-**HEAD is at 155,708 B / DGROUP 37,534 / headroom 27,998.** **Batch 7c landed (2026-12-02): the P/S
-table's range starts are now page-biased Words instead of LongInts, which costs NOTHING to get and gives
-back 664 B of DGROUP while also taking 648 B off the binary.** The user asked whether 7a's DGROUP cost
-could be bought back by paying app size; it turned out no trade was needed, because the table had been
-stored twice as wide than the data requires (no range straddles U+10000, and the highest start is 129,940).
-**Proven on target, not just natively: 1,850 on-target checks sweeping every range edge plus the page
-boundary, table vs the original chain inside the i8086 binary, 0 fails.** That run is also what finally
-explained the recurring 0-byte-probe-file mystery (gotcha 75: DOSBox buffers guest writes; SIGKILL
- DESTROYS them; use SIGTERM). **Batch 8 landed (2026-12-02): the adapter text palette is defined once in `SetTextPalette`, and the mono attribute values are now documented truth instead of folklore - MDA has no dim, `$04` is an undocumented placeholder kept deliberately until the Batch 9 real-MDA pass. +16 B, DGROUP unchanged.** **Batch 7 is CLOSED** (7a landed; **7b DROPPED by the user** after measurement). **Batch 7a landed (2026-12-02): the Unicode
-P/S punctuation table is now a generated sorted range table, which FIXES BUG N1** - the 16-bit-signed
-parameter that made 4,453 code points answer "not punctuation" on the target. **−108 B app, +2,004 B
-DGROUP** (the table is 334 x 6 B of RODATA and RODATA is in DGROUP), i8086 "always false" warnings
-**307 -> 1**, then **-> 0** with the `WaitTick` fix. Proven natively over all 1,114,112 code points
-(0 mismatches) AND on MS-DOS 3.3 with a purpose-built probe (12/12, above-wall cases included).
-Gates re-run green on the shipped shape: 652/652 with `-Cr -Co -Ci`, corpus byte-identical to the
-golden (`5880fa57…`).
+**Deployed: build 22** (`APP_BUILD = 22` in `dos/markit.pas`) — **155,708 B**, **DGROUP 37,534**, headroom
+**27,998 B**. Confirmed by the user on a real 86Box VM (4.77 MHz 8088, 640 KB, DOS 6.22): it loads, it
+exports HTML, and `Alt+F` works. `Shift+Tab` is still unverified in-guest.
+**The HTML export bug is closed** (it wrote a 0-byte file on DOS 3.3 and hung on 6.22). Export emits **no
+`<style>` block** and the extension is **`.htm`** — both user orders, both recorded in code comments.
+**Batches 1–8 are closed**; their records are in `git log`, not here. **Batch 7b was dropped by the user**
+(6-bit letter aliases) and the **2,125-entity table is permanent** — do not re-propose shrinking it.
+**Batch 6a (block I/O) dismissed. Batch 6b (flat line storage) was built, measured on target and
+REJECTED:** a 63× keystroke regression (11.0 ms → 691.7 ms), because a mid-document edit is
+O(document bytes) by construction. `core/linestore.pas` is dormant, tested, unused infrastructure on
+branch `bionic/linestore-switch`, not to be landed as-is. Undo/redo does **not** get cheaper with a flat
+buffer: an inverse edit is O(line) with `Lines[]` and O(document) with a flat buffer.
+**The remaining capacity ceiling is the engine's per-line arrays, not the front-end's storage.**
+**Open: Batch 9, the single VM / real-hardware pass** — everything that cannot be settled in DOSBox (see
+the master to-do).
+**Parked, do not start without an order:** MARKIT-vs-`EDIT.COM` snappiness — the enabling question is
+already answered (keystroke injection is reliable at ~54 cps with per-character `key code`,
+`tools/vmprobes/ty.sh`; see *86Box agent loop*), so this is parked as *ready*, not blocked, and nobody
+has ever run `EDIT.COM` here. `tools/vmprobes/hwprobe.pas` is uncommitted (a real `LongInt` overflow fix
+plus timing/BDA corrections) and `tools/vmprobes/rect` is an untracked binary: both get resolved in the
+VM phase.
+**The comment/rules overhaul (this pass):** every code comment now complies with
+[docs/comment-practices.md](docs/comment-practices.md); fixed-bug archaeology lives in comments and
+`git log`, not in this file. Tracker IDs were removed from comments and put in commit messages, so
+`git log --grep=T28` is the issue tracker.
 
-_Superseded: _**HEAD was 156,448 B / DGROUP 36,194.** **Batch 5 landed on top of Batch 4: −1,918 B**, the first real
-size reduction since the correctness purchases, and verified **byte-identical on the target**: the
-2,050-line export still produces md5 `6d4ed0ed…` (22,655 B) and the 2,048-line golden is still
-`3d5cede5…`. Batch 6 was attempted in the same pass and **not landed** - see the findings under
-*Batch 6 re-scoped* in the batch plan; it needs its own pass.
+## Fault families: do not re-litigate (all measured, all negative)
 
-**Before Batch 5 (superseded, kept for the ledger): 158,366 B / DGROUP 36,208** - **Batch 4 landed 2026-12-02 and CLOSED T28: the 2,050-line
-export succeeds on MS-DOS 3.3 where it used to kill the process** (re-confirmed on the Batch 5 build). Batches 1-3 sit under it
-(156,328 / 156,836 / 157,742). Gates re-verified green **on the Batch 4 build**: native **652/652** with
-`-Cr -Co -Ci`, the differential corpus **byte-identical to the golden** (17,606 B, md5
-`5880fa57ce42a715a01a9aa462a1537c`), and in-guest the 2,048-line export is **byte-identical to the
-pre-Batch-3 build's** (22,633 B, md5 `3d5cede5d9a7381f00562848f872da2e`) - so the peak reduction changed
-no output byte. **Batch 4 is +624 B and DGROUP is UNCHANGED at 36,208** (control rebuild of the Batch 3
-source in a second fresh dir: exactly 157,742 / 36,208).
-**BUG T28 is FIXED** (2,050 lines exports; the 2,555-line/30,189 B document still dies - recorded, not a
-regression, and it died identically before Batch 3). See **BUG T28**.
-**The test floppy `mktest.DSK` still carries the Batch 3 build** (`a0d99597…`) - nothing from Batch 4
-onwards has been put on it. **Build 22 is now the DEPLOYED build** (`markit35.DSK` md5 `f2ff7ad5…`,
-`MARKIT.EXE` 155,708 B / DGROUP 37,534, `APP_BUILD` 21->22) - see the build-22 deploy record. It carries
-every fix in this session, most importantly the emphasis-flanking bug (BUG N1) and the export
-allocation-safety work (BUG T28). Build 21 was the last build to SHIP both of those bugs.
-**Hardware confirmation (user, 2026-12-02): `Alt+F` works on the real VM** - the Batch 1 keyboard fix is
-confirmed live and that Batch 9 item is retired. **Shift+Tab is still unverified.**
-
-**THE LINE-STORAGE REFACTOR WAS BUILT, MEASURED ON TARGET, AND REJECTED - main is NOT on it (2026-12-02).**
-`core/linestore.pas` (contiguous text buffer + Word offset index) and `tests/ls_test.pas` (61 checks) are
-committed at `0ab92f0` as **dormant, tested infrastructure - nothing in `dos/markit.pas` uses them**.
-The front-end switch-over is preserved on branch **`bionic/linestore-switch`** (`a9244a3`, patch also at
-`/tmp/linestore-switchover.patch`) so it is recoverable, and it is **not to be landed as-is**. Measured
-against a same-boot alternating control on MS-DOS 3.3:
-* **Size: neutral** - +82 B app / +76 B DGROUP (156,530 / 36,270 vs a 156,448 / 36,194 control). It was
-  never a size batch; do not describe it as one.
-* **Acceptance test FAILED** - the ENT3 case (2,555 lines / 30,189 B) **still does not export**.
-* **Capability gain, real but narrow** - the line ceiling moved from ~2,050 to between 2,500 and 3,000
-  (2,500 lines / 20,000 B exports where the control dies outright; 3,000 raises inside the engine).
-* **A 63x regression on the primary interaction** - inserting at the start of line 0 in a 2,000-line /
-  20 KB document went **11.0 ms -> 691.7 ms**. Unusable on a 4.77 MHz 8088.
-* **The regression is inherent to the design, not a tunable artifact.** `EditLine` -> `InsertBytes` does
-  `SetLength(Buf, n+m)` plus a `Move` of the whole tail, then `ShiftStarts` walks every index entry after
-  the edit: **O(document bytes) per keystroke, by construction**. The old `array of string` representation
-  costs **O(one line)**. No contiguous-buffer layout closes that gap - it is the definition of the trade.
-* **The batch's premise about undo/redo was wrong, and this is the part to remember.** Contiguous storage
-  was justified as making undo/redo and find/replace affordable. It does the opposite: real editors undo
-  by recording the **inverse edit**, not by snapshotting, and an inverse edit is a *line-local* operation -
-  **O(line) with `Lines[]`, O(document) with a flat buffer**. The shape we rejected is the better shape for
-  the feature work it was supposed to unlock. `[MEAS 2026-12-02]`
-* **Where the remaining ceiling actually is: the engine's per-line arrays, not the front-end's storage.**
-  Evidence: 30,000 B / 501 lines exports fine, 20,000 B / 3,000 lines does not - the limit tracks **line
-  count**, not bytes, and the new storage did not move it. A single-paragraph N-line document costs the
-  engine `FLines` (N x 6 B) **plus** one block `content` array (~1.25 N x 6 B) **plus** the pooled copy of
-  the text, i.e. several separate large `GetMem`s on a fragmented heap. Any further capacity work belongs
-  in `core/cmark.pas`. ⚠ Note before pricing it: the ladder and ENT3 documents are **pathological** -
-  maximum lines per byte, no blank lines, so every line lands in one block's `content` array. A document
-  with normal blank-line spacing distributes lines over many small blocks and never builds those arrays.
-**T1 (the HTML export bug) is FIXED** - the document-buffer pooling project (stages 1-3c) closed it;
-see **BUG T1** below. ~~**A NEW BUG IS OPEN: `T28`, export dies at >= 2,050 lines, and deployed build
-21 ships it.**~~ **T28 IS NOW FIXED, and build 22 is the first DEPLOYED build that carries the fix
-(2026-12-02).** Build 21 shipped it. See **BUG T28** - it was a different bug from T1 (real heap
-exhaustion at a much larger document scale) and T1's "memory supply is dead" finding must not be used to
-dismiss it.
-The 3.3.1 trunk snapshot was declined by the user as too unstable to ship on, so it is not to be
-re-proposed.
-
-
-**BUILD 21 IS DEPLOYED** (2026-12-01, on the user's explicit word - "Deploy as a new build").
-`APP_BUILD` 20 -> **21**; the floppy carries `MARKIT.EXE` **163,978 B** (md5
-`f14663e80cb6d1225db8312c018e6d0f`); image md5 `f9151bb4e83eb951fc9dd9ff3336eaa7`. The rebuild from the
-md5-matched committed source is **byte-identical** to the binary extracted back out of the deployed
-image, and **About on the deployed floppy reads `v0.1.0 build 21`**, launched from A:, clean exit to
-`C>`. Build 21 is the size pass: **-21,326 B app and -15,576 B DGROUP versus build 20**, with the export
-verified **byte-identical to build 20's** on MS-DOS 3.3. Pre-deploy backup
-`~/markit-dos33-snapshot/markit35.DSK.pre-build21` (md5 `3bd1fa46ad167e100ad4a7dcf7f385dd`).
-**The two-VM full-feature checklist has STILL not been run, and build 21 has never been run on the
-user's physical hardware either** - see *Deploy workflow* and **T21**. The prior line is kept for the
-record:
-
-**Batch A (measure-only) DONE 2026-12-01 - and one of its headline findings was WRONG.** No code
-changed; no image write; no deploy; guest stack shut down afterwards. What survived:
-
-| measurement | result |
-|---|---|
-| `ENT_DATA` itself in DGROUP | **4 B** - a far pointer |
-| entity blob literal in DGROUP (`_$CMARK$_Ld1$strlab`) | **18,604 B** = 8-byte AnsiString header + 18,595 chars + NUL |
-| heap consumed at start-up by a copy of the entity blob | **ZERO - there is no copy** (retraction below, **T24**) |
-| MemAvail at app start, bare DOS 3.3 / 640 KB (instrumented build) | **409,116 B** |
-| MemAvail at app start with the stack halved to 8 KB | **417,356 B -> +8,240 B**, of which 8,192 is the stack |
-| MemAvail after loading + parsing `SAMPLE.MD` (5,408 B, 130 lines) | **401,432 B** -> the document costs **7,684 B** (1.42x its file size) |
-| MemAvail after a full HTML export | **391,424 B** with `MaxAvail` **351,028 B** -> ~40 KB fragmented during export |
-| peak stack used (load + full export of `SAMPLE.MD`) | **1,404 B** of the 16,384 B then allocated |
-| BSS total, and the three big buffers | **15,218 B**, of which `Shadow` 4,000 + `RealBuf` 4,000 + `ReadBuf` 4,096 = **12,096 B** |
-| export produced by the harness | `C:\REF.HTM` **5,993 B**, no `<style>`, md5 `d14d5a27773a02e639e2567cc5b01188` - now committed as `sample-export.htm` |
-
-**⛔ RETRACTED: "the entity table is paid for twice, 18,608 B of heap."** The A/B that "proved" it was
-**confounded**: its control emptied the initializer, which removed the 18,604-byte static literal from
-the image *as well as* the hypothesised copy, so the measured +18,608 was simply the image getting
-smaller. The correct control - keep the bytes, change only the storage (`ENT_DATA` as `PChar`) - moved
-free memory at start-up by **+48 B**. And the arithmetic closes without any measurement: 
-`Length(ENT_DATA)` is 18,595, and 8 + 18,595 + 1 = **18,604 = the RODATA blob exactly**, i.e. the blob
-*is* a fully-formed pre-built AnsiString in DGROUP and the 4-byte symbol points straight at it. Nothing
-to copy. Gotchas **93**/**94**; **T24** closed as refuted. **A control that changes two things measures
-nothing.**
-
-
-**A structural correction that re-prices two items: the 16 KB stack is NOT part of DGROUP.** Summing the
-build-21 map's segment extents gives DATA 4,768 + RODATA 22,488 + BSS 15,218 = **42,474 B**, which is
-the linker's reported **DGROUP 42,508** (34 B of alignment); `STACK` is a **separate** 16,384-byte
-segment at `29FC:0000` and `HEAP` is declared 0 and grown at startup. So the ledger's "headroom" column
-is *near-data only*. Consequence: **T13 (`-Cs8192`) buys conventional RAM but zero DGROUP**, and **T24
-buys heap - i.e. document capacity - but zero DGROUP**. Neither moves the number the ledger tracks;
-both move the number that actually limits document size, which has always been the stated #1 constraint.
-
-**The user has run build 21 on their own 86Box VM (4.77 MHz 8088, 640 KB RAM, MS-DOS 6.22): it loads and
-exports HTML correctly.** First time that configuration - the one whose reported hang was never
-reproduced outside the container - has been exercised with a passing result. The two-VM checklist and
-the physical machines remain open (**T21**).
-
-**Build 20 was deployed 2026-12-01** (user's word): `APP_BUILD` 19 -> 20, floppy `MARKIT.EXE`
-185,304 B (md5 `034cb2c506b0185ca72d9fe1c1ef49b5`), image md5 `3bd1fa46ad167e100ad4a7dcf7f385dd`,
-pre-deploy backup `~/markit-dos33-snapshot/markit35.DSK.pre-build20`. Superseded the same day by
-build 21; the validation it owed (**T21**) carried forward to build 21.
-
-
-**Batch 3's +906 B is the most expensive correctness purchase so far** (the estimate was +200…400) and it
-buys the two worst failures in the program: a nil allocation no longer writes to the interrupt vector
-table (the machine-wedging), and a failed export no longer leaves a 0-byte file. Where the bytes went:
-seven nil-guards in the engine, two exception nets in `ExportHtml`, the parse-before-create
-restructure, and two new status messages (~70 B of literal). **The control build discipline held:** the
-Batch 2 source was rebuilt in a second fresh directory and came out at **exactly 156,836 B / 36,118**,
-so the +906 is measured, not assumed.
-**Batch 2's +508 B / +76 B DGROUP is all correctness** (a free-space pre-flight, an
-empty-path guard in both file routines, a save-must-succeed-before-exit check, and the `FIO_NOSPACE`
-message). Deleting the dead `IsSpace`/`IsSpaceAt` pair bought **exactly 0 B** - smart linking had
-already dropped it from the binary, which is the third confirmation of this project's rule that
-**dead code costs nothing on this target, so deleting it is a clarity win, never a size win**.
-The `+16` on the Batch 1 row is the price of a far memory read replacing a register read; DGROUP is
-untouched. It buys back three dead Alt paths and Shift+Tab, so it is a correctness purchase, not a
-regression. **The `+16` was validated, not assumed:** the pre-Batch-1 source was rebuilt in a second
-fresh directory and came out at **exactly 156,312 B**, so the baseline and the delta are both real
-(guarding against the fake-delta failure mode that fresh-directory builds exist to prevent).
-The `+208` on the `ReadBuf` row is the price of the `+4,096` DGROUP **freed** above it
-(GetMem/FreeMem/finally code) - a RAM purchase, not a size regression, which is why it is its own row
-and its own commit. The `+10` DGROUP on the appends row is linker alignment noise, recorded because
-it is real.
-
-
-**Three gates, all green at HEAD (re-verified 2026-12-02):** (1) native conformance **652/652 with
-`-Cr -Co -Ci`**; (2) the **187-case differential corpus** (`tests/corpus_test.pas`, golden
-`tests/corpus_golden.txt` 17,606 B md5 `5880fa57ce42a715a01a9aa462a1537c`), whole output compared
-byte-for-byte; (3) **on-target export of the 713-entity document == the native reference** (added
-2026-12-02 - gotcha 102 records why it exists). Corpus: `fpc -Cr -Co -Ci -Fu$PWD/core -FE$D
-tests/corpus_test.pas && $D/corpus_test sample.md`, then `cmp` against the golden - `sample.md` is
-argument 1 (case 156 renders it), so the golden is only reproducible with it. 652/652 alone **cannot
-see behaviour drift in branches the spec never exercises** - that is exactly where the two
-link-reference parsers had drifted, and the corpus is what priced and then gated that merge (gotcha
-101). The golden records the **post-paren-fix** behaviour: 3 cases intentionally moved when those
-parsers were unified. **A fourth gate is owed and is currently FAILING:** the on-target line-count
-ladder of **T28**.
-
-
-**That last row moves no column in this table, which is the point:** the ledger tracks the binary and
-DGROUP, and halving the stack changes neither - it returns **8,192 bytes of conventional RAM to the
-document**, measured as MemAvail 409,116 → 417,356 B. Working-tree build (not deployed): binary md5
-`f35ea137e5ae4dc36eb2f8a2b44869d8`, STACK segment `0x2000`. **Any RAM change must be recorded as a
-MemAvail number, not as a row in this table** - the table cannot see it.
-
-**Size-pass session total (closed by build 21): 189,562 -> 163,978 B = −25,584 B app; DGROUP 59,382
--> 42,508 = −16,874 B RAM**; versus build 20 that is **−21,326 B app / −15,576 B DGROUP**.
-**Headroom in this table is always `65,536 − DGROUP`** (the DGROUP 64 KB ceiling), the same definition
-every row uses, so the headroom column *is* the current number: **29,494 B**.
-
-
-**Verified on MS-DOS 3.3 in `dosbox-test` after all four commits** (2026-12-01, current HEAD
-`MARKIT.EXE` 163,978 B on guest C:): loads `SAMPLE.MD` (`Loaded 5408B 130L`), **File→Export HTML writes
-`C:\SAMPLE.HTM` 5,993 B and the status line reads `Exported SAMPLE.htm`**, and the app **exits cleanly
-to a normal `C>` prompt** - no crash, no hang, no drive prompt, no 0-byte file. The exported file is
-**byte-identical to the build-20 reference export**: `sample-export.htm` 6,163 B minus the 170-byte
-`<style>` block = 5,993 B. Separately `DFCHECK` in-guest confirms the new raw free-space call:
-`drive C AX=4 BX=15815 CX=512 DX=16329 mine=32389120 rtl=32389120` then `ALL-OK`.
-
-**Structural fact that reframes every size item: DGROUP CONTAINS RODATA.** The app's data tables live in
-DGROUP, so they cost *conventional RAM*, not just disk. Before the case-fold rewrite three tables
-(case-fold 11,622 + entity blob 24,811 + punctsym) were **36,442 of 57,486 DGROUP bytes - 63 %**.
-That is why the two data-format items moved DGROUP by 6,216 and 8,734 while the code items barely moved
-it, and why **any future table-driven change must be priced in DGROUP, not just in the .inc file size.**
-
-**The `DiskFree` finding (why the export pre-flight now calls INT 21h/36h itself).** The old comment in
-`dos/markit.pas` warned that the raw call disagreed with the RTL. That probe was wrong three ways: it
-**multiplied `BX × CX × DX`** (DX is the *total* cluster count, not part of the free-space product), it
-**omitted AX** (sectors-per-cluster, the actual multiplier), and it ran against a **fake-geometry
-dir-mount** rather than a real FAT volume. Re-probed on a real FAT16 volume: raw INT 21h/36h matches RTL
-`DiskFree` **byte-for-byte** (drive 3: AX=4 BX=15844 CX=512 DX=16329 → 32,448,512 = the RTL value), and
-re-confirmed in-guest on this session's build (`mine=32389120 rtl=32389120 / ALL-OK`). Absent A:/B:
-return `AX=$FFFF` **with no INT 24h prompt**, so the pre-flight cannot hang on an empty floppy.
-Primary source for 36h semantics: *MS-DOS 3.3 Programmer's Reference* (PCjs) - AX = sectors/cluster
-(`$FFFF` = invalid), BX = free clusters, CX = bytes/sector, DX = total clusters. **Safety rule now in the
-code:** if AX or CX come back zero, report "unknown" (−1) and *skip* the pre-flight rather than falsely
-refuse; BX = 0 (genuinely full) still returns 0 and does refuse. The linked map confirms `DISKFREE`,
-`DO_DISKDATA` and `DISKDATA_CDROM/7303/36` are all gone.
-
-**What the pooling work bought, read off the link map (not from a probe surviving):** an engine-only
-driver (no TUI, no app dynamic arrays) links **144,716 B / 77 `fpc_*` helpers** with the stage-2
-engine and **136,636 B / 64** with the current one. Gone for good: `fpc_dynarray_setlength`,
-`fpc_dynarray_high`, `FPC_DYNARRAY_ASSIGN`, `FPC_DYNARRAY_INCR_REF`, `FPC_COPY`, `fpc_copy_proc`,
-`FPC_INITIALIZE`, `FPC_INITIALIZE_ARRAY`, `FPC_ADDREF`, `FPC_INTF_ASSIGN`, `FPC_INTF_INCR_REF`,
-`FPC_UNICODESTR_INCR_REF`, `FPC_UNICODESTR_DECR_REF`, `FPC_VARIANT_INIT`, `fpc_finalize`.
-`fpc_ansistr_concat_multi` is now unlinked too (T9: 0 occurrences in the current map, was 14
-referencing members); `fpc_shortstr_concat_multi` stays only because the RTL's own `system0s64.o`
-references it. **Still linked, still attackable:** the Unicode-string machinery
-(`fpc_unicodestr_concat` 524 + `_setlength` 433 + `INITUNICODESTRINGMANAGER` 176 = 1,133 B) - T18
-closed that route, do not re-open it without new evidence.
-
-
-**Pooling project (T14) - COMPLETE.** A document byte pool in `core/cmark.pas` (bump allocator over
-4 KB chunks, freed wholesale by `TParser.FreeTree`) plus `TSlice = record p: PChar; len: Integer end`,
-and then every managed field and every dynamic array removed from the document path:
-`TBlock.content`/`.info`, `TInline.data/url/title`, `TLinkRef.url/title`,
-`TParser.FLines/FRefs/FRefLabels`, `TInlineParser.FSource/FBuf/FDelims`. `TInlineParser.FDelims` was
-found to be **written on every delimiter run and never read by anything** - deleted outright. The
-last one to find mattered most: `TInlineParser` had two `string` **fields** inside a heap object
-created and destroyed **once per line** - verbatim the fatal shape from the bisect table, and neither
-rules.md nor the pooling plan had listed it. All ~70 use sites are inside `core/cmark.pas`; the app
-and `cmarkutil` touch none of them. Slice arrays are indexed by byte offset (`SliceAt`/`SlicePut`) on
-purpose - a declared `array[0..N]` would cap lines-per-block and would raise under the native `-Cr`
-build. **This is what fixed the export.** It did **not** fix document *capacity* - see **BUG T28**.
-
-
-## BUG T1: 16-bit export death - **FIXED 2026-12-01** (gates met; hardware pass outstanding)
-
-**STATUS 2026-12-01: FIXED**, by the document-buffer pooling project (T14), completed as stages
-3a/3b/3c. Every validation gate that existed at the time is met, including the real app's `ExportHtml`.
-**NOT yet run on the user's physical machines**, and **a new, different export bug is open - T28** - so
-"the export works" must be read as "it works up to ~2,049 lines".
-
-### HOW IT WAS FIXED, AND THE PROOF THAT IS NOT "A PROBE SURVIVED"
-The fault family (rules.md's own finding) is the FPC i8086 compiler's **automatic managed-type
-bookkeeping on heap records**. B1 removes the mechanism by taking every managed field off the document
-path. Stages 1-2 did `TBlock` and `TInline`; this session finished the job:
-* **3a** `TLinkRef` (`url`/`title` -> pooled `TSlice`); `TParser.FRefs`/`FRefLabels` -> raw `GetMem`.
-* **3b** `TParser.FLines: array of string` -> pooled `PSlice` array; `Parse`'s per-line
-  `path: array of PBlock` -> a raw growable array; **`TInlineParser.FDelims` + `FDelimCount` deleted
-  outright - written on every delimiter run and NEVER READ by anything.** The engine now has **zero
-  dynamic arrays**.
-* **3c - the one that mattered, and the one the plan had missed:** `TInlineParser` still had **two
-  `string` FIELDS** (`FSource`, `FBuf`) inside a **heap-allocated class the parser creates and destroys
-  once per LINE**. That is verbatim the fatal shape from the bisect table, and neither rules.md nor the
-  pooling plan had listed it. Now `FSourceP/FSourceLen` and `FBufP/FBufLen/FBufCap` - raw `GetMem`
-  buffers freed by hand. `DecodeUtf8Char`/`TryDecodeEntity` gained `PChar`+length twins (string
-  versions are thin wrappers, so still exactly one body each).
-**THE EVIDENCE (link map, not survival):** an engine-only driver (no TUI, no app dynamic arrays) links
-**144,716 B / 77 `fpc_*` helpers** with the stage-2 engine and **136,636 B / 64** with this one.
-Gone for good: `fpc_dynarray_setlength`, `fpc_dynarray_high`, `FPC_DYNARRAY_ASSIGN`,
-`FPC_DYNARRAY_INCR_REF`, `FPC_COPY`, `fpc_copy_proc`, `FPC_INITIALIZE`, `FPC_INITIALIZE_ARRAY`,
-`FPC_ADDREF`, `FPC_INTF_ASSIGN`, `FPC_INTF_INCR_REF`, `FPC_UNICODESTR_INCR_REF`,
-`FPC_UNICODESTR_DECR_REF`, `FPC_VARIANT_INIT`, `fpc_finalize`. **The compiler no longer emits automatic
-managed bookkeeping anywhere on the document path** - the mechanism is absent, not dodged.
-**THE GATES (MS-DOS 3.3, `dosbox-test`, zero keystrokes, probe `PEXP6` = app-shaped join + Parse +
-render into both a counting sink and the app's 512-byte buffered `BlockWrite`):** 13 inputs - the 10
-reference-definition constructs D01-D10, `sample.md` (5,408 B), T51 (3,060 B, the historic death point)
-and U96 (5,760 B) - **all byte-exact against the native reference, both phases, `END`, zero
-exceptions**, in **two consecutive boots**. Native reference: D01 39/5587 D02 65/12177 D03 79/16056
-D04 109/27606 D05 80/16352 D06 96/21788 D07 88/18918 D08 100/23075 D09 85/17939 D10 90/19494
-sample 5883/435881 T51 3067/381693 U96 5767/399054.
-**GATE 4 - THE REAL APP (this is what the user reported broken):** a container-only test build of
-`dos/markit.pas` with a `/X` hook that calls the **real `ExportHtml`** with no keystrokes, then logs
-whether the app survived. On MS-DOS 3.3: **`EXPORT OK` for all five documents and "app still alive
-after export" for all five** - no crash, no hang, no drive prompt, no 0-byte file. Byte-exactness
-proved arithmetically, since the head/footer are fixed and the body is checksum-verified:
-head + body + 17-byte footer = the actual file size in all five cases
-(sample 263+5883+17=**6163**=actual, D01 260+39+17=**316**, D02 260+65+17=**342**, T51
-260+3067+17=**3344**, U96 260+5767+17=**6044**). `mtype` confirms correct HTML.
-### What T1 was, and the standing warnings from it
-
-**One symptom, one bug:** exporting a document whose paragraph text exceeded ~3 KB died **silently** -
-no `Runtime error`, nothing on stdout (the redirect file was 0 bytes), COMMAND.COM continued the
-batch. Historically misread as a "freeze", as `Runtime error 217`, as "killed the machine", and as a
-"279-byte empty export".
-
-**Root cause: a FPC 3.2.x i8086 codegen/RTL regression** - the compiler's automatic managed-type
-bookkeeping on heap records. Strict same-source/same-boot A/B across compilers: `New`+Integer+
-`Dispose` clean on 3.0.4 **and** 3.2.2; **`New` + a grow-in-record `array of string` + `Dispose`
-clean on 3.0.4 and dies on 3.2.2**; `GetMem`+`FillChar 0`+hand-finalise clean on both. The FPC heap
-manager was itself rewritten in 3.2.0, which is the same window. Fixed by **removing the mechanism**
-(pooling), not by dodging an instance of it. **Reporting upstream is still open** and that A/B table
-is exactly what an FPC bug report needs.
-
-**⛔ STANDING WARNING - SURVIVING IS NOT SAFE for this fault family.** The outcome was decided by
-build/heap **layout**, not by data shape: the *same logical shape* died in one build and completed
-every pass in another, and the fields x records-alive-at-once matrix was **non-monotonic in both
-axes** (3 fields x 5 live died, 3 x 10 completed, 2 x 50 died). Record-reshaping re-rolls the dice;
-only the **link map** distinguishes "removed the mechanism" from "re-rolled the layout". Two false
+**The export-death bug (T1) was a FPC 3.2.x i8086 codegen/RTL regression:** the compiler's automatic
+managed-type bookkeeping on heap records. `New` + a grow-in-record `array of string` + `Dispose` is clean
+on FPC 3.0.4 and dies on 3.2.2; `GetMem` + `FillChar 0` + hand-finalise is clean on both. The FPC heap
+manager was rewritten in 3.2.0, the same window. Fixed by **removing the mechanism** (pooling), never by
+dodging one instance of it. **Reporting it upstream is still open**, and the A/B table above is what a
+report needs.
+**⛔ SURVIVING IS NOT SAFE for this family.** The outcome was decided by build/heap **layout**, not by
+data shape: the same logical shape died in one build and completed every pass in another, and the
+fields × records-alive-at-once matrix was **non-monotonic in both axes**. Record-reshaping re-rolls the
+dice; only the **link map** distinguishes "removed the mechanism" from "re-rolled the layout". Two false
 "fix found" claims is the recorded cost of forgetting this.
-
-**⛔ DO NOT RE-TEST - all measured, all negative or exonerated:** memory supply at any scale (the
-user's 64 MB DOS 6.22 machine hung identically, with ~350 KB `MaxAvail` free in DOSBox) · stack
-overflow (`-Ct` raised no RTE 202 at any size; the old "that test was vacuous" caveat is now resolved
-as negative) · guard allocators and **any** custom memory manager (`GetMemoryManager` hangs,
-`SetMemoryManager` kills the program, `MemoryManager` lives in a `const` section of the system unit -
-a user-installed manager is *impossible* on this target) · `Copy`/concatenation and string
-temporaries · raw `GetMem`/`FreeMem` churn · class-instance managed fields (the `TParser.FLines`
-shape, 400/400 byte-exact) · `try..except` frames · pointer arrays · `NewBlock`/`FreeBlock` or
-`TInline` **record reshaping as a fix** · pre-sized/grown arrays as a fix · upgrading inside FPC 3.2.x
-(3.2.0 dies exactly like 3.2.2) · every `-Oo*`/codegen differential (no-opt/-O1/-O2/-Os behave
-identically) · `DoSplit`'s per-line `SetLength` as *the* cause (pre-counting made k=16/20/24 exactly
-correct and moved the fault to k=32) · `ParamStr`/global-AnsiString · range checking at every scope
-(`{$R+}`/`-Cr` on `cmark.pas` busts the code segment by 22,723 B, and `-Cr -Ci -Co` on a standalone
-probe also fails) · file logging inside `ExportHtml` (it does **not** crash - an earlier claim that it
-did was wrong).
-
-**Exonerated as the source of the bad value:** `Copy`, `DoSplit`'s arithmetic, `AddLine`,
-`TryRefDefAt`, `TrimLeft`, the read path, and the RTL. Two facts that keep saving time: the i886
-long-string header is **4 bytes** (refcount Int16 at `data-4`, length Int16 at `data-2`) **not the 12
-of 32-bit targets**, so every "one block past the end" argument built on a 12-byte header was
-computed at the wrong offsets (gotcha 32); and **a header word that reads as ASCII is document text,
-not corruption** - every "corrupted header" seen (`$6F64`="do", `$6961`="ai") was a byte pair of the
-source line. Test inputs must be **distinct per line** or a bad pointer names nothing.
-
-**Void - do not resurrect:** the "free-list corruption / +72 aliasing" theory, the "36-byte repro",
-the ordered-list "279-byte empty body" (that scratch build never loaded its file - gotcha 20), the
-"E-series" element-7/8 aliasing, and all six source ablations (`privcopy`, `nilslot`, `hoist`,
-`staticpath`, `rebuild`, `JoinContent`), each of which died at the identical point. `rebuild` was the
-surprise - it removed `SetLength(content,n+1)` growth *entirely* and still died. **Two of the six are
-worth landing on their own merits, not as fixes:** `staticpath` (~150 B smaller) and the pre-sized
-`JoinContent` join (a real O(n²)→O(n) win). Both are live candidates under **T28**, where the problem
-*is* allocation shape.
-
-**Route B2 (a different compiler) is CLOSED.** FPC 3.0.4 is clean on the fatal construct but the app
-**will not link** on it - `SYSTEM_TEXT` over 64k by 1,182 B, group `AUTO` over by 1,168 B, `DGROUP`
-over by 11,476 B; probes +26 % size (121,360 B vs 96,238 B). Nothing newer than 3.2.2 exists for
-i8086; the 3.3.1 trunk snapshot is **rejected by the user** as too unstable to ship on - do not
-re-propose it. See *Toolchain facts* below for the full download-server record.
-
-**Still not proven for T1:** the user's **physical** DOS 3.3 machine and the **64 MB DOS 6.22** box,
-and the two-VM full-feature checklist. All of it is **T21**, and it now applies to build 21.
-
+**⛔ DO NOT RE-TEST:** memory supply at any scale · stack overflow (`-Ct` raised no RTE 202 at any size) ·
+guard allocators and **any** custom memory manager (`GetMemoryManager` hangs, `SetMemoryManager` kills the
+program — a user-installed manager is impossible on this target) · `Copy`/concatenation and string
+temporaries · raw `GetMem`/`FreeMem` churn · class-instance managed fields · `try..except` frames ·
+pointer arrays · `NewBlock`/`FreeBlock` or any record reshaping as a fix · pre-sized or grown arrays as a
+fix · upgrading inside FPC 3.2.x (3.2.0 dies exactly like 3.2.2) · every `-O*` codegen differential ·
+`ParamStr`/global-AnsiString · range checking at any scope · file logging inside `ExportHtml` (it does
+**not** crash — an earlier claim that it did was wrong).
+**Two facts that keep saving time:** the i8086 long-string header is **4 bytes** (refcount Int16 at
+`data-4`, length Int16 at `data-2`), **not the 12 of 32-bit targets**, so every "one block past the end"
+argument built on a 12-byte header used the wrong offsets; and **a header word that reads as ASCII is
+document text, not corruption** — so test inputs must be **distinct per line** or a bad pointer names
+nothing.
+**Route B2 (a different compiler) is CLOSED:** FPC 3.0.4 is clean on the fatal construct but the app will
+not link on it (`SYSTEM_TEXT` over 64k by 1,182 B, `DGROUP` over by 11,476 B, probes +26 % size). Nothing
+newer than 3.2.2 exists for i8086, and the 3.3.1 trunk snapshot is **rejected by the user** as too
+unstable — do not re-propose it. See *Toolchain facts* for the download-server record.
 
 ### TOOLCHAIN FACTS - FPC versions available for i8086/msdos (measured on the download server)
 `ppcross8086 -iV` in the container is **3.2.2 [2021-05-17]**, and Homebrew's native `fpc` is also
@@ -556,195 +262,7 @@ for **3.0.4**, **3.2.0** and **3.2.2** only. The FPC wiki describes this target 
 * **The container has DNS but no outbound HTTPS** (`curl` -> `000`), so `apt` cannot be used; download
   on the Mac and push in with `container exec -i … bash -c "cat > /abs/path"`.
 
-## BUG T28: export dies at >= 2,050 lines - **FIXED 2026-12-02 (Batch 4)**
-
-**Measured 2026-12-02 on MS-DOS 3.3, one boot, nine ladder rows, alternating the Batch 4 probe and a
-control probe built from the Batch 3 source with the SAME hook** (so the probe's own footprint - gotcha
-113 - cancels out of every comparison):
-
-| document | control (Batch 3 source) | **Batch 4** |
-|---|---|---|
-| 2,048 lines / 22,517 B | OK, 22,633 B, md5 `3d5cede5…` | **OK, 22,633 B, md5 `3d5cede5…` - byte-identical** |
-| 2,049 lines / 22,528 B | OK, 22,644 B | OK, 22,644 B |
-| **2,050 lines / 22,539 B** | **DIES, no file** | **XOK - 22,655 B written** |
-| 501 lines / 30,000 B | (not run) | OK, 30,115 B |
-| 2,555 lines / 30,189 B | (not run) | **still dies, no file** - unchanged, was already dying |
-| 64,893 B (> 32,767 limit) | (not run) | refused, `lines=0`, 109 B file (the size pre-flight rejects it before the parse) |
-
-**The pass condition was "2,050 lines must export, and 2,048-line output must stay md5
-`3d5cede5d9a7381f00562848f872da2e`". Both met.** The 2,050-line row is the one that used to freeze the
-machine (pre-Batch 3) and then kill the process (Batch 3); it now writes the file and returns `XOK`.
-The 2,555-line/30,189 B document still dies - that is a bigger document, it died identically before this
-batch, and the next lever for it is the `Lines` storage shape (Batch 6), exactly as the post-Batch-3
-contingency predicted.
-
-**What Batch 4 actually changed** (all in `core/cmark.pas` + `dos/markit.pas`, +624 B, DGROUP unchanged):
-1. `DoSplit` counts the line breaks first and makes **one exactly-sized `GetMem`** for `FLines`, then fills
-   it directly. No doubling, so the 24,576-byte worst-case request is gone.
-2. `GrowCap(n, cap)` = **needed + 25 %, never doubling**, used by `SliceArrAppend`, `PtrArrGrow` and
-   `RefArrAppend`. Bounds the largest single request at 1.25× the need instead of 2×.
-3. Both content joins in `ParseInlinesInTree` (paragraph and heading) went through one new `JoinSlicesNL`
-   that pre-sums the lengths and copies once. The old `txt := txt + SliceToStr(...)` loop was O(n²) -
-   ~23 MB of copying for the ladder document, and it held the old and new string simultaneously.
-4. **A paragraph-continuation line that container matching did not touch now borrows the `DoSplit` pool
-   slice instead of being copied again** (`AddLineSlice` + a `stripped` flag + `StartsBlank`). This is the
-   one that mattered: it removes the engine's **second whole copy of the document** (22.5 KB on the ladder
-   doc). Safe because the pool is append-only and `PoolReset` frees the chunks both kinds of slice point into.
-5. `LoadFile` counts the newlines and sizes `Lines`/`LineDirty` **once** instead of `SetLength(+1)` per
-   line (which reallocated and copied the pointer array once per line, holding old and new simultaneously).
-6. `SaveFile` builds the file image at the exact pre-flight length instead of `data := data + Lines[i]`.
-
-**Direct measurement of the win, from the same boot:** after `LoadFile` of the 2,050-line document the
-control reported `MaxAvail` **11,044** and Batch 4 reported **16,596** - the same document costs about
-**5.5 KB less** to hold before the export even starts. (`MaxAvail` itself is unreliable - gotcha 112 - but
-the two probes are the same size, so the delta between them is meaningful.)
-
-**Harness reusable as-is:** `/root/splice.sh` + `/root/fixdisp.sh` (hook splice), `/root/mkladder.sh`
-(ladder dir), `/root/b3build.sh` (build + size/DGROUP), `/root/b3boot.sh` (boot). AUTOEXEC.BAT was
-restored to its 2 bytes and every file added to C: was deleted; both floppy images verified untouched
-afterwards (`markit35.DSK f9151bb4…`, `mktest.DSK a0d99597…`).
-
----
-
-**Stage 1 record (Batch 3, 2026-12-02), kept for history:**
-
-**Stage 1 landed 2026-12-02 (Batch 3).** Measured on MS-DOS 3.3 with the real `ExportHtml`, one boot, six
-ladder rows, probe `/X` hook (so: no keystrokes, no video assumptions):
-
-| document | before Batch 3 | after Batch 3 |
-|---|---|---|
-| 2,048 lines / 22,517 B | OK | OK, **byte-identical** to before (22,633 B, md5 `3d5cede5d9a7381f00562848f872da2e`) |
-| 2,049 lines / 22,528 B | OK | OK (22,644 B) |
-| **2,050 lines / 22,539 B** | **wedged the machine** (tick advanced, keys not consumed) **+ 0-byte file** | process dies, **DOS survives, NO file left** |
-| 501 lines / 30,000 B | OK | OK (30,115 B) |
-| **`all_ents`-class 2,555 lines / 30,189 B** | **wedged + 0-byte file** | process dies, **no file left** |
-| > 32,767 B document (typed-past-the-limit case) | `total` wrapped through zero | **refused: "Export failed: document too large", no file** |
-
-**Fixed by stage 1:** (1) the **machine-wedging** - all seven engine `GetMem` sites are nil-checked, so a
-failed allocation no longer writes through `0000:0000` (the IVT); the guest now loses a process instead of
-losing the boot. (2) The **garbage** - a failed export leaves no 0-byte file, because the parse now runs
-*before* `Rewrite` creates (and truncates) anything. (3) The **16-bit `total` overflow** in `ExportHtml`
-(it is `LongInt` now) plus a `MaxDocBytes` pre-flight that refuses a document no 16-bit string could hold
-anyway, before touching the disk. (4) Two honest failure kinds, `EXP_MEM` ("not enough memory") and
-`EXP_TOOBIG` ("document too large"), and an engine-wide `CmarkOutOfMemory` flag.
-
-**NOT fixed:** the process still **dies** at >= 2,050 lines, with no message shown. That is not fixable by
-catching - see **gotcha 111**: the out-of-memory raise cannot be delivered on an exhausted heap, so no
-net, `finally` or cleanup can run. The cure is **Batch 4 (lower the allocation peak)**: kill the 24,576-byte
-doubling requests, stop copying the document five times, de-quadratic the joins. One free win already
-taken in Batch 3: the document copy is now released **before** the render instead of after, which is one
-whole copy off the render's peak.
-
-**Original findings, kept for the record:**
-
-**Found 2026-12-01 while validating the entity work.** Exporting a document of **2,050 or more lines**
-leaves a **0-byte output file and a spinning app** (BIOS tick advances, keys not consumed - the old
-wedged-guest detector). Reproduced on the current engine **and** on the previous one, so **build 21
-has it**. Not entity-related, not content-related, not byte-size-related:
-
-| probe | result |
-|---|---|
-| `U2047.MD` - 2,048 uniform lines | **OK** |
-| `U2048.MD` - 2,049 uniform lines | **OK** |
-| `U2049.MD` - 2,050 uniform lines | **dies**; phase log stops at `L`, output file 0 B |
-| 500 lines / 30 KB uniform | OK |
-| 2,033 lines / 19.6 KB entity doc | OK |
-| `all_ents.md` - 30,189 B / 2,555 lines | **dies**, both engines |
-
-**Uniform content reproduces it, so the trigger is the line count - and the cliff is the geometric
-doubling.** Both growable line arrays hold **6-byte `TSlice` records** and double
-4 → 8 → … → 2,048 → **4,096**; that last step asks the allocator for **one contiguous 24,576-byte
-block**. The paragraph content array makes the same jump one line later, which is why the boundary
-sits at 2,050 and not 2,049. (Gotcha 104: a threshold near 2ⁿ is an allocation-shape signature.)
-
-**The document text is resident about five times** for a single-paragraph document:
-
-| # | copy | where |
-|---|---|---|
-| 1 | `Lines[]` - whole document + ~20 B overhead per line | the editor's array, `dos/markit.pas` |
-| 2 | `body` - whole document | `ExportHtml` join, `dos/markit.pas` |
-| 3 | every line copied into the pool | `DoSplit`, `core/cmark.pas` |
-| 4 | every line copied into the pool **again** | `core/cmark.pas:561` `PoolAddStr(ALine)` |
-| 5 | a rebuilt whole-document string grown by repeated `+` | `core/cmark.pas:2175` - **quadratic** |
-
-plus the two slice arrays with a 1.5x transient during every doubling and the inline parser's working
-buffer. A 22.5 KB document measured **~350-400 KB** consumed.
-
-**⚠ This does NOT contradict T1's "memory supply is dead".** That finding was about a **3 KB**
-document with ~350 KB free, and about a *managed-type codegen* fault. This is a **2,000-line**
-document where the heap genuinely runs out. Two different bugs; the old finding must not be used to
-wave this one away, and this one must not be used to re-open that one.
-
-**Not yet nailed:** *which* allocation returns nil. Every `GetMem` in the engine is **unchecked**
-(`PoolAlloc` ~249, `PtrArrGrow` ~393, `SliceArrAppend` ~418, `RefArrAppend` ~461/462,
-`TInlineParser.BufNeed` ~2945), so a nil comes back as a nil write and the app spins; and `MaxAvail`
-on this target is unreliable - it printed **negative** at start-up (gotcha 103). The instrumented
-build exits cleanly after the two sites it does check, so the guilty one is unchecked.
-
-**Fix plan - three commits, each measured separately, NOT yet approved by the user:**
-1. **Safety net** - nil-check every engine allocation, set an out-of-memory flag, bail out of
-   `Parse`/render, make `ExportHtml` report *"not enough memory"* and **erase the file it created**
-   (that contract already exists). Converts hang + 0-byte file into a reported error with the editor
-   alive - and names the guilty allocation.
-2. **Peak reduction** - pre-count the newlines so `FLines` and the paragraph content array each get
-   **one** exactly-sized allocation (kills the 24,576-byte request and every doubling transient);
-   make paragraph content slices point into the `DoSplit` pool copy instead of making copy #4;
-   rewrite the quadratic join at `cmark.pas:2175` (the old `JoinContent` ablation, worth landing on
-   its own merits now); same treatment for `LoadFile`, which grows `Lines` one element at a time.
-3. **Re-validate** - all three gates plus the on-target ladder at 2,048 / 2,049 / 2,050 / 30 KB /
-   the 2,125-entity document, size and DGROUP recorded per stage.
-
-**Harness that works TODAY (verified 2026-12-02, reuse it for Batch 4 rather than rebuilding it).**
-Container side: `/root/b3build.sh <stage-dir> <out-dir> [-O2 -Os]` builds from any stage dir and prints
-`RESULT <dir> exit=… size=… dgroup=…` (size + DGROUP from the map); `/root/b3boot.sh` waits for the `Z:`\>
-prompt, mounts `c /dos/322-raw.img -t hdd -fs none -chs 64,2,40` and types `boot -l c`; the ladder itself is
-C:'s `AUTOEXEC.BAT` (CRLF!), driven by `/root/start-stack.sh` which restarts only what is down. **The image
-must be refreshed while DOSBox is DOWN** - mcopy the probe EXE, the ladder docs and `AUTOEXEC.BAT` in with
-`mcopy -o -i "/dos/322-raw.img@@20480"`, then kill and restart DOSBox, or it boots a cached directory.
-Read results out of the image while it runs with `mtype -i "$IMG" ::Yn.LOG`. Host side: the `/X` + `/Y` hook
-source is `f4/b3probe/hook.txt` (splice it into `dos/markit.pas` before the `{ ==== main ==== }` banner and
-add the two-line dispatch after main's `begin` - the awk one-liner is in this session's history), ladder
-docs `U2047/U2048/U2049.MD` (2,048/2,049/2,050 lines) and `U30K.MD`/`ENT3.MD` in `f4/entfix/` and in
-`/root/entfix/`. **Three traps learned doing this:** a probe build shifts the cliff it measures (gotcha
-113); `Phase` markers are the ONLY reliable progress signal, because a dead process writes nothing; and the
-hook incidentally paints the editor UI via `LoadFile` (video globals uninitialised) which looks alarming on
-the screen dump and means nothing - **trust the log files, not the screen**. Clean up afterwards: restore
-`AUTOEXEC.BAT` (it is 2 bytes: CR LF) and delete every file you added to C:.
-
-**Original harness note** (all container-only; the repo tree is untouched by it): a `/X` app hook that
-calls the **real `ExportHtml`** with no keystrokes, driven from C:'s `AUTOEXEC.BAT`, with phase
-logging and `-dXPROBE` instrumentation, one boot per ladder, one fresh output filename per step.
-Ladder documents and probe sources are in the session scratchpad (`f4/entfix/`) and container
-`/root/entfix/`.
-
-
-### File I/O - FIXED 2026-12-01 (measured)
-**Both file-I/O bugs are fixed and verified on MS-DOS 3.3** (commit `e04c7cf`). The fix: `BlockWrite`
-now passes and compares its record-count out-parameter plus `IoResult`, exactly like `OutFlush`;
-`SaveFile` pre-flights the assembled size in `LongInt` arithmetic *before* building the string, so an
-over-large document is refused and **the existing file is left untouched** instead of truncated;
-`ReadFileAll` refuses a file that cannot fit in a string; `WriteFileAll` refuses a string whose
-`Length` has gone negative; both routines run `{$I-}` + `IoResult` so a failure is *reported* rather
-than raised; and the status line names the reason (`cannot open file` / `document too large` /
-`error <code>` / `not enough memory`) through `FileFailMsg`.
-**Measured on target:** 40,000-byte open -> `Open failed: document too large`, app stays alive, and the
-file's md5 is unchanged afterwards (nothing created, nothing damaged) · `sample.md` -> `Loaded 5408B
-130L` · File->Save -> `Saved` with the file **byte-identical** to the original · native conformance
-652/652. **Still not induced in-guest: a genuine partial write** - a full disk on DOS 3.3 goes through
-DOS's own `Abort, Retry, Fail?` rather than returning a short count (gotcha 14), so the container
-cannot produce the clean case; the check mirrors the export writer that already ships.
-**Ceiling fact (this is why the old code could lie):** on a 16-bit target a long string's length is a
-**signed Int16**, so the largest string is **32,767 bytes** and anything longer reads back with a
-**negative** `Length` - which made the write loop run zero times and return success. `MaxDocBytes` in
-`dos/markit.pas` names it (32767 under `{$ifdef CPU16}`, `MaxInt` elsewhere).
-**⚠ THE CEILING IS STILL THERE.** Pooling (T14) landed and `MaxDocBytes` is still 32,767 on the target,
-because `ReadFileAll`/`WriteFileAll`/`ExportHtml` still move whole documents through a managed `string`.
-**The app therefore cannot open or export a document over 32,767 B on any machine, however much RAM it
-has** - reported honestly as "document too large", but it is a hard product limit, and it is the same
-managed-string path that **T28** is about. Raised as an item in the 2026-12-02 review.
-**Found, deliberately NOT fixed (user's call, logged in T19):** `Assign(f,'')` still binds CON in these
-same functions (gotcha 18) · the quit path calls `SaveFile` and **ignores the result** · `Save` has no
-free-space pre-flight while export has one.
+## Verification and harnesses
 
 ### HARNESS WIN - zero-typing runs (use this from now on)
 `Enter` keystrokes are dropped intermittently even with the delivery-checked sender (gotchas 9/10/25),
@@ -1431,44 +949,6 @@ error but does stop. **`container exec -i` is REQUIRED when piping a file in**, 
 50. **`-FU<dir>` (capital) sets the unit *output* dir and fails with `Can't create archive file` if the
     dir does not exist; `-Fu<dir>` (lowercase) is the unit *search* path.** They differ by one letter.
 
-### ~~Second container `dosbox-p2`~~ - DELETED 2026-12-01 (user order); `dosbox-test` is the only one
-`dosbox-p2` no longer exists. **Everything of value was salvaged into `dosbox-test`** and verified:
-`/root/t1` (clean engine, md5-identical to repo `core/` + `dos/markit.pas`), `/root/x/src/` (the T1
-probe sources `heapcan`, `heapcan2`, `rbis`, `mbis`, `w2bis`, `w3bis` .pas), `/root/sizes/inputs/` (**14
-of the 51** numbered inputs - `t01,t02,t04,t06,t08,t10,t12,t16,t20,t24,t32,t40,t48,t51`; regenerate the
-rest), `/root/p2salvage/p2src2.tgz` (1,002 files - the whole probe corpus, 6.4 MB gz), and the size rig
-`/root/p2/{build,dg,syms,who,graph,netdiff}.{sh,py}` - **the rig was always in `dosbox-test`, never in
-the p2 container, which is why its path reads `/root/p2/`.** A second copy of the corpus is in the
-session scratchpad. The run-loop method below still applies to `dosbox-test` unchanged, **except** that
-`dosbox-test`'s DOSBox does *not* auto-boot C: - use the mount + `boot -l c` sequence from the
-*Container + DOSBox* section. **`/root/sb.sh <dir> [flags]` is the session's build script: fresh dir,
-`-O2 -Os -Xm`, prints `exit=`, `size=` and `dgroup=` in one line - use it for every size measurement.**
-
-*(Historical, kept for the method:)*
-- APFS clone of the devready image. **API on host port 8387** (in-container still 8386); token
-  `/root/.config/dosbox-automation/webserver/api_token`. Helpers present: `/root/doslowsype.py`,
-  `/root/doskey.py`, `/root/ks.py`, `/root/start-stack.sh`.
-- **⛔ never sync `dosbox-p2`'s `/dos/markit35.DSK` back to Dropbox - it is stale.**
-- **Layout:** `/root/t1` = clean md5-verified engine sources (**always build from here**);
-  `/root/b19` = fresh build 19 (188,454 B); `/root/sizes/inputs/t01..t51.md` = the numbered 60k inputs;
-  probe sources mirrored in scratchpad `q1/probe/`. `/dos/` holds ~30 leftover `.DSK` scratch images -
-  harmless clutter, not pruned.
-- **C: staging dance** (mtools cannot auto-detect the FAT16 partition in `322-raw.img`):
-  `dd if=/dos/322-raw.img of=/tmp/cpart.img bs=512 skip=40 count=65480` → mtools on `/tmp/cpart.img` →
-  `dd if=/tmp/cpart.img of=/dos/322-raw.img bs=512 seek=40 conv=notrunc`.
-  **⛔ Never write to an image while the emulator is live** - shut DOSBox down first.
-- **Zero-typing run loop (the method that stopped us losing whole runs to dropped keystrokes):**
-  `pkill -9 -x dosbox` → do host/mtools writes → put the probe on C: and its name in the C: image's
-  `AUTOEXEC.BAT` → `rm -f /tmp/.X99-lock /tmp/.X11-unix/X99; nohup /root/start-stack.sh &` → ~30 s →
-  read `/video/text` for the `ECHO … DONE` marker → `POST /control/shutdown` → sleep 8 →
-  `pkill -9 -x dosbox` → **only then** `mtype`/`mdir` (reading while live returns stale data, gotcha 22).
-  Write `.BAT` files with a **quoted** heredoc + `sed 's/$/\r/'`. **Restore `AUTOEXEC.BAT` to a single
-  `\r` byte when finished**, or every later boot re-runs the probe.
-- **Native conformance check needs no container:** copy `core/*.pas`, `core/*.inc`,
-  `tests/cm_test.pas`, `tests/spec_data.inc` into a **fresh** `/tmp` dir and run
-  `/opt/homebrew/bin/fpc -Cr -Co -Ci -FU. cm_test.pas && ./cm_test` → expect `Pass: 652 Fail: 0`.
-  A stale `cmark.ppu` in any `-Fu` dir silently compiles the old unit.
-
 ## Disk image hygiene (USER ORDER, 2026-11-30)
 **Wipe and reformat a disk image every time a new build goes on it** - applies to BOTH disk images.
 Do not accumulate old binaries on a scratch disk: build a fresh 1.44 MB FAT12 image rather than deleting
@@ -1754,507 +1234,73 @@ failures.** Clean scratch dir + absolute paths avoids it. Harness: `tests/cm_tes
    `base64 -D -i /tmp/img.b64 -o <workingdir>/markit35.DSK`; verify md5. (**Do not use `cat` for this -
    it now returns 0 bytes for binary content; gotcha 70.**)
 
-### Build 22 deploy record (2026-12-02) — MECHANICALLY COMPLETE + LOADED ON REAL DOS 3.3, ABOUT-SCREEN AND HARDWARE OUTSTANDING
-Ordered by the user: *"Deploy to floppy image."* Done and verified:
-* `APP_BUILD` 21 -> **22** in `dos/markit.pas` with a build-22 changelog block; `APP_VERSION` unchanged at `v0.1.0`. Committed (`f5b4bcf`) **before** the image write, as the workflow requires.
-* **Source<->binary proof, not an assumption:** the six working-tree sources (`dos/markit.pas`, `core/cmark.pas`, `core/cmarkutil.pas`, `core/casefold.inc`, `core/entities.inc`, `core/punctsym.inc`) were pushed to `/root/st_b22` and **md5-matched individually against the working tree** before building. Built `-Tmsdos -WmLarge -CX -XX -Xm -O2 -Os` in a **fresh** dir (`/root/b_b22`): **155,708 B / DGROUP 37,534** (headroom 27,998), 0 errors, `always false` warnings **0**, total warnings **3** (the deliberate NEW/DISPOSE trio). Binary md5 **`093b439da1a5768dd7b805c5a914f63d`**.
-* `markit35.DSK`: `MARKIT.EXE` 163,978 -> **155,708**, `SAMPLE.MD` 5,408 unchanged, label **MARKIT**, serial **0B2F-07BD**, **no strays** (`mdir -i` before and after). **The binary written into the image was extracted back out and re-md5'd: `093b439d…`, identical to the build**, so the floppy provably carries exactly the committed source. Deployed image md5 **`f2ff7ad569ea7a95462745316d9c76b0`**, identical in the container and in the repo (synced with `base64`, per gotcha 70).
-* **Pre-deploy backup** `~/markit-dos33-snapshot/markit35.DSK.pre-build22` (md5 `f9151bb4…`, = the build-21 image).
-* **Loaded on target:** MS-DOS 3.3 booted from `C:`, deployed `markit35.DSK` mounted as `A:`, `DIR` on A: reads `MARKIT EXE 155708`, and **`MARKIT` launched from A: and came up normally** - menu bar and window frame drawn, `Untitled` notch present. **The deployed image's md5 is byte-identical AFTER the guest ran from it, so the guest wrote nothing to the hand-test floppy.**
-* ⚠ **NOT verified: the About screen does not visually confirm 'build 22'.** About is reached only via Help -> About, which needs Alt/F10 plus arrow navigation, and **the container cannot inject modifiers or arrow keys** (gotcha 107 - the `input/type` endpoint is text-only and `input/key` is not available). What was established instead is the **md5 chain**: image `MARKIT.EXE` == `/root/b_b22/MARKIT.EXE` == built from six sources whose md5s match the working tree == working tree at `f5b4bcf`, which is the commit that sets `APP_BUILD = 22`. That chain proves the whole binary rather than one rendered constant, so it is stronger evidence than the About string, but it is **different** evidence and the on-screen string is still owed a human glance. **Carried into the user's hand-test and the Batch 9 pass.**
-* **Recipe deviation carried forward:** built WITH `-O2 -Os`, same as builds 20 and 21 - **still never validated on the user's physical hardware.** See **T21**.
-* **Outstanding:** two-VM full-feature checklist, the user's two physical machines (including the 64 MB DOS 6.22 box whose reported hang was never reproduced outside the container), and now also the About-screen build-number read.
+## 🧭 MASTER TO-DO — the one work list (2026-12-02)
 
-### Build 21 deploy record (2026-12-01) — MECHANICALLY COMPLETE + GUEST-VERIFIED, HARDWARE OUTSTANDING
-Ordered by the user: *"Deploy as a new build and make sure we're committed obvs."* Done and verified:
-* `APP_BUILD` 20 -> **21** in `dos/markit.pas` with a build-21 changelog block; `APP_VERSION` unchanged at `v0.1.0`. Committed **before** the image write.
-* All six sources pushed to `/root/stage` and **md5-matched against the working tree** before building; built `-Tmsdos -WmLarge -CX -XX -Xm -O2 -Os` in a **fresh** dir (`/root/sb/b21`): **163,978 B / DGROUP 42,508**, 0 errors, 3 units genuinely recompiled. Binary md5 `f14663e80cb6d1225db8312c018e6d0f`.
-* **Source↔binary proof:** `MARKIT.EXE` extracted back out of the deployed image has md5 `f14663e8…` — **identical to the build**, so the floppy carries exactly the committed source.
-* `markit35.DSK`: `MARKIT.EXE` 163,978 + `SAMPLE.MD` 5,408 (unchanged, md5 `30182a275c03b807f205c69e8d18e229`), label `MARKIT`, serial `0B2F-07BD`, **exactly 2 files, no strays** (`mdir -i` before and after). Image md5 `f9151bb4e83eb951fc9dd9ff3336eaa7`, **identical in the container and in the repo** after the base64 sync-back.
-* **Booted MS-DOS 3.3 and ran the app from A: — About reads `v0.1.0 build 21`**, clean exit to a normal `C>` prompt. Floppy re-verified **unchanged afterwards** (the app writes no config, so launching is a pure read).
-* Export on this exact binary was already verified this session: `C:\SAMPLE.HTM` 5,993 B, status line `Exported SAMPLE.htm`, **byte-identical to build 20's output minus the 170-byte `<style>` block**.
-* Pre-deploy backup `~/markit-dos33-snapshot/markit35.DSK.pre-build21` (md5 `3bd1fa46…`).
-* **Recipe deviation carried forward:** built WITH `-O2 -Os` (same as build 20) — still **never VM-validated on the user's hardware**. See **T21**.
-* **Outstanding:** the two-VM full-feature checklist and the user's two physical machines, including the 64 MB DOS 6.22 box whose reported hang has never been reproduced outside the container.
-
-### Build 20 deploy record (2026-12-01) — MECHANICALLY COMPLETE, VALIDATION OUTSTANDING
-Ordered by the user: *"commit and deploy as build 20"*. Done and **independently re-verified**:
-* `APP_BUILD` 19 -> **20** in `dos/markit.pas` (+ a build-20 changelog in the version comment); `APP_VERSION` unchanged at `v0.1.0`.
-* Built `-Tmsdos -WmLarge -CX -XX -Xm -O2 -Os` in a fresh dir: **185,304 B / DGROUP 58,084**, md5 `034cb2c506b0185ca72d9fe1c1ef49b5`.
-* **Source↔binary proof, not an assumption:** the six working-tree sources were pushed to `/root/stage`, md5-matched, and rebuilt - the output is **byte-identical** to the `MARKIT.EXE` extracted back out of the deployed image. The floppy therefore carries exactly the committed source.
-* `markit35.DSK`: `MARKIT.EXE` 185,304 + `SAMPLE.MD` 5,408 (unchanged, md5 `30182a275c03b807f205c69e8d18e229`), label MARKIT, serial 0B2F-07BD, **no strays** (`mdir -i` before and after). Image md5 `3bd1fa46ad167e100ad4a7dcf7f385dd`, identical in the container and in the repo. Unchanged after running the app from A: (the app writes no config file, so launching is a pure read).
-* **Booted MS-DOS 3.3 from the deployed floppy: About reads `v0.1.0 build 20`**, launched from A:, clean Esc exit to `C>`.
-* **Live menu-driven export on the deployed binary** produced `C:\SAMPLE.HTM` 6,163 B, status line "Exported SAMPLE.htm", app alive afterwards - the first end-to-end HTML export ever to work.
-* Pre-deploy backup: `~/markit-dos33-snapshot/markit35.DSK.pre-build20` (md5 `5fffa3d7…`).
-**NOT done - this deploy is NOT closed:** the mandatory **two-VM full-feature checklist** (DOS 3.3 *and* DOS 6.22 agent VMs). Blocked on the user naming the current VMs and granting a hands-off keyboard window. The user's **physical DOS 3.3 machine and the 64 MB DOS 6.22 machine** are also untested - the 6.22 hang has only ever been reproduced in the container. See **T21**.
-* ⚠ **Deviation recorded:** the *shipped recipe* block above omits `-O2 -Os`, and build 20 was deployed **with** `-O2 -Os`. Deliberate: that is the exact binary the export fix was validated in, and this fault family is layout-dependent, so shipping the un-`-O2` layout would have shipped something never tested at all. **The "`-O2 -Os` has never been VM-validated" caveat is therefore now carried by the shipped floppy**, which makes the T6 VM pass overdue rather than merely useful.
-- **⛔ A DEPLOY IS NOT COMPLETE UNTIL THE FULL FEATURE SET IS EXERCISED IN TWO AGENT VMS.** A compile
-  is not a deploy and a container pass is not validation. Run the whole checklist in **a DOS 3.3 agent
-  VM *and* a DOS 6.22 agent VM** (ask which names are current — never assume), to catch the bug in the
-  version where it *speaks*: 6.22 prints `Runtime error N at $SSSS:OOOO` where 3.3 freezes silently.
-  **Checklist, both VMs, every deploy:** launch · typing with no dropped keys · bare-Alt arms the menu
-  bar · `Alt+F`/`Alt+H` · browser + drive switching · open `SAMPLE.MD` · PgDn and thumb scroll · Save ·
-  **Save As** · **Export HTML** · clean exit restoring a normal prompt · correct render on that VM's
-  adapter. Anything that fails is a bug report, not a pass.
-- **Floppy hygiene:** `mdir -i` BEFORE and AFTER — the deploy must leave **exactly** `MARKIT.EXE` +
-  `SAMPLE.MD`; `mdel -i` any stray test file (a write-probe leftover once survived onto the user's disk).
-- **Get a test binary onto C: (NOT a deploy):** `322-raw.img` has an MBR and mtools cannot auto-detect
-  the FAT16 partition (**LBA 40, 65,480 sectors**). Shut DOSBox down →
-  `dd if=/dos/322-raw.img of=/tmp/cpart.img bs=512 skip=40 count=65480` →
-  `mcopy -ov -i /tmp/cpart.img /root/tui/markit-large.exe ::/MARKIT.EXE` →
-  `dd if=/tmp/cpart.img of=/dos/322-raw.img bs=512 seek=40 conv=notrunc` → restart, mount, `boot -l c`,
-  run `c:markit`. **Why mtools not in-guest COPY:** `MOUNT` is a DOSBox-level command unavailable in
-  the guest, Z: isn't visible from the guest, and `boot -l c` drops pre-boot mounts.
-- **Versioning:** v0.1.0 build N, one increment per deploy; **v1.0.0** = first public release of core +
-  DOS. Win9x builds on the same core line. Version string is embedded and shown in About.
-- **Browser keys:** Tab walks focus 0=name, 1=files, 2=dirs, 3=OK, 4=cancel, 5=help; drive switching via
-  the `~C~` entries; **with focus in the name field a letter types into the name, so to accept: Tab once
-  then `O`** (or Tab×3 to OK, then Enter). Send single keys with the **delivery-checked**
-  `python3 /root/ks.py <key>`.
-- **Packaging target (later):** app + extras on **at most two 360 KB 5.25" images** (disk 1 app, disk 2
-  dictionaries). Revisit at packaging time.
-
-## 🧭 MASTER TO-DO — the one work list
 **Sizes do NOT add up linearly** — each change removes code another change would have shrunk — so every
-bundle is re-measured as a whole, never summed. Baseline **build 19 = 188,308 B, DGROUP 59,980**.
-**Work one item at a time, each with its own approval.**
+change is re-measured whole and deltas are never summed. Batches 1–8 are closed and their records are in
+`git log`; everything still open is below. One item at a time, each with its own approval.
 
-**Ordering logic:** (1) unblock export, because it gates verification and measurement, not just
-features; (2) bank the engine-only free wins in **one** build so a **single** VM pass also retires the
-outstanding `-O2 -Os` / builds 17–19 hardware debt; (3) then data-format work, which needs a working
-export to measure; (4) then mechanical dedup; (5) then RAM; (6) conditional and declined last, so
-nothing is paid for twice.
+### Batch 9 — the one VM / real-hardware pass (last, and the only batch that needs hardware)
+* **T21 deploy validation** — the two-VM full-feature checklist, and the user's two physical machines,
+  **including the 64 MB DOS 6.22 box whose reported hang has never once been reproduced outside a
+  container.**
+* **T29 INT 11h equipment-word adapter tests** — `MonoAdapter` tests word bits 12–13 and `EgaPlusAdapter`
+  tests word bit 11 (the RS-232 adapter count MSB); **neither is the video field.** Detection actually
+  rides on the `IBM RUNTIME CONFIG` ROM signature at F000:AA55 and the CGA CRTC `$3DA` probe, so both
+  tests are tie-breakers that currently always return False. Action: read and record `AX` from INT 11h
+  and INT 10h AX=1A00 on each real adapter type (MDA/Hercules, CGA, EGA, VGA) and each 86Box machine
+  type, then rewrite the tests against the measurements. `/M` and `/C` stay the documented escape hatch.
+  **Do not change either test blind.**
+* **T19 remaining verifications** — Save As end-to-end (never tested) · `MARKIT B:SAMPLE.MD` from a cold
+  prompt (`CurFile` came back empty once, and the browser bare-name `X:`-strip fix is aimed exactly at
+  that failure mode) · the browser path in general (every guest run so far used a plain File→Save on a
+  named document, which never opens the browser) · Shift+Tab reverse-walk · Ctrl-C does not exit: either
+  implement a working path or fix the comment that calls it an escape hatch.
+* **EGA and mono adapters have never been exercised** — all hardware testing so far was CGA/VGA or mono
+  only, and the EGA clock was wrong until 2026-12-02.
 
-## 📦 Batch plan v2 (2026-12-02) — THE ACTIVE PLAN, supersedes the 2026-12-01 plan below
-**Starting point: HEAD 156,312 B / DGROUP 36,042 / headroom 29,494.** Every batch re-measures both
-numbers on its own build; deltas are never summed.
-**Rules for this plan:** (1) batches are grouped by **what a change costs to validate**; (2) **one
-container verification pass per batch**, native 652/652 + 187-case corpus on every batch that touches
-the engine; (3) **everything needing a VM or real hardware is Batch 9, the last batch, one pass**; (4)
-size-moving and behaviour-changing work never share a batch, so a delta is always attributable; (5) if a
-batch invalidates a later one's premise, the later batch is **re-assessed before it is started** (user
-order), not executed as written.
+### Deferred — needs a fresh decision before any work
+* **T22 options menu** (colour schemes, WYSIWYG view, undo/redo, find/replace) until the bug list is
+  clear; undo/redo depth needs a per-step RAM/perf measurement first.
+* **T20 export progress** — export is one pass over a document that already fits in conventional RAM and
+  there is no measured slow phase, so a progress bar is not justified.
+* **T16 unmeasured engine ideas** — fixed buffers for the remaining per-char appends, table-driving
+  `HtmlBlockType`, collapsing repeated set expressions, dynamic→fixed/linked arrays (~1.7 KB, but it
+  changes RAM behaviour, so it is its own decision).
+* **The document ceiling** — `MaxDocBytes` is 32,767 bytes on the 16-bit build (`TODO(buffer-pooling)` in
+  `dos/markit.pas`); deferred by the user as unlikely to block an alpha/beta, and it may fall out of other
+  feature work.
 
-**Re-assessment after Batch 2 (2026-12-02): Batches 3-9 all still needed - none was invalidated.** Line
-numbers refreshed and three new sub-items folded into the rows below (marked **RE-ASSESSED**).
+### DECLINED or CLOSED — do not re-open
+**T17** hand-rolled command line (~1.25 KB; changes quoting semantics and needs the PSP format from a
+primary source, never from memory) · **T15** `dcne` (both halves already landed; `VMT_TOBJECT` is 0
+occurrences in the link map) · **T18** closed size-audit items, the `-G*` flag sweep (`-G*` fails on
+i8086; `-Cr- -Co- -Ci-` buys 128 B and removes checking we use) and UPX (distribution-only, RAM
+unchanged, unverified for 16-bit MZ/EXE) · **T24**, **T5** `bothfull` (invalid on target) · **T6** the
+`-O2 -Os` hardware debt (retired) · **Batch 6a** block I/O (dismissed) · **Batch 6b** flat line storage
+(rejected, 63× keystroke regression) · shrinking the **2,125-entity** table (user order: it stays) ·
+**T25** (fixed by Batch 7a — it was never the money call it was priced as) · **Batch 7b** aliases.
 
-**Re-assessment after Batch 3 (2026-12-02) - Batches 4-9 all still needed; nothing was invalidated, but
-the centre of gravity moved.**
-* **Batch 4 is now the cure for the 2,050-line bug, not an optimisation**, and it carries a new
-  **contingency**: the export's peak is *dominated by the editor's own document storage*, which Batch 4
-  does not touch. For the 2,050-line document that dies: **22,539 B of text** + the pointer array
-  (**2,050 × 4 B = 8,200 B**) + the per-line `string` header that **T14 measured at 16-20 B per line
-  (~33-41 KB)** = roughly **65-70 KB held for a 22.5 KB document**. Batch 4's engine-side wins (kill the
-  24,576-byte doubling request, stop making a second whole copy of the document) are worth ~47 KB of peak,
-  which is *probably* enough - but if the ladder still dies at 2,050 after Batch 4, **the next lever is the
-  `Lines` storage shape, which is today a Batch 6 item and should be pulled forward**. Record that as
-  expected, not as failure.
-* **Batch 4 must be measured on the same six-row ladder** (2,047/2,048/2,049/2,050 lines, the 30 KB/501-line
-  doc, the 30,189-byte doc, plus the over-limit `/Y` case). The pass condition is now precise: **2,050 lines
-  must export, byte-identical to what 2,049 produces for the same content**, and 2,048-line output must stay
-  md5 `3d5cede5d9a7381f00562848f872da2e`.
-**Re-assessment after Batch 4 (2026-12-02) - T28 is CLOSED; Batches 5-9 all still needed, nothing invalidated.**
-* **The contingency did not fire.** The post-Batch-3 note predicted that if 2,050 lines still died, the
-  `Lines` storage shape (Batch 6) would have to be pulled forward. **It did not die** - 2,050 lines exports
-  - so **`Lines` stays in Batch 6**. It is still the next lever for the *bigger* document: 2,555 lines /
-  30,189 B still dies, and that is now the standing reproduction case for Batch 6's storage work.
-* **Batch 4 grew by +624 B, not down.** Every item was a peak-reduction and correctness change, and the
-  pre-count passes plus the borrow bookkeeping cost more code than the doubling logic they replaced. The
-  win is **peak memory, not image size** - which is what the batch was for, and the ladder proves the peak
-  really moved (the same document that killed the control now exports). Do not describe Batch 4 as a size
-  reduction in front of the user; it is not one.
-* **Batch 5's `LineAt()` item got BIGGER, not smaller.** `TryRefDefAt`'s ~50 `LineAt()` calls each build a
-  heap string per character test; Batch 4's `AddLineSlice` borrow did nothing for them, because they copy
-  unconditionally. Still the hottest remaining allocation churn in the engine.
-* **Batch 5 keeps its `BufAppendChar`/`BufAppend` `CmarkOOM`-hoist note** (see the Batch 3 note above) -
-  unchanged, still applies.
-* **Batch 6 gains a concrete acceptance test it did not have**: make the **2,555-line / 30,189 B** document
-  (`ENT3.MD`, in container `/root/entfix/`) export. That is the document that still dies, and it is now the
-  only known failing size case.
-* **Batch 9**: the three post-Batch-3 checks are unchanged (>= 2,050-line export on real hardware, the two
-  new messages fitting the 80-column status line, judging the parse-before-report delay at 4.77 MHz). The
-  first one is now *more* worth checking, because that row is the one Batch 4 fixed.
+### Housekeeping (T23)
+Bind `dosbox-test`'s published port 8386 to `127.0.0.1` only · add a reproducible in-repo Dockerfile
+baseline (the current container is an ad-hoc COW checkpoint) · copy the size-rig scripts out of the
+container if the size programme continues.
 
-* **Batch 5 gains one small item from Batch 3**: `BufAppendChar`/`BufAppend` now test `CmarkOOM` after
-  every `BufNeed` call (needed for safety - a failed grow leaves the old, too-small buffer in place).
-  That is a global read per character in the inline scanner; if Batch 5 touches that loop, hoist the test
-  out of the per-character path rather than deleting it.
-* **Batch 6 gains the contingency above** (the `Lines` storage shape) on top of its own size case.
-* **Batches 7 and 8 are untouched by any of this.**
-* **Batch 9 gains three items** (see its row): the no-wedge / no-garbage behaviour on the user's real 8088
-  and 64 MB DOS 6.22 machines, the two new export messages in the 80-column status line, and judging the
-  new "bad path is reported after the parse" delay at 4.77 MHz.
+### Gotchas
+The two *Gotchas won* sections above are the live list, kept in full on purpose. Tending them is the next
+pass after this overhaul.
 
-| # | batch | items | gate | size expectation |
-|---|---|---|---|---|
-| ~~**1**~~ **DONE 2026-12-02 (+16 B: 156,328 / DGROUP 36,042 unchanged)** | **Keyboard input correctness** | `KeyFlags := reg.CH` is **always 0** ([dos/markit.pas:910](<dos/markit.pas:910>)) - INT 16h AH=00h returns AH=scan/AL=ASCII only and **preserves CX**, so the flag byte never arrives. Consequences: the AT-class Alt+letter path is **dead** and **Shift+Tab can never reverse-walk**. Fix = take the flag byte from **BDA `0040:0017`** (or INT 16h AH=11h) instead of CX. Plus the wrong Shift mask `KeyFlags and $0A` → **`$03`** ([dos/markit.pas:3409](<dos/markit.pas:3409>)), and the wrong bit names in the `KeyFlags` comment at [dos/markit.pas:315](<dos/markit.pas:315>) (BIOS: bit0 right-shift, bit1 left-shift, bit2 ctrl, bit3 alt). `AltHeld`'s `$08` is already correct. **LANDED:** `KeyFlags := PByte(Ptr($0040,$0017))^` sampled with the keystroke; mask fixed to `$03`; three stale comments corrected (including the DOSBox `CH=0` "evidence", which was an artifact of this bug, not a measurement). **Verified on real MS-DOS 3.3:** BDA `0040:0017` == INT 16h AH=02h AL, and CX survives INT 16h (`23130` in, `23130` out), which proves the old read could only ever have been 0. **Still unverified: the resulting behaviour** (Shift+Tab walking backwards, Alt+letter on AT-class) - the container cannot inject modifier keys, see gotcha 107, so it is a Batch 9 item. | container guest keystroke pass | ~+30 B (a memory read, no new unit) |
-| ~~**2**~~ **DONE 2026-12-02 (+508 B: 156,836 / DGROUP 36,118)** | **Engine correctness one-liners** | **LANDED, all five:** (a) volume label no longer listed as a file - mask `$3F`→**`$37`** plus a defensive attribute-bit skip; **proved on real MS-DOS 3.3** by a probe running the app's own `4Eh` sequence: on a labelled floppy `$3F` returns 3 entries including `attr=$08 VOLUME LABEL`, `$37` returns 2 without it. (b) `Assign(f,'')`→CON guarded in **both** `ReadFileAll` and `WriteFileAll`. (c) **Save now pre-flights free space** (`FreeBytesOn` + the target's own size, because an overwrite reuses its clusters - without that allowance a small edit to a big file on a nearly-full floppy would be wrongly refused; `FreeBytesOn = -1` skips the check, as export does). (d) **The quit path no longer exits after a failed save** - it stays in the editor with `Save failed - still in editor: …`, closing the silent-data-loss hole. (e) **`IsSpace`/`IsSpaceAt` DELETED as dead code.** ⚠ **The review's IsSpace claim was wrong in its details:** `IsSpaceAt` has **no callers**, so the `#146` defect was unreachable and had no user-visible effect; and the *live* whitespace test is `TInlineParser.IsSpaceCh`, which is **already correct** and does include VT and FF - so "omits VT/FF" described a function nobody calls while the real one was fine. Deleting it saved **0 B** (smart linking had already dropped it). | native 652/652 + corpus md5 + container guest pass | ≈ 0, may be slightly negative |
-| ~~**3**~~ **DONE 2026-12-02 (+906 B: 157,742 / DGROUP 36,208)** | **Export cannot crash: allocation-failure handling** *(the 2,050-line bug, stage 1)* | **All seven engine `GetMem` sites unchecked** - [core/cmark.pas:249](<core/cmark.pas:249>), 393, 418, 461, **462** (same statement, second alloc), 2907, 2944. In LARGE a nil from `GetMem` means the next write lands at **`0000:0000` = the IVT**. Nil-check all seven + one OOM flag + clean "not enough memory" + **erase the file it created**. Plus `ExportHtml`'s `total: Integer` (16-bit) overflow and the missing `MaxDocBytes` guard. **RE-ASSESSED after Batch 2 (2026-12-02) - HOLDS; the seven sites above were re-verified as the current lines.** The app's only other `GetMem` ([dos/markit.pas:1652](<dos/markit.pas:1652>)) **is** checked, so seven is the whole set. `ExportHtml` is now at [dos/markit.pas:2049](<dos/markit.pas:2049>) with `total: Integer` at 2054 and **no** `MaxDocBytes` reference. Two findings reshape the work: the **erase-the-file contract already exists** (2172-2181) and a bare `except` already wraps the parse - but neither can catch this failure, because a nil `GetMem` result written in LARGE is a **write to `0000:0000`, not an exception**, which is exactly why >=2,050 lines wedges instead of reporting. So the nil-checks are the only net that works, and `ExportFailMsg` needs a new **`EXP_MEM`** kind (it has none today). **LANDED, and the gate ran in-guest on MS-DOS 3.3 (six-row ladder, one boot, `/X` hook):** the wedge is **gone** (2,050-line and 30,189-byte documents now kill the process instead of freezing the machine), the **0-byte file is gone** (`ExportHtml` now **parses before it creates** the file, so a parse-time death touches no file at all - and an existing file survives untouched), the `total` overflow is gone with a `MaxDocBytes` pre-flight that reports **"document too large"**, and `EXP_MEM`/"not enough memory" exists. **What it did NOT buy: the death at >= 2,050 lines is still there**, because **an out-of-memory raise cannot be delivered on an exhausted heap** (gotcha 111) - proved by a probe net that never ran. That is Batch 4's job. Free win taken along the way: the document copy is released **before** the render, one whole copy off the peak. Regression check: the 2,048-line export is **byte-identical** to the pre-batch build. | container ladder 2,048/2,049/2,050/30 KB + a genuinely-OOM run | **+906 B measured** (estimate was +200…400; buys correctness, not size) |
-| ~~**4**~~ **DONE 2026-12-02 (+624 B: 158,366 / DGROUP 36,208) - CLOSED T28** | **Allocation peak + the quadratic joins** *(the 2,050-line bug, stage 2)* | `DoSplit` pre-count + one exactly-sized `SetLength(FLines)` (kills the 24,576 B request; O(n²)→O(n); moves the T1 threshold k=16→k=32) · content slices point into the `DoSplit` pool copy instead of the second copy at [core/cmark.pas:561](<core/cmark.pas:561>) · de-quadratic [core/cmark.pas:2175](<core/cmark.pas:2175>) · `SaveFile`'s quadratic `data := data + Lines[i]` ([dos/markit.pas:1918](<dos/markit.pas:1918>)) · `AddLine` grows two arrays **one element at a time** ([dos/markit.pas:1227](<dos/markit.pas:1227>)) · pre-size `LoadFile` ([dos/markit.pas:1676](<dos/markit.pas:1676>)). **NOW THE CURE, NOT AN OPTIMISATION (post-Batch-3):** the >= 2,050-line export still dies, and gotcha 111 proves it cannot be caught - lowering the peak is the ONLY way that document ever exports. Measured cliff to beat: **2,049 lines / 22,528 B exports, 2,050 lines / 22,539 B dies**, with the editor holding ~57 KB for 2,050 short lines and the export adding a second full copy. **RE-ASSESSED after Batch 2 (2026-12-02) - HOLDS; every item is still present. Line numbers refreshed (the earlier 1853/1218 refs were stale) and three additions:** `DoSplit` still doubles `FLines` (`SliceArrAppend` at [core/cmark.pas:1549](<core/cmark.pas:1549>), 1558); copy #4 still at [core/cmark.pas:561](<core/cmark.pas:561>); the quadratic join has a **heading twin at [core/cmark.pas:2185](<core/cmark.pas:2185>) - fix both**; **a second insert path repeats `AddLine`'s one-element growth at [dos/markit.pas:1302](<dos/markit.pas:1302>)-1303**; **the browser's `BFiles`/`BDirs` grow one element at a time too** (2347, 2352, 2363, 2370) - same growth family, cold path, take it while the pattern is being removed elsewhere. | container ladder + heap/`MaxAvail` row + corpus | **expect a real reduction here** (this batch exists to cut peak, and the ~40 KB export fragmentation is measured) |
-| ~~**5**~~ **DONE 2026-12-02 (−1,918 B: 156,448 / DGROUP 36,194)** | **Hot-path line access + micro-savings** | **LANDED.** `TryRefDefAt`'s single `LineAt(l): string` helper was called at **50 sites** and built a fresh heap string copying a whole line on every call - so every character test in a link-reference hunt allocated and freed a full line. Replaced with pooled-byte accessors `LineBase`/`LineLen` plus `CurLen`/`CurCh(o)` (o = offset from curPos); **47 of 50 sites became direct reads**, the 2 blank-line tests keep `LineAt`. `CurCh` is bounds-checked deliberately: every site is already guarded and `-Cr` proves none ever went out of range, but the old form failed loudly with `ERangeError` where a raw pointer form would read through a **Nil pool pointer into the IVT** - the T1 fault family. Four per-character builders made single-allocation: `DecodeUrlOrTitle` (was `res := res + 1 byte` per character; now a `Length(S)+8` buffer that `Put` grows only if crossed), `PercentEncodeUrl` (two passes, new `HrefEscLen` shared by the length pass and the fill pass so they cannot disagree - deliberately **not** a fixed multiplier, because a normal URL is all unreserved characters where output length == input length and a 6× guess would allocate six times what is needed), `IntToStrLocal` (fixed digit buffer, one reversed copy into an exact result), `CodePointToUtf8` (sequence length decided first). **NOT taken:** the note to hoist the `CmarkOutOfMemory` test out of `BufAppendChar` - at its one call site it runs exactly once per loop iteration, so hoisting saves nothing while deleting a guard against writing into a buffer whose grow failed. **Verified on target:** 2,050-line export still `6d4ed0ed…`/22,655 B (byte-identical to Batch 4), 2,048-line still the golden `3d5cede5…`, 2,049 and 30 KB rows OK. | native 652/652 + corpus + container ladder | **−1,918 B measured** |
-| ~~**6**~~ **CLOSED 2026-12-02 - both halves finished: 6b built, measured and REJECTED; 6a DISMISSED by the user. Nothing left in this batch.** | **Structural size: the two RTL families** — **RE-SCOPED 2026-12-02, NOT landed. Both items are bigger than the plan claimed; findings below are the reason.** | **Finding 1 - the Block I/O item cannot be done by swapping entry points.** The plan assumed replacing `BlockRead`/`BlockWrite` with a cheaper RTL call would drop the Int64 chain. **`FileRead`/`FileWrite` do not exist in the FPC 3.2.2 i8086 RTL** - built as an experiment, the compiler rejects all three sites with `Identifier not found "FileRead"`. The chain is confirmed present in the map (`BLOCKREAD$file$formal$LONGINT` + `BLOCKREAD$file$formal$INT64` + `fpc_mul_int64` + `fpc_mul_qword`), so the only remaining route is **raw INT 21h AH=3Fh/40h**, which needs the DOS file handle out of FPC's file variable - and **the RTL sources are not in the container** (only `.ppu`/`.a`), so the `TFileRec` field layout cannot be verified here. Guessing a handle offset means writing through a bad pointer, which is the one thing this project never does. **Either verify the layout empirically with a guest probe (dump the file-record bytes after `Reset` and identify the handle by its value) or replace the whole file layer with raw interrupts including its own error mapping.** |
-| | | **Finding 2 - the dynarray item is much bigger than "17 referrers", and `Lines` cannot become a fixed array.** Re-measured on the current source: **`Lines` has 74 referrers, `LineDirty` 22, `BFiles`/`BDirs` 27, and there are 27 `SetLength` sites** - not 17. The family is 4 helpers (`fpc_dynarray_clear`, `_high`, `_incr_ref`, `_setlength`) and is **all-or-nothing**: converting some arrays saves exactly 0 B while any one remains. And a fixed array is not available for `Lines`: the document cap is 32,767 B, so the line count can itself reach ~32,767, and a fixed array of string pointers that size is **~131 KB - impossible in DGROUP**. So `Lines` must become **hand-grown heap storage holding managed strings**, which is precisely the T1 fault family (managed types in hand-grown arrays). It needs its own pass, done with the same pooling discipline that fixed T1, and it must keep the 2,555-line/30,189 B document as its acceptance test. |
-| | | **Recommendation: split Batch 6 into 6a (Block I/O, ~775 B, needs the handle-layout probe first) and 6b (the storage shape, ~1,633 B + the 30 KB document fix, its own pass).** Bundling them with Batch 5 - which is what this pass tried - does not reduce the work, it only hides which delta belongs to which change. **RE-ASSESSED 2026-12-02 - 6b IS DONE AND REJECTED.** The storage shape was designed, built, tested 61/61, and measured on target: size-neutral, acceptance case still failing, and a **63x keystroke regression** (see the block under *Current state*). **6b is CLOSED - do not re-attempt a contiguous buffer.** The only shape that could give both O(line) edits and cheap whole-document reads is chunked (gap buffer / piece table), which is a materially bigger pass and is NOT scheduled. The line-count ceiling now lives in the engine's per-line arrays, so capacity work moves to **Batch 7 territory (`core/cmark.pas`)**, priced per the pathological-document caveat above. 6a (Block I/O) was **DISMISSED by the user 2026-12-02** - the handle-layout probe was never worth the risk of writing through a guessed offset. **BATCH 6 IS NOW ENTIRELY CLOSED: 6a dismissed, 6b done-and-rejected. There is no Batch 6 work left, and neither half is to be re-proposed.** |
-| **7** | **The tables** — **CLOSED 2026-12-02. 7a DONE (−108 B app / +2,004 B DGROUP): `IsPunctOrSymbolCP` is now a generated sorted range table, which FIXES T25/BUG N1. 7b DROPPED by the user. 7c DONE (−648 B app / −664 B DGROUP): the table's starts re-encoded as page-biased Words, which gave back most of 7a's DGROUP for free.** | **DONE (7c, 2026-12-02):** the user asked whether 7a's DGROUP could be bought back by paying app size. **No trade was needed.** The starts were `LongInt` (334 x (4+2) = 2,004 B) purely because they are code points, but the highest is 129,940 and **no range straddles U+10000** (page 0 ends at U+FFFD, the astral half starts at U+10100), so each start fits a `Word` with the astral half biased by −65536 and one `PSSymPage0` constant marking where the bias starts. 334 x 4 = 1,336 B, and the search loop is **faster** on the 8088 (a start loads in one instruction, not two). Measured with one file differing and the control rebuilt in a second fresh dir: **156,356 → 155,708 B app, DGROUP 38,198 → 37,534** - both columns down. The generator now **asserts** the three facts the encoding depends on (no straddle, page 1 is a contiguous tail, every biased start fits a Word) and refuses to write if any breaks. Deliberately NOT bit-packed: no barrel shifter on the 8086. **`tests/punctsym_ref.inc` came out bit-identical**, so the differential still proves against independent ground truth. Proven on target where native cannot see this class of bug: `tests/psprobe.pas` now carries the reference chain **inside the i8086 binary** and sweeps all 1,336 range edges plus a dense sweep of the page-boundary window and the top of the table - **1,850 checks, 0 fails on MS-DOS 3.3**. Native gates unchanged and green: 1,114,112 code points / 0 mismatches / 4,453 above the wall still live, 652/652, corpus byte-identical. Generator input is now the frozen `tools/punctsym_chain.inc` (the original predicate), because `core/punctsym.inc` has been generated output since v2. **DONE (7a):** `IsPunctOrSymbolCP` 2,335 B of comparison chain → 334-entry sorted range table + binary search (`tools/gen_punctsym.awk`, `tests/punct_test.pas`, `tests/punctsym_ref.inc`, `tests/psprobe.pas`). Warnings 307 → 0. See *BUG N1* for the proof and the "make it a table, don't widen the parameter" lesson. **STILL OPEN in Batch 7:** entity blob **16,480 B = 81 % of RODATA**, the largest single object in the binary · case-fold tables 2,416 B. **What is actually left in the entity blob, MEASURED 2026-12-02 (do not re-derive these):** 18,595 B = name suffixes **10,254** + replacement bytes **6,216** + one header byte per entity **2,125**; full names + replacements would be 20,220 B, so v3's prefix sharing is already below the raw text. **Both encoding levers have now been priced by measurement, and both are smaller than first estimated - the earlier "~1 KB" and "~2 KB" figures in this row were arithmetic, and measurement beat them:** (i) **ALIASES - measured net 614 B, not ~1 KB.** 614 of 2,125 entries (29 %) repeat an earlier replacement; 1,511 distinct replacements occupy 4,374 of the 6,216 replacement bytes. A back-reference needs 11 bits (2 B), and only 561 of the 614 duplicates have a replacement long enough (≥ 3 B) for a 2-byte pointer to pay, so the net is **614 B**. Factoring the distinct replacements into a separate table instead is **a net LOSS** (2,125 x 2 B of indices + 4,374 B = 8,624 B vs 6,216 B today). The only encoding that works is a **negative byte distance** ("the replacement is D bytes before here"), resolvable during a scan with one pointer subtraction. (ii) **6-BIT NAME PACKING - measured ~1.1–1.9 KB, not 2,563 B.** 2,563 B is the global bit-pack ideal; byte-aligning each record's name field costs ~664 B of padding (avg suffix 4.8 chars, so up to 5 wasted bits per record x 2,125 records), and the true stored base is 10,254 B not the 7,728 B a naive common-prefix model predicts, because the generator **forces prefix = 0 at every ENT_BLOCK_SIZE-th entry** so block starts are byte-addressable for the binary search. Keeping that byte-addressability is what caps the saving near 1.9 KB. **DROPPED BY USER 2026-12-02** (on this measurement; the recommendation was to drop it). **RECOMMENDATION 2026-12-02: DROP BATCH 7b.** ~614 B (low risk) and ~1.1–1.9 KB (a bit-level reader on the correctness-critical entity path, in a project already bitten twice by narrow-intermediate arithmetic bugs) is not a trade worth making when the whole remaining prize is ~1.5 KB. Re-open only if a future size cliff demands it. ⚠ **Nothing in 7a touches the entity blob.** | differential proofs + size | **7a: −108 B measured.** 7b: **DROPPED** (measured ceiling ~1.5-1.9 KB, never built). **7c: −648 B app AND −664 B DGROUP, measured.** |
-| ~~**8**~~ **DONE 2026-12-02 (+16 B: 156,356 / DGROUP 38,198 unchanged)** | **VGA / mono groundwork (written now, verified in Batch 9)** | **LANDED.** (a) **The four duplicated attribute triples in `InitVideo` are now one `SetTextPalette(mono: Boolean)`** placed immediately before `InitVideo` - the duplication was how two mono paths could silently drift apart while looking identical in review. (b) **`AT_DIM = $04` is now DOCUMENTED truth, not "unverified":** IBM's mono table decodes only four fg/bg patterns (Non-Display, Underline = fg `001`, white-on-black = fg `111`, Reverse = bg `111`+fg `000`), so `$07` and `$70` sit on documented ground and **`$04` (fg = 100) is not one of them**. IBM claims unlisted codes give white-on-white; real hardware says ordinary white-on-black. **Either way: MDA HAS NO DIM** - a below-normal foreground exists only inside reverse video, so a mono `AT_DIM` is necessarily a substitute. Verified against IBM OA2 (Apr-84) + two independent hardware write-ups; the `pc-video-adapters` skill carried a wrong "`$04` = dim (MDA fg=010)" line, now corrected there. (c) **`AT_DIM := $04` KEPT on mono, by design** - Batch 8's own rule says do not change current-adapter behaviour before Batch 9; the swap is a **one-constant edit in `SetTextPalette`**, scheduled as a Batch 9 item. (d) Recorded for the future VGA path: the **EGA/VGA 40/80-column buffer-relocation constraint**, and that **AH=00h does NOT clear the screen on EGA+ when AL bit 7 is set** ($83 = mode 3, no clear). **+16 B app, DGROUP unchanged.** The single-call-site variant that would have saved those 16 B changes behaviour in the "BIOS refused both mode 3 and mode 7" edge case, so it was not taken. Smoke-tested on MS-DOS 3.3 in **both** the colour and `/M` mono paths. | compile + native + container smoke; real-MDA verification deferred to Batch 9 | **+16 B measured** (≈ 0 as expected) |
-| **9** | **⛔ THE SINGLE VM + HARDWARE PASS - LAST, and the only VM batch** | **T21** two-VM full-feature checklist (needs the user to name the VMs + grant a hands-off keyboard window) and the user's two physical machines, **including the 64 MB DOS 6.22 box whose reported hang has never been reproduced outside the container** · **T29** the INT 11h / INT 10h AX=1A00 adapter measurements per adapter type · Batch 1's keyboard fixes on real hardware · **Batch 8's mono `AT_DIM` decision on real MDA/Hercules glass** - the one remaining unknown is which substitute to ship, because **MDA has no dim at all** (IBM decodes only four fg/bg patterns; `$04` is not one of them, and real hardware renders it as ordinary white-on-black, identical to `$07`). Decide between **`$07`** (degrade dim to normal text) and **`$01`** (underline - but IBM warns underline shows as **blue** on CGA, so it diverges across adapters). **It is a ONE-CONSTANT edit in `SetTextPalette`**, and while on that glass also confirm `$07`/`$70` render as expected in mono and eyeball the EGA `AT_DIM` question · **Save As** end-to-end (never tested) · the browser path (fixed in `afbb011`, never exercised in-guest) · `MARKIT B:SAMPLE.MD` `CurFile` empty · **Ctrl-C does not exit** (implement it or fix the wrong "escape hatch" comment) · **Alt+<letter> on AT-class BIOS: CONFIRMED WORKING by the user on real hardware 2026-12-02 - RETIRED.** · **Still open: verify Shift+Tab reverse-walks the browser focus** - Batch 1 made it reachable but nobody has pressed it; the container cannot inject modifiers (gotcha 107). · **Also open from Batch 2: exercise in-guest the browser list (no volume label), a save to a full disk (should refuse cleanly and leave the old file intact), and the quit-with-failed-save path (should stay in the editor)** - all three are browser/save flows that need modifier keys, so none could be driven in the container. · retires the `-O2 -Os` / builds 17-21 hardware debt (**T6**). · **NEW from Batch 3 (2026-12-02): on the user's real machines, confirm that a >= 2,050-line export no longer WEDGES the machine and leaves NO output file** - the container showed the wedge become a dead process and the 0-byte file disappear, but the container is a proxy and the wedge family is exactly what the real 8088 and the 64 MB DOS 6.22 box disagree about. · **NEW: read the two new export messages on real video** - 'Export failed: not enough memory' (37 cols) and 'Export failed: document too large' (33 cols) must fit the 80-column status line alongside the rest of it. · **NEW: judge the UX cost Batch 3 introduced** - a bad output path / write-protected disk is now reported only AFTER the parse, which at 4.77 MHz is a long wait before 'cannot create file'; if it feels wrong, the fix is a cheap path validation before the parse (not a revert). | one VM + hardware pass | final size + DGROUP + `MemAvail`/`MaxAvail` row |
+## Comment standard (house law)
 
-**Deliberately NOT in any batch** (parked, touch only on an explicit order): **Batch 6a Block I/O (DISMISSED 2026-12-02, user) and 6b line storage (built, measured, REJECTED - see the 63x regression above)** ·
-**PERF — MARKIT vs `EDIT.COM` snappiness at the floor: PARKED 2026-12-02 by user order.** The enabling
-question is already settled, so this is parked as *ready*, not blocked: keystroke injection is reliable at
-~54 cps using per-character `key code` (`tools/vmprobes/ty.sh`); the old 0.25 s / 4 cps ceiling was refuted,
-see *86Box agent loop* Step 4. To resume: on the DOS 6.22 EGA VM (4.77 MHz 8088), drive the **identical**
-burst into MARKIT and into `EDIT.COM` from the same harness and compare wall time from first key sent to
-last character on screen. MARKIT repaints per keystroke, which is the suspected gap. **Never started** —
-`EDIT.COM` has not been run in any session, and no perf baseline for MARKIT exists. Do not re-derive the
-injection question; it is answered. ·
-**T22** options menu ·
-**T17** hand-rolled command line · **T20** export progress · **T4** telemetry behind a switch · **T23**
-housekeeping · ~~**T25**~~ (**FIXED 2026-12-02 by Batch 7a** - it was never the money call it was
-priced as; see BUG N1) · the `Shadow`/`RealBuf` BSS buffers (do not
-touch without an 8088 MMIO measurement) · **T5** `bothfull` (⛔ invalid on target) · **T15**, **T18**,
-**T24** (closed/refuted).
-**PARKED 2026-12-02 - return AFTER the rules.md overhaul:** (1) `tools/vmprobes/hwprobe.pas` is
-uncommitted (real `LongInt` overflow fix + two Intel-timing/BDA corrections); undecided whether to commit
-as-is or re-run on the floor first so it lands with measured numbers. (2) `tools/vmprobes/rect` is an
-untracked binary built during forensics; undecided gitignore vs delete.
-
-## 📦 Batch plan (2026-12-01, SUPERSEDED by v2 above - kept for the measurement history)
-**The batching principle: group by what a change costs to VALIDATE, not by what it touches.** Editing
-source is nearly free here; a guest boot plus a verification pass is not, and a deploy is the most
-expensive thing on the list. Every batch below is designed to cost **exactly one verification pass**.
-**Never bundle Batch C with Batch D** - they move the same size numbers and you lose the ability to
-attribute a delta, which is the failure mode this project has hit repeatedly.
-
-| batch | contents | why together | cost | gate |
-|---|---|---|---|---|
-| ~~**A — measure only, ship nothing**~~ **DONE 2026-12-01** | T24 · **T27** (the three BSS buffers - this plan's original "T3" label was wrong: T3 is `blobtags`, which landed) · T13 · T2 | all four are **measurement, zero code change**, and their results *decide* whether Batches C and D are worth doing and in what order. | **done: 1 container session, no image writes, no deploy** | **met - numbers under *Current state*** |
-| **B — correctness + the debt build 21 already owes** | T25 `IsPunctOrSymbolCP` 16-bit param (**+9,120 B**, your money call) · T26 root-cause the U+A600 native-vs-i8086 fold divergence · T21 the two-VM + physical-hardware checklist | these are the bugs the **native 652/652 gate structurally cannot see** (native `Integer` is 32-bit). They share one hardware/VM validation pass, and T21 is owed by build 21 regardless - folding it in makes the pass free. **Needs you to name the VMs and grant a hands-off keyboard window.** | 1 VM + hardware pass | flanking tests, fold parity native↔i8086, full-feature checklist |
-| ~~**C — data/RAM format**~~ **PARTLY DONE** | ~~T24~~ **REFUTED - no duplicate copy exists** (see T24) · **T13 LANDED: stack 16 KB → 8 KB = +8,192 B RAM** · **T27 `ReadBuf` LANDED (`d1e1bdd`): 4,096 B off DGROUP onto the heap, DGROUP 42,518 → 38,422, cost +208 B** · T8 bit-pack the 12-bit entity header (~−1,062 B - now the *only* prize left in the entity file) · T27's remaining buffers `Shadow` + `RealBuf` (8,000 B, see T27's warning about `RealBuf` - **do not touch without an 8088 measurement**) | all of it changes **DGROUP or the startup heap**, so all of it is validated by the same DGROUP + MemAvail-at-start measurement and the same entity and case-fold differential proofs. One rebuild, one guest pass. | 1 guest pass + 1 deploy if you want it | DGROUP delta, **MemAvail-at-start delta**, 2,125-entity decode parity, fold parity |
-| ~~**D — pure code dedup**~~ **DONE 2026-12-02** | **All three landed: −5,590 B.** Sequential appends (`36f7c95`, −1,798) · raw-HTML grammar unified (`8a3108d`, −1,760) · link reference definitions one parser (`8611753`, −2,032). T15's de-class half was already landed; closed below. ⚠ **Not purely zero-behaviour-change**: the ref-def merge deliberately fixed the unbalanced-parenthesis bug the two copies had drifted on (user order: "make it spec correct"), which is 3 corpus diffs on junk URLs and 0 spec-example changes. | no behaviour change by construction EXCEPT the deliberate paren fix, so **652/652 native + the 187-case differential corpus** was the gate and no VM pass was needed. | **done: 3 builds, native + corpus gates, plus one guest pass for the RAM row** | 652/652 with `-Cr -Co -Ci` **+ corpus md5** |
-| **E — parked** | T4 telemetry behind a switch (**you deferred it**) · T22 options menu · T17 hand-rolled cmdline · T20 export progress · T23 housekeeping | conditional, declined or user-deferred. Touch only on an explicit order. | — | — |
-
-**Was A → B → C → D. A, D and most of C are DONE, so the only thing left is B.**
-* **D is DONE (2026-12-02, −5,590 B)** and **C's remaining RAM item landed with it** (`ReadBuf` → heap,
-  −4,096 B DGROUP). What is left in C is **T8** (~1 KB) and the two screen buffers, which stay alone
-  until someone measures an 8088 MMIO path.
-* **B is the only batch with real work left** - correctness, not size; it needs the user to name VMs and
-  grant a hands-off keyboard window. The user's own 86Box run of build 21 (loads and exports correctly on
-  DOS 6.22) has lowered, without removing, its urgency. C and D must still never be merged.
-
-### Phase 0 — unblock (gates everything downstream)
-* ~~**T1. Fix the 16-bit defect that kills HTML export of anything but a tiny document.**~~
-  **FIXED 2026-12-01** by the pooling project (B1 = T14, stages 3a/3b/3c) - all four validation
-  gates met, including the real app's `ExportHtml` on MS-DOS 3.3. See **BUG T1 - FIXED** above for
-  the evidence and for what is still outstanding (the user's two physical machines, and the
-  two-VM deploy checklist). **T2, T20 and T21 are now unblocked.**
-  ⛔ Do **not** re-try: guard allocators / a custom memory manager, `NewBlock`/`FreeBlock` or
-  `TInline` record reshaping, pre-sized arrays, `-Oo*`/codegen flags, stack resizing,
-  memory-supply theories, or any "it survived, therefore it is fixed" claim.
-* **T2. Resident footprint MEASURED 2026-12-01** (container, bare MS-DOS 3.3, 640 KB per `0040:0013`,
-  **no CONFIG.SYS on the guest** - so these are clean bare-DOS figures). `MemAvail` at the first line of
-  `main` = **409,116 B** for the instrumented build (166,986 B = shipping +3,008 B, so the shipping
-  figure is about 412 KB). Loading and parsing `SAMPLE.MD` (5,408 B) costs **7,684 B of heap = 1.42x the
-  file size**. After a full export `MemAvail` is 391,408 B but `MaxAvail` only 351,028 B - **~40 KB
-  fragmented by the export**, the first hard evidence that the export's allocation pattern fragments the
-  heap (relevant to T20 and to any "document too large" work). Static footprint from the map: loadable
-  image 156,746 B + BSS 15,218 B + stack 16,384 B = **~187 KB** before the heap grows. **Still open: the
-  two-VM checklist and the user's machines (T21)** - though the user has since run build 21 successfully
-  on a 4.77 MHz 8088 / 640 KB / DOS 6.22 86Box VM, and `MEM` does not exist on the guest C: (gotcha 89).
-
-### Phase 1 — bank the free engine wins (one build, one VM pass)
-All three are engine-only, already **652/652**, no behaviour change on any input.
-* **T3. `blobtags` — −890 B, DGROUP −778 B.** `IsBlockTagName` 62-entry `array of string` →
-  `|`-blob + `Pos`. Overturns size-audit item 6.
-* **T4. `htmlbt` — −288 B.** `HtmlBlockType` type-6 open/close branches → one scan.
-* **T5. `bothfull` — ⛔ INVALID ON THE TARGET, DO NOT BANK (measured 2026-12-01).** The
-  −8,696 B was real but is bought with corrupted data. `szbothfull/log` contains **16
-  `range check error while evaluating constants`** from `casefold_ranges.inc` — literals
-  such as `35267`, `−35332`, `−42280`, `−42319` do not fit the 16-bit element type and
-  **silently wrap**. The "exhaustively proven over all 131,072 code points" proof was run
-  **natively**, where the constants fit in 32 bits; on i8086 the table is wrong, so case
-  folding of the affected code points is wrong. The P/S half on its own (`szpsfull`, full
-  astral coverage) is **188,312 B = +4 B** — free and correct, but worth nothing on size.
-  `szpsr` (−1,300 B) trims astral coverage, which stays declined. **T5 must be rebuilt on a
-  `LongWord` table before any size credit is taken for it.**
-* **T3 + T4: LANDED 2026-12-01**, ported onto the pooled engine and re-measured as ONE
-  build: **189,562 B / DGROUP 59,382 = −1,162 B / −778 B**, 652/652 native with
-  `-Cr -Co -Ci`. The earlier −890 / −288 figures were measured against the pre-pooling
-  engine and do not add up; the bundle figure is the number.
-* **T6. CLOSED - folded into T21.** T3+T4 landed as one build (−1,162 B / −778 B DGROUP, the bundle
-  figure is the number), T5 is invalid on the target (above), and everything that VM pass would have
-  covered is now carried by build 21's outstanding **T21** pass - which also retires the `-O2 -Os` /
-  builds 17-21 never-run-on-hardware debt.
-
-
-### Phase 2 — data-format work (needs T1/T2 to measure)
-* ~~**T7. Entity blob hex → raw bytes**~~ **LANDED 2026-12-01 (`4c98b0c`): −6,328 B app, −6,216 B
-  DGROUP** (blob 24,811 → 18,595 B), all 2,125 entities kept, length-driven walk replaces sentinel
-  scanning. Measured better than the estimate. **Format is now v2** (`FORMAT: v2` marker in
-  `core/entities.inc`): the separator byte `LENCHAR` encodes the replacement length as
-  `-(ENT_PREFIX_OF[c]+1)`, which is what allows raw UTF-8 bytes instead of hex; prefix-char set changed
-  (dropped `#` 0x23, added `<` 0x3C); the `.inc` source escapes `#ddd` (exactly 3 digits) for ≥ 0x80 and
-  for `'`, `#`, `;` and control bytes. ⚠ **`;` still cannot be a separator** — `&semi;` contains `0x3B`.
-  **Proof:** `tools/gen_entities.awk` reads v0/v1/v2 and `MODE=decode` prints the canonical `name;HEX;`
-  stream — decode(v2) == decode(v1) for all 2,125 entries and v2→v2 re-encode is idempotent; a
-  differential render of all 2,125 entities (old blob vs new, `-Cr -Co -Ci`) is **byte-identical,
-  38,127 B**.
-* ~~**T8. Bit-pack the 12-bit per-entry header (~−1,062 B)**~~ **LANDED 2026-12-01 (`3789a4f`) and it
-  beat the estimate: −2,332 B app / −2,380 B DGROUP.** Format is now **v3** - one header byte per
-  entry, `header = 0x80 + (prefix << 3) + (len - 1)`, then `REPLBYTES NAMESUFFIX`. Because name bytes
-  are `[A-Za-z0-9]` and therefore always < 0x80, a byte >= 0x80 can only ever be a header: the name
-  needs no terminator and the replacement needs no length scan. **The 256-byte `ENT_PREFIX_OF` decode
-  table went too**, which is most of the DGROUP win - the classification is a bit test now. Proof
-  gate: `tools/gen_entities.awk` `MODE=decode` prints the canonical `name;HEX;` stream and v3 == v2
-  for all 2,125 entities, plus a differential render of all 2,125 through old and new blob.
-
-
-### Phase 3 — mechanical zero-behaviour-change dedup
-* **T9. `concat_multi` −1,167 B — ⛔ AS SPECIFIED, INVALID (measured 2026-12-01, gotcha 71).** The
-  premise is false: Pascal `+` is **already left-associative**, so `a + b + c` and `(a + b) + c` compile
-  to **byte-identical objects** (24,508 B both, measured). Parenthesising buys exactly nothing. **The
-  re-scoped version is real but different:** rewrite each multi-way concat as **sequential appends**
-  (`s := a + b; s := s + c;`), which is what actually routes through the 2-operand helper. Costs
-  **−1,167 B and is all-or-nothing across 14 referencing members** (not "~12": re-counted) — if any one
-  site still emits the multi-operand helper, it stays linked. Mechanical but broad.
-  **LANDED 2026-12-02 (`36f7c95`): −1,798 B, all 14 sites, and
-  `fpc_ansistr_concat_multi` is UNLINKED (map: 0 occurrences, was 14 referencing members).** Two traps
-  found doing it: (1) splitting a multi-statement expression across lines inside a single-statement
-  `if`/`else` **silently changes control flow** - the first pass made three statements run unconditionally
-  (`NormPath`, `GoIntoDir`, `Fix83Name`, `CloseBrowser`); always wrap replacements in `begin..end`. (2)
-  One split is not enough - `s := s + ' tp' + TenthStr(x)` is still 3-operand and still calls the multi
-  helper, so **verify against the map, never the source**. `fpc_shortstr_concat_multi` stays linked but
-  only because the RTL's own `system0s64.o` references it; our last referrer is `OemToUtf8`.
-* ~~**T10. `TryRefDefAt` unification −2,064 B**~~ **LANDED 2026-12-02 (`8611753`): −2,032 B, and it
-  fixed a real bug on the way in.** There were two copies of the link-reference-definition grammar: the
-  multi-line one (`TryRefDefAt`, used when a definition starts a block) and a single-line one
-  (`TryLinkRefDef`, used by `OpenNewBlocks` when it holds a **container-stripped fragment** - the content
-  of a newly opened list item, a blockquote opener). Written separately they had drifted on **bare-destination
-  parentheses**: the multi-line one implements the spec rule (a bare destination must not contain
-  unbalanced parentheses - `tests/spec.txt:7655-7670`), the single-line one ignored parentheses entirely.
-  So `[foo]: b)c` parsed as a definition on one line and not at all when wrapped. `TryLinkRefDef` is
-  deleted; `TryRefDefAt` takes a `singleLine` flag (which sets the line budget to 0 - every
-  line-crossing guard already tests `curLine < maxL`, so `LineAt` can never fetch a continuation line).
-  **The single-line mode is load-bearing, not a leftover**: fragment callers cannot scan forward, because
-  the text they hold is not a whole line. User order was "make it spec correct", so the merge took the
-  multi-line rule; 652/652 stayed green (no spec example depended on the lenient path) and the corpus
-  moved on exactly 3 synthetic junk-URL cases. ⚠ The old note's "must pass spec example 210" was
-  **unverifiable as written - `spec.txt` has no `Example NNN` markers**; examples are numbered by
-  position in `tests/spec_data.inc` (gotcha 97).
-* ~~**T11. HTML grammar pairs ≈ −1,700 and ≈ −1,900**~~ **LANDED 2026-12-02 (`8a3108d`): −1,760 B.**
-  The raw inline-HTML grammar (comment / CDATA / declaration / PI / tag) existed **verbatim twice** -
-  `ParseRawHtml` 1,993 B and `ScanHtmlEnd` 1,578 B - and both copies *are* linked, so unlike `FindRef`
-  this was a real duplication. Now one `ScanRawHtmlEnd` (1,459 B) plus two thin callers (223 + 150 B).
-  ⚠ **The `i+1` / `i` / `i+2` trap was real and is the reason this item was dangerous:** the two copies
-  disagreed - `ParseRawHtml` returned `i+1` with `i` = index **of** the terminating `>` in every branch,
-  while `ScanHtmlEnd` returned "one past" in every branch **except CDATA**, where it returned the index
-  **of** the `>`. The unified scanner uses index-of-`>` everywhere and `ScanHtmlEnd` adds the 1. That is
-  safe only because its sole caller `ScanLabelEnd` advances with `if h > 0 then q := h else Inc(q)` and
-  reacts only to `\ `, `[`, `]`, `!` and `<`, so re-reading the `>` as ordinary text cannot change what it
-  finds - proven by 16 CDATA-in-link-label corpus cases added **before** the refactor precisely so this
-  drift would be visible. **Extend the corpus before the next refactor that touches a shared scanner.**
-* ~~**T12. De-class `TParser`/`TInlineParser` → `object`**~~ **LANDED 2026-12-01 (`56716d9`)** as part
-  of the INT 21h find item. The −588 B estimate was measured *alone*; bundled with the find change the
-  pair was **−5,248 B**. 652/652 native. **Stack usage did change** (the inline parser is now a stack
-  object on a recursive path) — so **T13's high-water probe must be re-run before `-Cs8192`**, exactly as
-  this item warned. See gotcha 76 for the `^` trap.
-
-### Correctness findings from the 2026-12-01 size pass (**T25 FIXED 2026-12-02 by Batch 7a**; T26 FIXED)
-Both were found by reading the **i8086 build log** and by cross-arch testing, not by the conformance
-test. **Neither is reachable by the native gate** — the native `Integer` is 32-bit, so native is clean
-and 652/652 stays green while the target is wrong. Both are **pre-existing**: neither is caused by any
-commit in this session (proved below).
-
-**BUG N1 — `IsPunctOrSymbolCP` takes a 16-bit `Integer`, so most of the Unicode P/S table is dead code
-on the target.** `core/punctsym.inc` declares `function IsPunctOrSymbolCP(cp: Integer)` while its twin
-`IsSpaceCP` correctly takes `LongInt`. On i8086 `Integer` is **16-bit signed (max 32,767)**, but the
-table's constants run to **129,994** (rules.md said 94,178 for a while - that was understated; the
-real maximum, measured off the source by `tools/gen_punctsym.awk`, is 129,994 = U+1FBCA, in the
-symbol-tail ranges), and callers pass `beforeCP`/`afterCP` declared `LongInt`
-(`core/cmark.pas` ~3445). The i8086 build log says so explicitly: **307 lines of "Comparison might be
-always false/true due to range of constant and expression"** (`punctsym.inc` 73-74 onward). Consequence:
-**emphasis/bold/italic flanking decisions are wrong for every code point above U+7FFF** — the comparisons
-that should fire are compiled away. The native conformance suite cannot see this at all.
-**Measured cost of the one-word fix** (`cp: Integer` → `cp: LongInt`, in both the interface line and the
-`.inc` implementation): **163,978 → 173,098 B = +9,120 B**, DGROUP unchanged (42,508), warnings 307 → 1.
-The cost is the newly-alive comparisons, which were previously optimised away as constants. A `LongWord`
-(16-bit unsigned) parameter costs the identical **+9,120 B** and also clears the warnings.
-
-**T25 IS FIXED (2026-12-02, Batch 7a) - and the "there is no cheap version" conclusion above was WRONG.**
-There was a cheap version; it was a different SHAPE, not a different type. The 334-comparison chain was
-replaced by a generated **sorted range table + one binary search** (`tools/gen_punctsym.awk`), which is
-correct for every code point and costs **−108 B of app and +2,004 B of DGROUP** instead of +9,120 B of
-app. The reason the naive fix is so expensive is that widening the parameter makes ~668 comparisons the
-compiler had DELETED come back as live machine code - the binary was partly small BECAUSE it was broken.
-The table moves the same information into 334 x 6 B of RODATA and ~35x fewer comparisons per call.
-**SUPERSEDED ON SIZE BY BATCH 7c (2026-12-02): the starts are now page-biased `Word`s, so the table is
-334 x 4 B = 1,336 B, not 2,004 B, and the row went to −648 B app / −664 B DGROUP.** The correctness
-argument above is unchanged; only the "and it costs 2,004 B of DGROUP" part was over-priced, because the
-encoding was wider than the data. See gotcha 117's follow-on.
-**Lesson: when the compiler offers to make a program bigger in order to make it correct, check whether
-the data wants to be a table before paying for the code.**
-Proof: `tests/punct_test.pas` compares the new function against the ORIGINAL chain (kept as
-`tests/punctsym_ref.inc`, widened to `LongInt`, and deliberately outside `core/` so the app can never
-link it and it costs 0 bytes) for **all 1,114,112 code points - 0 mismatches**; and `tests/psprobe.pas`
-proves it **on MS-DOS 3.3** (12/12, including the above-wall cases), because a native pass is not
-competent evidence about this bug. **4,453** code points that must answer TRUE were answering FALSE on
-the target before this - that number is what the bug was worth, and `punct_test` fails if it ever
-drops to 0.
-
-**BUG N2 — case folding genuinely differs between native and i8086 from U+A600 upward; it is NOT the
-range-table rewrite.** The full-range hash dump (per-8192-code-point FNV over `CaseFold(CodePointToUtf8(cp))`,
-U+0000..U+1FFFF, sources md5-identical on both sides) agrees for blocks 0-4 (U+0000..U+9FFF) and diverges
-from block 5 up; a finer per-256 dump puts the **first differing block at cp 42496..42751 = U+A600..U+A6FF**.
-The `edge` cases (ASCII, astral copy-through, invalid bytes, 1→2 and 1→3 cp folds) match exactly.
-**Item 8 is exonerated, by a test on the target itself:** the same driver was built twice for i8086,
-once against the pre-`c1c142b` `cmarkutil` (md5 `424f3aa5…`) and once against the current one
-(md5 `d1388fb6…`), and the two guest logs are **byte-identical** — so the range table behaves exactly
-like the table it replaced *on the target*. Both also agree natively. **The difference is therefore in
-code both versions share** — `DecodeUtf8CharP` / `CodePointToUtf8`, i.e. 3-byte UTF-8 assembly and
-re-encode on a 16-bit target — and it is present in **deployed build 20**.
-**Not root-caused yet.** A native `utf8probe` (round-trips U+0FFF/U+1FFF/U+2000/U+7FFF/U+8000/U+A000/
-U+A600/U+FFFF through `CodePointToUtf8`→`DecodeUtf8Char`) is **clean on native** and is staged at
-`<scratchpad>/utf8probe.pas`, ready to build for i8086 — **run that first**, it isolates decode vs encode
-in one boot. The prime suspect is the intermediate in `LongInt((b and $0F) shl 12)` being computed in a
-narrower signed type on i8086, but that is a **hypothesis, not a measurement** — do not fix to it.
-**Impact is narrow but real:** it is above the BMP-ASCII range, it does not affect `sample.md`, and the
-guest export of `sample.md` is byte-identical to build 20. Tracked as **T26**.
-
-### Phase 4 — RAM (the real constraint)
-* ~~**T24. `ENT_DATA` is a typed-const `string`, so the entity table is paid for twice.**~~
-  **REFUTED 2026-12-01 - there is no second copy. Closed; do not re-open.** The claim came from a
-  confounded A/B (gotcha 93). Disproof, two independent lines: **(1)** `Length(ENT_DATA)` = 18,595, and
-  8 (AnsiString header) + 18,595 + 1 (NUL) = **18,604 = the exact size of the RODATA blob** in the map,
-  so the blob is already a fully-formed AnsiString image in DGROUP and the 4-byte `ENT_DATA` symbol is a
-  pointer straight to it - there is nothing to copy at start-up. **(2)** Built for real with the storage
-  changed to `PChar` (no header, no possible copy): free memory at start-up moved **+48 B**, and binary
-  163,978 -> 163,940, DGROUP 42,508 -> 42,502. That was measured on MS-DOS 3.3 against a same-source
-  control. The `PChar` change was **reverted** rather than kept for 38 B, because it also broke
-  `tools/gen_entities.awk`, which only parses `ENT_DATA: string` (gotcha 95) - so the entity decode
-  parity harness stopped working against the regenerated file. Remaining real prize in this file:
-  **T8** (~1 KB), not 18.6 KB.
-* **T27. (NEW, 2026-12-01, measured by Batch A) The three big BSS buffers are 12,096 B of the 15,218 B
-  BSS** - `dos/markit.pas` lines 205-206 and 312: `Shadow: array[0..CELLS-1] of TCell` (4,000 B, the
-  frame we want on screen), `RealBuf: array[0..CELLS-1] of TCell` (4,000 B, the mirror of what is
-  actually in video memory that the differential `FlushVideo` diffs against) and `ReadBuf:
-  array[0..4095] of Byte` (4,096 B). Cheapest by far: **`ReadBuf` is transient** - live only inside
-  `ReadFileAll`/`WriteFileAll` - so taking it from the heap for the duration of a file operation returns
-  **4,096 B of DGROUP permanently** for one allocation on a cold path. **`RealBuf` is the one to leave
-  alone**: removing it means reading MMIO per cell at `$B800`/`$B000`, and the code comment records that
-  the 8088 MMIO path is exactly what made typing crawl - do not "optimise" it without measuring on an
-  8088. Price all of this in DGROUP, and note a mono adapter needs both buffers.
-* **T27 `ReadBuf` → heap: LANDED 2026-12-02 (`d1e1bdd`), −4,096 B DGROUP for +208 B app.** The user
-  overrode the "not recommended now" note below ("err on the side of freeing that drawer space, since we
-  are not nearly done with feature work, as long as you can do it without breaking functionality"), and
-  it is now guest-verified on MS-DOS 3.3: two-chunk load of `SAMPLE.MD`, byte-identical Save round-trip,
-  byte-identical HTML export. `Shadow` and `RealBuf` are **not** touched - see the `RealBuf` warning
-  below, which stands.
-* ~~**T25. (NEW, 2026-12-01) Fix BUG N1 - `IsPunctOrSymbolCP` 16-bit `Integer` parameter. Costs +9,120 B.**~~
-  **FIXED 2026-12-02 (Batch 7a, `bfb9635`) for −108 B app / +2,004 B DGROUP, not +9,120 B.** The recorded
-  "**there is no cheap version**" was true only of *widening the parameter*; the cheap version was a
-  different **shape** - a generated sorted range table plus one binary search. Real target-only
-  correctness bug (emphasis flanking wrong above U+7FFF; 307 compiler warnings proved the dead
-  comparisons; **4,453** code points answered FALSE that must answer TRUE). Now proven over all
-  1,114,112 code points natively AND on MS-DOS 3.3. See *BUG N1* above for the method and the lesson.
-* ~~**T26. Root-cause BUG N2 - native-vs-i8086 case-fold divergence from U+A600.**~~ **FIXED
-  2026-12-01 (`203264b`), and the prime suspect was right: an uncast shift in the UTF-8 decoder.**
-  `DecodeUtf8Char` assembled multi-byte sequences by shifting a narrow **signed** intermediate, so
-  **every code point >= U+8000 decoded wrong on the target** while native (`Integer` = 32-bit) was
-  clean - which is precisely why 652/652 could not see it. Fix: **cast before the shift**, +48 B.
-  This also closed the divergence Batch B was going to hunt: the per-code-point fold dump now agrees
-  native↔i8086 across U+0000..U+1FFFF. **Deployed build 21 already contains the fix; build 20 does
-  not** - one more reason the next deploy is worth having.
-
-
-### Phase 5 — conditional, deferred, declined
-* ~~**T15. `dcne` −3,590 B — CONDITIONAL, do not take yet.**~~ **CLOSED 2026-12-02 - both halves are
-  already landed, there is nothing left to take.** Verified rather than assumed: no `on E: TObject` anywhere
-  in `core/*.pas` or `dos/markit.pas` (the export handler is a bare `except` with a comment at
-  `dos/markit.pas:2077` explaining why), and `VMT_TOBJECT` is **0 occurrences in the current link map**.
-  The cost - losing the exception class name in `Export failed: <ClassName>` - was paid when T1 closed,
-  and the RTL prints the class name itself for unhandled exceptions. Do not re-open.
-* **T16. Unmeasured engine ideas:** per-char `s := s + c` → fixed buffers (`CodePointToUtf8` 773,
-  `DecodeUrlOrTitle` 641, `PercentEncodeUrl` 602, `ParseEmphDelim`, `IntToStrLocal` 385); collapse
-  repeated set-expressions and the "skip ≤3 leading spaces" idiom; table-drive the rest of
-  `HtmlBlockType`; dynamic arrays → fixed/linked (~1.7 KB, but changes RAM behaviour — own decision).
-* **T17. Hand-rolled command line (~1.25 KB) — DECLINE for now.** `SETUP_ARGUMENTS` 961 +
-  `SETUP_ENVIRONMENT` 289 are pulled only by `ParamCount`/`ParamStr`, but it changes quoting semantics
-  and needs the PSP format from a primary source, never from memory.
-* **T18. Closed / dead — do not re-open:** size-audit item 7 (`cmem`, UTF-16 machinery,
-  `NormPath`/`Fix83Name`, `-Xs`) and the flag sweep (`-G*` fail on i8086; `-Cr- -Co- -Ci-` only −128 B
-  and removes checking we need while T1 is open). Item 8 speculative: `DrawStatusBar`/`FormatPos`
-  table-driven is a guess; **UPX declined** (distribution-only, RAM unchanged, unverified for 16-bit MZ/EXE).
-* **T19. Bug-list verifications (no size work — batch into a VM pass):** **Save As** end-to-end (never
-  tested) · `MARKIT B:SAMPLE.MD` from a cold prompt — the file loads and renders but `CurFile` came back
-  empty; the browser bare-name `X:`-strip fix (committed `afbb011`) is aimed squarely at this failure
-  mode (it stops `CloseBrowser` composing `B:\b:sample.html`), so **re-test it before treating it as
-  live** · ~~**Enter in the browser "File Name:" field is a silent no-op**~~ — **fixed**, committed
-  `afbb011`; **still unverified in-guest** - the 2026-12-01 guest run used a plain File->Save on a
-  named document, which never opens the browser, so the browser path is still unexercised ·
-  **Ctrl-C does not exit** — either implement a
-  working path or fix the wrong "escape hatch" comment · **Shift+Tab reverse-walk** is ignored under
-  DOSBox (Tab-forward works) — revisit only if users complain.
-  · ~~**`WriteFileAll` reports success on a truncated write**~~ and ~~**`Integer` counters make any
-  document over 32,767 B save as an EMPTY file reporting success, and cannot be opened at all**~~ —
-  **BOTH FIXED 2026-12-01** (`e04c7cf`), verified on MS-DOS 3.3; see *File I/O - FIXED 2026-12-01* ·
-  **NEW (2026-12-01, found, deliberately NOT fixed — user's call): the quit path calls `SaveFile` and
-  ignores the result**, so a failed save on exit is still silent · **NEW: `Save` has no free-space
-  pre-flight** while export has one · **NEW: `Assign(f,'')` still binds CON inside `ReadFileAll`/
-  `WriteFileAll`** (gotcha 18) — three lines to guard, not done ·
-  **NEW candidate (not a fix): `DoSplit` pre-count + single `SetLength(FLines)`** — 652/652 native,
-  O(n²)→O(n), and it moves T1's threshold from k=16 to k=32. Land only with approval, on its own
-  merits.
-* **T20. Export progress indicator — approved in principle, gated on T1.** A `StatusMsg := 'Exporting…'`
-  plus flush is nearly free; build a real bar **only** if measurement after T1 shows a multi-second
-  phase. (Assessed: export is one pass over a document that already fits in conventional RAM, and
-  there is no measured slow phase.)
-* **T21. Deploy validation — build 21 is now the shipped build; VALIDATION STILL OPEN.** Build 20 was
-  deployed 2026-12-01 and **build 21 superseded it the same day** (see the *build 21 deploy record* —
-  guest-verified on MS-DOS 3.3, About reads build 21, export byte-identical to build 20). What remains
-  has not changed and now applies to build 21: the **two-VM full-feature
-  checklist** (needs the user to name the current agent VMs and grant a hands-off keyboard window), and
-  the user's two physical machines - **including the 64 MB DOS 6.22 box, whose reported hang is the
-  symptom never once reproduced outside the container.** Take this VM pass before further size work:
-  it also retires the `-O2 -Os` / builds 17-21 hardware debt (T6).
-* **T22. Options menu — user-deferred** (colour schemes, WYSIWYG view, undo/redo, find/replace) until
-  the bug list is clear; undo/redo depth needs a per-step RAM/perf measurement first.
-* **T23. Housekeeping:** bind `dosbox-test`'s published port 8386 to `127.0.0.1` only · add a
-  reproducible in-repo Dockerfile baseline (the COW-clone is an ad-hoc checkpoint) · copy the size-rig
-  scripts out of the throwaway container (`/root/p2/`) if the size programme continues ·
-  backlog scratch: Windows release-notes "Y2K compliant" joke.
-* **T29. DEFERRED to the VM / real-hardware phase (user order 2026-12-02): the two INT 11h equipment-word
-  adapter tests poke bits that are not the video field, and cannot be fixed in DOSBox.** Found by the
-  2026-12-02 skills review. **The documented truth** - PS/2 & PC BIOS Interface TR Apr87 (pp. 2-45 and
-  3-3, BDA 40:10), Phoenix *System BIOS for IBM PC/XT/AT*, o3one DOSREF, and the standard BDA reference
-  all agree: initial video mode is **word bits 5,4 = `AL and $30`**, encoded 00 = reserved / EGA-PGA-VGA,
-  01 = 40x25 color, 10 = 80x25 color, 11 = 80x25 mono, and **there is no "EGA present" bit anywhere in
-  the equipment word**. Our tests are elsewhere: `MonoAdapter` ([dos/markit.pas:365](<dos/markit.pas:365>))
-  tests `AH and $30` = **word bits 12-13** (reserved / internal-modem / game), and `EgaPlusAdapter`
-  ([dos/markit.pas:529](<dos/markit.pas:529>)) tests `AH and $08` = **word bit 11**, the RS-232 adapter
-  **count** MSB. **Why it has never bitten, and why a blind "fix" is dangerous:** both bits are 0 on every
-  machine measured so far, so both tests return False and detection actually rides on the *other* signals
-  (the `IBM RUNTIME CONFIG` ROM signature at F000:AA55 and the CGA CRTC `$3DA` probe) - these two are
-  documented in-code as tie-breakers only. The comments also record a **real measurement**: build 8 asked
-  a real 86Box CGA card for mode 7 (black screen) because of a bit-3 test, on a BIOS returning `AX=$006D`
-  - so the current bit choices are a deliberate scar, not carelessness. Note the in-code comment's stated
-  reason ("the parallel-printer count bits live in AL") is **itself wrong** - printer count is word bits
-  14-15 = `AH and $C0`; bit 3 is "not used" on the original PC and "serial printer attached" on the PCjr,
-  which is probably what build 8 actually hit. **Also: `AL and $30` cannot identify EGA at all** (00 means
-  EGA *or* PGA *or* VGA *or* nothing), so switching to the documented field would not by itself make
-  `EgaPlusAdapter` meaningful - it would need INT 10h AX=1A00, which real CGA BIOSes answer as
-  "unsupported" and DOSBox-X implements on every machine type (already recorded in the code comment as
-  the reason it was rejected). **Do not change either test blind.** Action for the VM/hardware phase:
-  read and record `AX` from INT 11h plus INT 10h AX=1A00 on each real adapter type (MDA/Hercules, CGA,
-  EGA, VGA) and on each 86Box machine type, then rewrite the tests against the measurements. Until then
-  `/M` and `/C` remain the documented escape hatch. **No code change made.**
-
-**The trajectory projection is obsolete and beaten: the plan projected ~172-176 KB and ~13 KB of
-DGROUP headroom; HEAD is 156,312 B with 29,494 B of headroom.** What is left is no longer a size
-programme: **T28** (export capacity), **T21** (the VM + physical-hardware pass build 21 owes, and **T29**
-- the INT 11h adapter-bit measurements - should ride along on that same pass, since neither can be
-settled in DOSBox), and **T25** (+9,120 B of correctness, user's call). New items found by the 2026-12-02 skills review are
-in that review's report and get folded in here once the user has chosen which to do.
-
+[docs/comment-practices.md](docs/comment-practices.md) is the bible for every comment in this repo: one
+sentence or a fragment, **at most two lines**, never a comment that duplicates the code, explain
+apparently-redundant code so nobody "simplifies" it away, link copied code and external references,
+measurable `TODO(scope):` markers, decorative dividers always cut.
+**Kept on purpose as multi-line:** binary-format and grammar specs — the generated `.inc` headers, the
+HTML tag grammar, the line-store layout. Those are the spec, not prose.
+**Tracker IDs live in commit messages, not comments:** `git log --grep=T28` is the issue tracker. Fixed
+bugs are git history; a comment states the rule the code still has to obey, not the story of how it got
+there.
 
 ## Permissions Log
 - 2026-11-25: **User** installed **Apple `container` 1.7.1** (signed `.pkg`, admin password);
