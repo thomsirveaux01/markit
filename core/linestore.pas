@@ -1,55 +1,25 @@
 { Line storage for the front-ends: ONE contiguous text buffer plus a per-line
-  offset index.  Replaces `Lines: array of string`.
-
-  WHY.  A dynamic array of strings costs one heap block PER LINE: the 4-byte
-  pointer in the array, a 4-byte long-string header on this target (refcount
-  Int16 at data-4, length Int16 at data-2 - NOT the 12 bytes of 32-bit targets,
-  rules.md gotcha 32), and the heap manager's own per-block overhead.  The
-  result is that the editor's memory demand is driven by the LINE COUNT, not by
-  the document size: on MS-DOS 3.3 the same 20,000-byte file opens at 250 lines,
-  exports at 2,000, and dies during LoadFile at 3,000.  Here the text is one
-  string and the index is one raw heap array, so the whole document costs its
-  own bytes plus TWO bytes per line, and nothing is allocated per line, per
-  keystroke, or per repaint.
-
-  It also takes the allocator out of the editing path: today every keystroke
-  allocates several strings (two Copies plus two concatenations in InsertChar
-  alone), which is the same heap churn that killed the export.  Here a keystroke
-  is one memmove and zero allocations.
-
-  WHAT IT COSTS, stated plainly: an edit in the middle of the document moves the
-  rest of the text, so a keystroke is O(document bytes) instead of O(line
-  bytes).  On a small document that is faster than what it replaces (no
-  allocator calls at all); on a large one it is a memmove of up to ~16 KB.
-  Measure on the target, do not assume either way.
-
+  offset index, replacing `Lines: array of string` -- that form cost a heap block
+  per line, so memory demand tracked the LINE COUNT: the same 20,000-byte file
+  opened at 250 lines on MS-DOS 3.3, exported at 2,000 and died at 3,000. Here a
+  document costs its own bytes plus two per line, and a keystroke is one memmove
+  with zero allocations.
+  THE COST: an edit in the middle moves the rest of the text, so a keystroke is
+  O(document bytes), not O(line bytes) -- up to a ~16 KB memmove. Measure on the
+  target; do not assume either way.
   LAYOUT.
     Buf      = line0 + LF + line1 + LF + ... + LF + lineN-1   (NO trailing LF)
     Start[i] = 1-based offset in Buf of the first byte of line i
     Start[N] = Length(Buf) + 2          (the sentinel)
     LineLen(i) = Start[i+1] - Start[i] - 1
-
-  THE SENTINEL IS +2, NOT +1, AND THAT IS THE WHOLE POINT.  Every line except
-  the last is followed by exactly one LF, so its length is the gap to the next
-  start MINUS that separator.  Making the sentinel Length(Buf)+2 gives the last
-  line the phantom separator it does not have, so ONE expression is correct for
-  every line - no branch, no special case, in the accessor the render loop calls
-  for every visible line on every repaint.
-
-  The buffer is LF-normalised on load, which is also what the HTML export needs,
-  so the export can hand `Buf` straight to the parser: the whole-document join it
-  used to build (one allocation of the document size, plus a copy of the
-  document, on every export) is gone.  Save re-applies the document's own
-  dominant line ending, which the store detected and counted on load.
-
-  ALLOCATION.  The index is hand-grown raw memory (GetMem), not a dynamic array,
-  for the reason rules.md records twice: a dynamic array is a MANAGED type even
-  when its elements are not, and `Lines` is exactly the shape that died on the
-  i8086 (T1).  A fixed array is not available either - the document cap is
-  32,767 bytes, so the line count can itself reach ~32,767, and an array of
-  string pointers that size cannot exist in DGROUP.  Entries are Word-sized
-  because an offset can never exceed the document, which can never exceed one
-  16-bit string: 2 bytes per line, half of what a pointer would cost. }
+  THE SENTINEL IS +2, NOT +1: it gives the last line the phantom LF the others
+  have, so one expression is correct for every line -- no branch in the accessor
+  the render loop calls for every visible line on every repaint.
+  The buffer is LF-normalised on load, so export hands Buf straight to the
+  parser instead of joining the document again; Save re-applies the dominant
+  ending counted on load. The index is hand-grown raw memory (GetMem) because a
+  dynamic array is managed even when its elements are not, and Word-sized
+  because an offset can never exceed one 16-bit string: 2 bytes per line. }
 unit linestore;
 
 {$mode objfpc}{$H+}
@@ -97,13 +67,8 @@ type
     function LinePtr(i: Integer): PChar;      { only call when LineLen(i) > 0 }
     function GetLine(i: Integer): string;
     procedure SetLine(i: Integer; const s: string);
-    { Replace delCount bytes of line i, starting at its 0-based byte offset
-      `from`, with the text in ins. This is what a keystroke is: an insertion, a
-      deletion, or a replacement inside one line. Doing it here rather than as
-      Copy + concatenate in the front-end means the edit path allocates NOTHING
-      (it is one memmove of the tail) instead of the three or four strings the
-      Copy/`+` form costs - the same per-operation allocation Batch 5 removed
-      from the engine, on a path that runs once per keystroke. }
+    { Replaces delCount bytes of line i at 0-based byte offset `from` with ins --
+      a keystroke. Done here so the edit path allocates nothing (one tail move). }
     procedure EditLine(i, from, delCount: Integer; const ins: string);
     procedure InsertLine(i: Integer; const s: string);   { i = Count appends }
     procedure DeleteLine(i: Integer);

@@ -3271,7 +3271,7 @@ begin
 end;
 
 { URI autolink: scheme ":" then chars outside 0x00-0x20 and <> then ">"; returns
-  the index of '>' or 0. Never write `{n,m}` here: braces nest comments -> warn. }
+  the index of '>' or 0. Quantifiers are in words, never braces: braces nest. }
 function TInlineParser.ScanAutolinkUri(j: Integer): Integer;
 var
   i: Integer;

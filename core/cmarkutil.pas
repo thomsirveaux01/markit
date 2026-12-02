@@ -28,18 +28,15 @@ function ValidCodePoint(code: LongInt): Boolean;
 function CodePointToUtf8(code: LongInt): string;
 function DecodeUtf8Char(const S: string; pos: Integer; out code: LongInt;
   out len: Integer): Boolean;
-{ Pointer+length twin of DecodeUtf8Char, for callers that do not keep the text
-  in a managed `string`. The string version is a thin wrapper over this one, so
-  there is exactly one body. `base` may be Nil when n = 0: every access is
-  guarded by `pos <= n`. }
+{ Pointer+length twin of DecodeUtf8Char, so the string version is a thin wrapper
+  over one body. `base` may be Nil when n = 0: every access is guarded pos <= n. }
 function DecodeUtf8CharP(base: PChar; n, pos: Integer; out code: LongInt;
   out len: Integer): Boolean;
 function CaseFold(const S: string): string;
 function NormalizeLabel(const S: string): string;
 function IsSpaceCP(cp: LongInt): Boolean;
-{ cp MUST stay LongInt. It was `Integer`, which on i8086 is 16-bit signed, and
-  the compiler then proved every range above 32,767 unreachable and deleted it -
-  see the header of core/punctsym.inc. tests/punct_test.pas is the guard. }
+{ cp MUST stay LongInt: as a 16-bit Integer on i8086 the compiler proved every
+  range above 32,767 unreachable and deleted it (tests/punct_test.pas guards it). }
 function IsPunctOrSymbolCP(cp: LongInt): Boolean;
 
 implementation
@@ -49,16 +46,6 @@ implementation
 
 { ===================== char / string helpers ===================== }
 
-{ IsSpace was REMOVED 2026-12-02, together with its only caller
-  TInlineParser.IsSpaceAt: neither was reachable from anywhere. It carried a
-  defect (it counted #146 as whitespace and omitted FF), which is why it looked
-  like a live bug - but the whitespace test the engine actually uses is
-  TInlineParser.IsSpaceCh, and that one is correct. Leaving a near-miss
-  duplicate of a live predicate in the unit is a trap: the next reader greps for
-  "is this space?", finds this one, and believes it. If a byte-level blank test
-  is ever needed again, write it as the twin of IsSpaceCP, not of IsSpaceCh -
-  they are NOT the same set (cmark_utf8proc_is_space = Zs + LF + CR + TAB + FF,
-  with no VT; IsSpaceCh additionally skips VT because it is a scanner). }
 
 function IsBlankChar(c: Char): Boolean;
 begin
@@ -69,14 +56,10 @@ function IsPunct(c: Char): Boolean;
 var
   b: Byte;
 begin
-  { Full ASCII punctuation set (CommonMark's set is a Unicode superset; the
-    high-byte range is a known v1 simplification). Ranges:
-    21-2F !"#$%&'()*+,-./  3A-3F :;<=>?  40 @  5B-60 [backslash]^_`  7B-7E openbrace|closebrace }
-  { The two brace characters are spelled out in words on purpose. A literal
-    open-brace inside a brace-delimited comment opens comment level 2, which
-    makes the compiler warn, and this file must stay warning-free: the i8086
-    build log is the instrument that FOUND the 16-bit-parameter bug in
-    punctsym.inc, so a clean log is a working diagnostic. }
+  { Full ASCII punctuation (CommonMark's set is a Unicode superset; the high-byte
+    range is a known v1 simplification): 21-2F, 3A-40, 5B-60, 7B-7E. }
+  { The two brace characters are spelled out in words: a literal open-brace
+    inside a brace-delimited comment opens comment level 2 and warns. }
   b := Ord(c);
   Result := (b in [$21..$2F]) or (b in [$3A..$3F]) or (b = $40) or
             (b in [$5B..$60]) or (b in [$7B..$7E]);
@@ -195,11 +178,8 @@ begin
   Result := True;
 end;
 
-{ The digits are generated LEAST significant first, so they go into a fixed
-  buffer and are then copied out once, reversed, into an exactly-sized result.
-  The previous version built the answer with `Result := Result + buf[i]` per
-  digit - one reallocation and one full re-copy for every digit, plus a
-  separate allocation for the sign. One allocation now. }
+{ Digits are generated least-significant-first, so they go into a fixed buffer
+  and are copied out once, reversed, into an exactly-sized result. }
 function IntToStrLocal(v: LongInt): string;
 var
   buf: array[0..20] of Char;
@@ -294,16 +274,8 @@ begin
   end;
 end;
 
-{ Decode one UTF-8 character at S[pos]; sets code and len (bytes consumed).
-  On an invalid sequence, consumes one byte and returns it as the code.
-  ⚠ THE CAST MUST BE INSIDE, NOT OUTSIDE, THE SHIFT. `LongInt((b and $0F) shl 12)`
-  shifts in the operand's own type - 16 bits on i8086 - and only converts the
-  damage afterwards, so `8 shl 12` sign-extends to $FFFF8000 and `7 shl 18` is
-  simply shifted out of existence (always 0). That decoded every code point at or
-  above U+8000 wrong on the target and turned astral characters into unrelated
-  ones, while staying perfectly correct on a 32-bit host, which is why 652/652
-  never caught it. `LongInt(b and $0F) shl 12` widens FIRST and is correct on
-  both. Same idiom the DOS clock reader already uses (dos/markit.pas). }
+{ Decodes UTF-8 at S[pos] (an invalid sequence consumes one byte, returned as the
+  code). Casts must stay INSIDE the shifts: `(b and $0F) shl 12` is 16-bit i8086. }
 function DecodeUtf8CharP(base: PChar; n, pos: Integer; out code: LongInt;
   out len: Integer): Boolean;
 var
@@ -352,13 +324,8 @@ begin
   Result := DecodeUtf8CharP(PChar(S), Length(S), pos, code, len);
 end;
 
-{ UAX#15 full case folding (cmark_utf8proc_case_fold). ASCII A-Z fold to a-z;
-  code points >= U+20000 copy through; the rest are looked up in the range
-  table (CFStart/CFInfo/CFRepl - see casefold.inc, and the header of
-  tools/gen_casefold.py for what each bit of CFInfo means and why the records
-  are LongWord). The covered sets of the records are disjoint and CFStart is
-  sorted, so the ONLY record that can contain a code point is the last one that
-  starts at or below it - one binary search, then a range test. } 
+{ UAX#15 full case folding (cmark_utf8proc_case_fold): ASCII A-Z folds to a-z,
+  code points >= U+20000 copy through, the rest come from the casefold.inc table. }
 function CaseFold(const S: string): string;
 var
   i, len, lo, hi, mid, hit, n, r: Integer;
