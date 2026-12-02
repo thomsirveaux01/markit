@@ -42,23 +42,20 @@ program memprobe;
   and the per-line overhead below are still good; the free-RAM figure is not. Use the /J
   rig for anything that sizes a buffer.
 
-  ⚠ WHY THE FIRST TWO /J RUNS LOOKED 30x SMALLER, AND WERE WRONG: IntToStr on this port
-  renders a LongInt through a SIGNED 16-BIT path. Same variable, same line, both
-  renderings: MemAvail 415,448 printed as 22,232 and 378,192 printed as -15,024; each is
-  exactly (value mod 65,536) read as signed, and the arithmetic checks out on all four
-  figures. The RTL's MemAvail/MaxAvail were CORRECT throughout - only the printing was
-  broken. It raises NO warning, so the comparison-warning gate does not catch it. Any
-  number above 32,767 must be printed with a hand-rolled decimal routine (JNum in the
-  patch, putdec here), never IntToStr.
+  ⚠ NEVER PRINT THESE FIGURES WITH IntToStr. dos/markit.pas declares its own
+  `IntToStr(n: Integer)` at line 872, and on i8086 `Integer` is 16-BIT SIGNED - so the
+  argument truncates at the call boundary and the name shadows the LongInt overload.
+  Measured with tools/vmprobes/itest.pas: 415,448 prints as 22,232, 65,536 as 0, and
+  32,768 as a lone `-` (the negate overflows, so no digits are produced at all). Use
+  JNum in the patch or putdec here - both build the digits by hand.
 
-  Other settled facts from the /J rig: the heap is NOT one 64 KB segment - 12 x 16 KB
-  (196,608 B) were held at once with no failure, and a single GetMem of 8,192 / 16,384 /
-  24,576 / 32,767 / 49,152 each succeeded with a document loaded. Chaining GetMem to
-  exhaustion is NOT a way to measure the ceiling: that loop killed the probe mid-run with
-  no further line at all, exactly the "an OOM raise cannot be delivered" family - keep
-  such loops BOUNDED and log every block as it is taken. `dos largest` reads 2,048 B
-  constantly because MARKIT keeps all conventional memory in its own DOS block and the
-  heap lives inside it, so that probe says nothing useful here. }
+  Settled by the /J rig: the heap is NOT one 64 KB segment - 12 x 16 KB (196,608 B) held
+  at once, and single blocks of 8,192 / 16,384 / 24,576 / 32,767 / 49,152 each succeeded
+  with a document loaded. Chaining GetMem to exhaustion is NOT how to find the ceiling:
+  that loop killed the probe mid-run with no further line, exactly the "an OOM raise
+  cannot be delivered" family - keep such loops BOUNDED and log each block as taken.
+  `dos largest` reads 2,048 B constantly because MARKIT keeps all conventional memory in
+  its own DOS block and the heap lives inside it, so that probe says nothing useful. }
 {$M $2000,$0}
 { H+ is NOT optional: without it `string` is a 255-byte ShortString, SetLength on
   a real document's byte count aborts, and every figure this probe prints is

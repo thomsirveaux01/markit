@@ -3,8 +3,8 @@
   dos/markit.pas, build the result in a PRIVATE container directory as MARKITD.EXE,
   run `MARKITD /J <file>` from AUTOEXEC.BAT: it logs C:\P0LOG.TXT and exits.
   Build flags identical to the test binary (-WmLarge -CX -XX -O2 -Os -Xm).
-  Two rules this rig exists because of: print every number above 32,767 with JNum and
-  never IntToStr (IntToStr truncates through a signed 16-bit path on this port), and
+  Two rules this rig exists because of: never print a figure above 32,767 with IntToStr
+  (the app's own IntToStr takes a 16-bit Integer - see JNum below and itest.pas), and
   keep any allocation loop BOUNDED with a log line per block - chaining to exhaustion
   killed an earlier version of this rig mid-run.
   Status: measured 2026-12-02 against build-22 sources; re-derive whenever
