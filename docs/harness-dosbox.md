@@ -28,7 +28,12 @@ shutdown procedure is in `rules.md`.
   `webserver_bind_address = 0.0.0.0` **and** `webserver_allow_remote = on` in `[webserver]`.
   `GET /api/v1/video/text` · `/video/frame` (**JPEG**, `FF D8 FF E0`, 720×400; `?mode=raw` = native
   framebuffer) · `GET|PUT /api/v1/memory/<seg>/<ofs>/<len>` (raw bytes, hex or decimal) ·
-  `POST /api/v1/input/type|/sequence` · `/drive/swap` · `/control/shutdown`. Swagger `/api.html`.
+  `POST /api/v1/input/type|/sequence` · `/drive/swap` · `/control/shutdown`. Swagger `/api.html`, and the
+  full endpoint list is at **`/openapi.json` at the ROOT** — `/api/v1/openapi.json` is 404. `GET /api/v1/status`
+  is the cheap liveness call (`running`, `is_booted`, `is_shell`); `/api/v1/cpu/cycles` reports the cycles in
+  force, which **must be recorded with any timing figure** because tick timings are machine-relative
+  (`dosbox-test` is `mode=modern`, `real_mode=3000`). **The port is 8386 inside the container** — 8080 answers
+  nothing. `POST /api/v1/script/load` + `/script/start` run Lua (`dosbox.type(...)`) if typed keys misbehave.
   **Token regenerated on every DOSBox start, deleted on clean shutdown** — missing token file = "not
   running", not "auth broken". The tool pipeline redacts `$(cat …/api_token)` to `***`; read it inside a
   Python helper (`open(path).read().strip()`).
@@ -36,10 +41,13 @@ shutdown procedure is in `rules.md`.
   Source media `~/Downloads/Microsoft MS-DOS 3.30 (5.25)/`. The **6.22** guest is `/dos/dos622.img`
   (83,993,600 B raw, partition at **LBA 17**), mounted `-t hdd -fs none -chs 965,10,17`, `boot -l c`;
   confirmed booting to `C:\>` and launching EDIT.COM (menu bar + Untitled box, by readback).
-- **Boot:** start stack → mount c → mount a → `boot -l c` → ~25 s → confirm with the **PNG frame**, not
-  `/video/text`. Reboot: shutdown endpoint → ~8 s → `container exec -d dosbox-test /root/start-stack.sh` →
-  token reappears in 10–40 s → re-mount → boot. Can stall at "Booting from drive C…" on the first try after
-  a fresh stack: shut down cleanly, repeat.
+- **Boot with `bash /root/bootc.sh`** — it waits for `Z:`, mounts C: with the right geometry, verifies
+  "Drive number 2 mounted", retries, and issues `boot -l c`. It is **not executable**: run it through `bash`
+  (`Permission denied` otherwise). Its closing echo names a stale test program; ignore the wording. Use
+  `boot.sh` instead when A: is wanted too. **Reboot cycle:** `POST /control/shutdown` → ~8 s → confirm no
+  non-`Z` dosbox row → `container exec -d dosbox-test /root/start-stack.sh` → token reappears in 10–40 s →
+  `bash /root/bootc.sh`. It can stall at "Booting from drive C…" on the first try after a fresh stack: shut
+  down cleanly and repeat.
 - **Helpers:** `/root/dostype.py "cmd"` (types + Enter; never hand-roll curl JSON) ·
   `/root/doskey.py <key>…` (raw keys, **no Enter** — the tool for menus; unknown names exit silently
   sending nothing; `pagedown` invalid → `pgdn`) · `/root/doslowsype.py "<text>" <cps>` (10 cps no drops,
@@ -62,9 +70,13 @@ shutdown procedure is in `rules.md`.
   matches the exec command line) — kill by PID from `ps -eo pid,stat,comm`.
 
 ## Reading the guest
-- `/video/text` and `screen.sh` **show nothing while the app runs** (it writes video memory directly); they
-  can lag 1–2 s, go blank, return garbage, 500 while wedged, or return a **previous boot**'s data. Memory
-  and video reads are untrusted; **files are the only reliable channel.**
+- `/video/text` **does** work while the app runs — re-measured 2026-12-02: it returned MARKIT's full text
+  area and its `/P` telemetry status row correctly, twice, with the app live. The old flat claim that it
+  "shows nothing while the app runs" was an over-generalisation of the real failure modes, which are
+  intermittent: it can lag 1–2 s, go blank, return garbage, 500 while wedged, or return a **previous boot**'s
+  data. `screen.sh` shares those modes. Treat both as unreliable-but-useful for a quick look; **files remain
+  the only channel to trust for a measurement**, and `vread.py` (memory read of `0xB800`) is the fallback
+  when the text endpoint is being sulky.
   `GET /api/v1/memory/0x40/0x6C/2` (BIOS tick, 18.2 ticks/s) reads live — the hang detector.
 - Better than vision: read 4000 B from `0xB800` (colour) or `0xB000` (mono) over the memory API, take every
   even byte — no GPU, no vision calls. Frame pulls via `container exec … cat f.png > local` get banner junk
@@ -77,11 +89,10 @@ shutdown procedure is in `rules.md`.
 
 ## Input
 - `POST /api/v1/input/*` returns `200 {"events_scheduled":N}` and **silently drops** keystrokes (~50% even
-  2–3 s apart); an `alt+<letter>` combo reliably wedges it into persistent **409**; a rejected keystroke is
-  lost. **Never assume a key landed** — read the BIOS keyboard-buffer head `0040:001A` before and after:
-  head advanced and tail caught up = consumed; **head frozen across retries = guest wedged**. A wedged guest
-  swallows typed commands into the hung app, so a "successful" relaunch may be the old frozen screen —
-  **reboot before every test run**.
+  2–3 s apart); a rejected keystroke is lost. **Never assume a key landed** — read the BIOS keyboard-buffer
+  head `0040:001A` before and after: head advanced and tail caught up = consumed; **head frozen across
+  retries = guest wedged**. A wedged guest swallows typed commands into the hung app, so a "successful"
+  relaunch may be the old frozen screen — **reboot before every test run**.
 - Injected keys **do** reach a running app (`esc` exits cleanly): a valid fast TUI loop with
   delivery-checked keys. A pager left open swallows the next command — clear it, re-issue. `dostype.py`
   appends Enter and can execute the highlighted menu item; `doskey.py` alone cannot tell a dropped key from
@@ -94,12 +105,16 @@ shutdown procedure is in `rules.md`.
   `home`, `end` and `f1` were each confirmed by rendered effect in EDIT.COM, not just by the API reply.
   The old line "only `/input/type` works, so F10 / Tab / Backspace cannot be verified at all" was wrong
   about the endpoint and is deleted. `[MEAS 2026-12-02, dos622-test]`
-- **Modifiers are constructible but UNTESTED.** `doskey.py` builds `shift+tab`, `ctrl+c`, `alt+x` by
-  pressing `KBD_leftshift` / `KBD_leftctrl` / `KBD_leftalt` around the key and releasing after it, so the
-  sequence endpoint can express them — a capability, not a result. None of the three has been confirmed to
-  reach a guest, and `Alt+<letter>` has historically wedged DOSBox into a persistent **409**. A test that
-  appears to do nothing still proves nothing; plain-text typing remains a good "is it wedged" smoke test.
-  `[MEAS 2026-12-02]`
+- **Modifiers work, and `Alt+<letter>` does NOT wedge DOSBox — the old claim was false.** Measured
+  2026-12-02 with `tools/vmprobes/keydump.pas` (`dosbox-test`, DOS 3.30), 21 sent / 20 logged: `Shift+Tab`
+  = `AL $00`, scan `$0F`, `f17 $02` · Shift+arrows/Home/End = `AL $00`, scans `48/50/4B/4D/47/4F` ·
+  Ctrl+Z/Y/X/C/V = `$1A/$19/$18/$03/$16`, `f17 $04` · `Alt+letter` = `AL $00` + letter scan, `f17 $08`,
+  **7/7 delivered**. **13 Alt sends, every one HTTP 200, MARKIT alive throughout.** So selection keys, the
+  clipboard/undo bindings and the menu contract are all **container-testable**; VM-only is re-confirming the
+  encodings on a real BIOS. ⚠ `Ctrl+Ins` read `f17 $84` *before* `Intr()` and `$02` *after*, so an extended
+  key that carries a modifier can lose it if sampled after — keep `Ctrl+Ins`/`Shift+Del` as secondary
+  aliases. Fallback if injection ever does fail: poke `0040:17` and write `(AL,scan)` pairs into the BIOS
+  ring at `0040:1E`, bumping the tail at `0040:1C`.
 - **`ks.py` "DELIVERED" does NOT mean the key did anything.** The check is the BIOS keyboard-buffer
   head/tail, so it proves only that a scan code entered the buffer and left it — not that the app acted.
   Measured in EDIT: `f2`, and `f10` followed by `enter`, each reported `DELIVERED (head 20->22, tail 22)`

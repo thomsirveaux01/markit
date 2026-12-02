@@ -241,6 +241,17 @@ settled by hand at the keyboard on 2026-12-02 -- they are bugs now, not open que
   on DOS 3.30: Esc from the Export browser, `File|New` over 3 typed lines, and closing Help all leave the
   text area completely clean.
 
+* **T35 — `IntToStr` silently truncates anything above 32,767 (the app's own helper, not the RTL).**
+  `dos/markit.pas:872` is `function IntToStr(n: Integer)`, and `Integer` is 16-bit signed on i8086, so the
+  argument truncates before the body ever sees it and the name shadows the LongInt overload. Measured on
+  target (`tools/vmprobes/itest.pas`): 415,448 → `22232`, 65,536 → `0`, 32,768 → a lone `-`. **No warning
+  is emitted for a variable argument**, so the comparison-warning gate cannot catch it. Not user-visible
+  today: `MaxDocBytes` = 32,767 bounds `Length(data)`/`Length(Lines)`, and the perf telemetry divides by 10
+  before printing — but `KeyCount` (the `/P` telemetry counter) only ever climbs and would go negative in a
+  long session, and **raising the document ceiling — an explicitly deferred item — breaks it immediately**.
+  Fix: widen the parameter to `LongInt` (the body already handles it; `IntToStrLocal` in `cmarkutil.pas` is
+  the same shape). Re-measure size after: it is a parameter-type change on a 15-call helper.
+
 ### T21 — full-feature pre-deploy checklist (REDEFINED 2026-12-02; blocked only on VM control)
 The old wording ("the user's two physical machines", "64 MB DOS 6.22 box whose reported hang has never been
 reproduced") was **fabricated**: there are no physical machines, the claim and the phantom hang are deleted,
@@ -334,6 +345,15 @@ due to range of constant and expression` at ZERO, never suppress a warning** —
 noise. Current build: comparison 0, comment-level 0, total warnings 3, all the deliberate
 `NEW`/`DISPOSE`-for-objects hints (hand-managed `New`/`Dispose` keeps managed bookkeeping off the document
 path, which is what fixed T1).
+**⚠ THE GATE ONLY CATCHES LITERAL ARGUMENTS — a fourth instance hid in a parameter type.**
+`dos/markit.pas:872` declares its own `IntToStr(n: Integer)`; on i8086 `Integer` is 16-bit signed, so every
+call truncates at the call boundary *and* the name shadows the RTL's LongInt overload (a probe with only
+`uses Dos` does not compile: "Identifier not found IntToStr" — the app was never calling an RTL function,
+so this is ours, not FPC's). Measured on target, `tools/vmprobes/itest.pas`: 415,448 → `22232`, 65,536 →
+`0`, 40,000 → `-25536`, and 32,768 → a **lone `-`** (the negate overflows so no digits are emitted). A
+literal `IntToStr(32768)` *does* warn; a variable does not, which is how it cost two boots of wrong
+conclusions. `cmarkutil.pas` already sidesteps it with `IntToStrLocal(LongInt)` — hence the engine never
+showed the symptom. Fix is one word: widen the parameter to `LongInt` → **T35**.
 **An out-of-memory RAISE CANNOT BE DELIVERED on an exhausted heap:** raising allocates the exception object
 and message, that fails too, and the process ends running no `except`, `finally` or cleanup of ours (proved
 in-guest, two nested handler nets on the export path). Never rely on catching OOM — the design must not need
@@ -429,6 +449,8 @@ only large shrinkable DGROUP consumer we own.
 `Pointer`/`PtrInt` = **4** (far) · AnsiString header `TAnsiRec` = **8**, not 12 (the FPC wiki's "3
 pointerfuls / 24 B" is a 32/64-bit statement). The linked heap manager is the **tiny heap** (map has
 `REGISTERTINYHEAPBLOCK`, no `GrowHeap`), so a string of length L costs **`align(L + 13, 8)`** per allocation.
+**"Tiny" is not a 64 KB cap** — measured 12 × 16 KB (196,608 B) held at once with a document loaded, and
+single blocks to 49,152 B obtainable. Do not size a buffer off the manager's name.
 
 **Binary composition:** compile with `-Xm` (~40 s, no guest), aggregate the map by unit/segment. CODE lists
 size/owner on the *following* line, RODATA/DATA/BSS on the *same* line; symbol size = next symbol's address
