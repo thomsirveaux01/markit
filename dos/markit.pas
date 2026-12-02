@@ -127,6 +127,12 @@ var
     line: an overlay's pixels there, or a deleted last line, would never be
     cleared. This flag blanks that tail - T34. }
   TailDirty: Boolean = True;
+  { Selection: an anchor (SelLine,SelCol) plus the cursor, drawn inverse, never a copy; offsets are
+    BYTES, the unit CurCol uses. SelPaint* = rows shaded on screen, which is what SelRepaint un-shades. }
+  SelOn: Boolean;
+  SelLine, SelCol: Integer;
+  SelPainted: Boolean;
+  SelPaintLo, SelPaintHi: Integer;
   LastVScroll, LastHScroll: Integer;
   LastCurC, LastCurR: Integer;    { hardware cursor position, -1 = unknown }
   PrevInMenu, PrevOverlay: Boolean;
@@ -734,6 +740,13 @@ begin
   Result := (KeyFlags and $08) <> 0;
 end;
 
+function ShiftHeld: Boolean;
+begin
+  { 0040:0017 bits 0-1 = right/left shift. Reliable for Shift+motion (measured $02
+    in all six); Shift+Tab is matched on its scan code instead, see T31. }
+  Result := (KeyFlags and $03) <> 0;
+end;
+
 { Buffer/files are UTF-8, screen CP437: display converts on read, keyboard on
   insert, save/export unchanged. CurCol/HScroll stay byte offsets into a line. }
 const
@@ -1054,8 +1067,11 @@ begin
   TailDirty := True;   { MarkAllDirty cannot reach the tail rows - see T34 }
 end;
 
+procedure SelClear; forward;   { NewDoc and LoadFile must not leave the anchor dangling }
+
 procedure NewDoc;
 begin
+  SelClear;
   EditIdx := -1;
   MaxLenCache := -1;
   Inc(DocRev);
@@ -1246,6 +1262,130 @@ begin
   Inc(CurLine, visH);
   if CurLine > High(Lines) then CurLine := High(Lines);
   if CurCol > Length(Lines[CurLine]) then CurCol := Length(Lines[CurLine]);
+end;
+
+{ The selection is a range, not a copy: an anchor and the cursor, rendered inverse.
+  Both ends come from the Move* code, which clamps them, so nothing here re-derives. }
+
+procedure SelNorm(out loLine, loCol, hiLine, hiCol: Integer);
+begin
+  if (SelLine < CurLine) or ((SelLine = CurLine) and (SelCol <= CurCol)) then
+  begin
+    loLine := SelLine; loCol := SelCol;
+    hiLine := CurLine; hiCol := CurCol;
+  end
+  else
+  begin
+    loLine := CurLine; loCol := CurCol;
+    hiLine := SelLine; hiCol := SelCol;
+  end;
+end;
+
+{ Document rows that can hold a selected cell. lo > hi means no selection. }
+procedure SelRowRange(out lo, hi: Integer);
+var loLine, loCol, hiLine, hiCol: Integer;
+begin
+  lo := 1; hi := 0;
+  if not SelOn then Exit;
+  SelNorm(loLine, loCol, hiLine, hiCol);
+  if (loLine = hiLine) and (loCol = hiCol) then Exit;
+  lo := loLine; hi := hiLine;
+end;
+
+{ Bytes [lo,hi) of display row j that are selected, or an empty span. Normalises per call
+  instead of caching a span, so no cursor move can leave a stale one behind. }
+procedure SelSpanFor(j, lineLen: Integer; out lo, hi: Integer);
+var loLine, loCol, hiLine, hiCol: Integer;
+begin
+  lo := 0; hi := 0;
+  if not SelOn then Exit;
+  SelNorm(loLine, loCol, hiLine, hiCol);
+  if (j < loLine) or (j > hiLine) then Exit;
+  if loLine = hiLine then
+  begin
+    lo := loCol; hi := hiCol;          { both ends on this row, already in order }
+  end
+  else if j = loLine then
+  begin
+    lo := loCol; hi := lineLen;
+  end
+  else if j = hiLine then
+  begin
+    lo := 0; hi := hiCol;
+  end
+  else
+  begin
+    lo := 0; hi := lineLen;             { a whole row in the middle }
+  end;
+  if lo > lineLen then lo := lineLen;
+  if hi > lineLen then hi := lineLen;
+end;
+
+{ Dirty the UNION of painted-before and painted-now: clearing has an empty new range and
+  still must repaint what it shaded, so guarding on the new range leaves stale inverse. }
+procedure SelRepaint;
+var nlo, nhi, lo, hi, i: Integer;
+begin
+  SelRowRange(nlo, nhi);
+  lo := nlo; hi := nhi;
+  if SelPainted then
+  begin
+    if SelPaintLo < lo then lo := SelPaintLo;
+    if SelPaintHi > hi then hi := SelPaintHi;
+  end;
+  if lo <= hi then
+  begin
+    if hi > High(LineDirty) then hi := High(LineDirty);
+    for i := lo to hi do LineDirty[i] := True;
+  end;
+  SelPainted := nlo <= nhi;
+  if SelPainted then
+  begin
+    SelPaintLo := nlo;
+    SelPaintHi := nhi;
+  end;
+end;
+
+procedure SelAnchor;
+begin
+  if not SelOn then
+  begin
+    SelOn   := True;
+    SelLine := CurLine;
+    SelCol  := CurCol;
+  end;
+end;
+
+procedure SelClear;
+begin
+  if not (SelOn or SelPainted) then Exit;
+  SelOn := False;
+  SelRepaint;
+end;
+
+const
+  MV_UP = 0; MV_DOWN = 1; MV_LEFT = 2; MV_RIGHT = 3;
+  MV_HOME = 4; MV_END = 5; MV_PGUP = 6; MV_PGDN = 7;
+
+{ Shift held: anchor if needed, move, and collapse if the cursor lands back on the
+  anchor. Plain motion drops the selection before moving. }
+procedure MoveSel(extend: Boolean; which: Byte);
+begin
+  if extend then SelAnchor
+  else SelClear;
+  case which of
+    MV_UP:    MoveUp;
+    MV_DOWN:  MoveDown;
+    MV_LEFT:  MoveLeft;
+    MV_RIGHT: MoveRight;
+    MV_HOME:  MoveHome;
+    MV_END:   MoveEnd;
+    MV_PGUP:  MovePgUp;
+    MV_PGDN:  MovePgDn;
+  end;
+  if extend and SelOn and (SelLine = CurLine) and (SelCol = CurCol) then
+    SelOn := False;   { met again at the anchor: nothing to paint }
+  SelRepaint;
 end;
 
 procedure UpdateScroll;
@@ -1547,6 +1687,7 @@ begin
     RenderAll;
     Exit;
   end;
+  SelClear;
   EditIdx := -1;
   MaxLenCache := -1;
   { Count the lines first and size both arrays once: nlines is exact (breaks + 1, always >= 1).
@@ -2414,6 +2555,8 @@ var
   line: string;
   visH, visW: Integer;
   ch, oem: Byte;
+  selLo, selHi: Integer;
+  attr: Byte;
 begin
   { UTF-8 buffer, one CP437 screen cell per character (ASCII fast path);
     HScroll is a byte offset snapped to a character start per line. }
@@ -2435,12 +2578,17 @@ begin
     if j < Length(Lines) then
     begin
       line := Lines[j];
+      SelSpanFor(j, Length(line), selLo, selHi);
       b := HScroll + 1;
       while (b > 1) and (b <= Length(line)) and IsCont(Ord(line[b])) do Dec(b);
       cell := 0;
       vcol := VCols(line, b - 1);   { TABs before the window shift every column }
       while (b <= Length(line)) and (cell < visW) do
       begin
+        { b is 1-based, the span is 0-based: a cell belongs to the selection when its
+          FIRST byte does, so a TAB shades every cell it expands into }
+        if (b - 1 >= selLo) and (b - 1 < selHi) then attr := AT_INV
+        else attr := AT_TEXT;
         ch := Ord(line[b]);
         if ch = 9 then
         begin
@@ -2451,7 +2599,7 @@ begin
             if cell < visW then
             begin
               Shadow[base + cell].Ch   := 9;
-              Shadow[base + cell].Attr := AT_TEXT;
+              Shadow[base + cell].Attr := attr;
               Inc(cell);
             end;
             Inc(vcol);
@@ -2464,7 +2612,7 @@ begin
           while (pad > 0) and (cell < visW) do
           begin
             Shadow[base + cell].Ch   := 32;
-            Shadow[base + cell].Attr := AT_TEXT;
+            Shadow[base + cell].Attr := attr;
             Inc(cell); Dec(pad); Inc(vcol);
           end;
           Inc(vcol, pad);
@@ -2476,7 +2624,7 @@ begin
         else
         begin oem := OemFromCp(Utf8CpAt(line, b)); n := Utf8CharLen(ch); end;
         Shadow[base + cell].Ch   := oem;
-        Shadow[base + cell].Attr := AT_TEXT;
+        Shadow[base + cell].Attr := attr;
         Inc(cell);
         Inc(vcol);
         Inc(b, n);
@@ -3232,14 +3380,16 @@ begin
   if IsExtKey then
   begin
     case KeyScan of
-      $48: MoveUp;
-      $50: MoveDown;
-      $4B: MoveLeft;
-      $4D: MoveRight;
-      $47: MoveHome;
-      $4F: MoveEnd;
-      $49: MovePgUp;
-      $51: MovePgDn;
+      { Shift+motion extends the selection, plain motion drops it. Encodings measured
+        with keydump on DOS 3.30: AL=$00, scans 48/50/4B/4D/47/4F, 0040:17=$02. }
+      $48: MoveSel(ShiftHeld, MV_UP);
+      $50: MoveSel(ShiftHeld, MV_DOWN);
+      $4B: MoveSel(ShiftHeld, MV_LEFT);
+      $4D: MoveSel(ShiftHeld, MV_RIGHT);
+      $47: MoveSel(ShiftHeld, MV_HOME);
+      $4F: MoveSel(ShiftHeld, MV_END);
+      $49: MoveSel(ShiftHeld, MV_PGUP);
+      $51: MoveSel(ShiftHeld, MV_PGDN);
       $53: DoDelete;
       $44: begin InMenuBar := True; MenuSel := 0; SubOpen := False; end;  { F10 }
       KEY_ALTARM: begin InMenuBar := True; MenuSel := 0; SubOpen := False; end;  { bare Alt (EDIT) }
@@ -3259,14 +3409,18 @@ begin
   else
   begin
     case KeyCh of
-      { Esc is deliberately unbound here: it backs out of menus and dialogs and
-        must never quit the editor. Exit is File|Exit, which calls HandleEsc. }
-      #13: InsertNewline;
-      #8:  DoBackspace;
-      #9:  InsertChar(#9);   { real TAB byte: the renderer expands it, Backspace deletes it }
+      { Esc must never quit the editor (exit is File|Exit -> HandleEsc); here its only job
+        is to drop the selection. }
+      #$1B: SelClear;
+      { Typing does NOT yet replace the selection - that is Phase 3. Clearing first
+        keeps the shading from sitting on a range the text has moved under. }
+      #13: begin SelClear; InsertNewline; end;
+      #8:  begin SelClear; DoBackspace; end;
+      #9:  begin SelClear; InsertChar(#9); end;  { real TAB byte: renderer expands, Backspace deletes }
     else
       if (KeyCh >= #32) and (KeyCh <> #127) then
       begin
+        SelClear;
         if KeyCh < #128 then InsertChar(KeyCh)
         else InsertChar(OemToUtf8(Ord(KeyCh)));  { CP437 extended key -> UTF-8 }
       end;
