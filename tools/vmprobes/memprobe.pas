@@ -54,8 +54,15 @@ program memprobe;
   with a document loaded. Chaining GetMem to exhaustion is NOT how to find the ceiling:
   that loop killed the probe mid-run with no further line, exactly the "an OOM raise
   cannot be delivered" family - keep such loops BOUNDED and log each block as taken.
-  `dos largest` reads 2,048 B constantly because MARKIT keeps all conventional memory in
-  its own DOS block and the heap lives inside it, so that probe says nothing useful. }
+  ⛔ THE RIG'S TWO `dos ...` COLUMNS ARE GARBAGE - DO NOT QUOTE THEM. They were written from
+  memory instead of from `msdos-programming`, and the DOS 3.3 book says what Function 48H
+  returns on failure is the largest available block **in BX**, with AX carrying only the
+  error code (7 or 8); the rig read AX and multiplied by 16. Worse, it asked with BX=0, and
+  a zero-paragraph request is *satisfiable*, so AX there is a segment address of a block
+  the probe allocated and never freed - not a size at all. Same mistake in the `own_block`
+  column (Function 4Ah also answers in BX). **No Phase 0 conclusion rests on either
+  column** - they rest on MemAvail/MaxAvail and on the GetMem results. A correct version
+  must request an impossible size and read **BX**. }
 {$M $2000,$0}
 { H+ is NOT optional: without it `string` is a 255-byte ShortString, SetLength on
   a real document's byte count aborts, and every figure this probe prints is

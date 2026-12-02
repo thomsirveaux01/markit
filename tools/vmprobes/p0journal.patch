@@ -7,6 +7,10 @@
   (the app's own IntToStr takes a 16-bit Integer - see JNum below and itest.pas), and
   keep any allocation loop BOUNDED with a log line per block - chaining to exhaustion
   killed an earlier version of this rig mid-run.
+  KNOWN DEFECT, left in place as the specimen: JParaStr reads AX where DOS 3.3 answers
+  in BX, and one of its two calls asks with BX=0, which is a satisfiable request and so
+  ALLOCATES a block the rig never frees. Both "dos ..." columns are therefore garbage -
+  delete them rather than trust them. Full explanation in memprobe.pas, same directory.
   Status: measured 2026-12-02 against build-22 sources; re-derive whenever
   dos/markit.pas moves, it is a context diff and will not apply cleanly for long.
   The numbers it produced are recorded in the header of memprobe.pas, same directory. }

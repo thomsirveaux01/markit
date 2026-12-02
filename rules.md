@@ -247,10 +247,16 @@ settled by hand at the keyboard on 2026-12-02 -- they are bugs now, not open que
   target (`tools/vmprobes/itest.pas`): 415,448 → `22232`, 65,536 → `0`, 32,768 → a lone `-`. **No warning
   is emitted for a variable argument**, so the comparison-warning gate cannot catch it. Not user-visible
   today: `MaxDocBytes` = 32,767 bounds `Length(data)`/`Length(Lines)`, and the perf telemetry divides by 10
-  before printing — but `KeyCount` (the `/P` telemetry counter) only ever climbs and would go negative in a
-  long session, and **raising the document ceiling — an explicitly deferred item — breaks it immediately**.
-  Fix: widen the parameter to `LongInt` (the body already handles it; `IntToStrLocal` in `cmarkutil.pas` is
-  the same shape). Re-measure size after: it is a parameter-type change on a 15-call helper.
+  before printing — but `KeyCount` (the `/P` telemetry counter, declared `LongInt`) only ever climbs and
+  would go negative in a long session, and **raising the document ceiling — an explicitly deferred item —
+  breaks it immediately**.
+  **Do NOT blanket-widen the parameter to `LongInt`** — `LongInt` arithmetic is **emulated** on the 8086
+  (`fpc-dos` skill, measured: narrowing a hot path was +64 B smaller), so widening all 15 call sites buys
+  emulated 32-bit maths for `APP_BUILD`, `TabStop`, `AltSeen`, `FileErrCode` and the divide-by-10 telemetry
+  args, none of which can overflow. **Fix only the three sites that can exceed 32,767** — `Length(data)`
+  (:1571), `Length(Lines)` (:1573), `KeyCount` (:2597) — routing them to `cmarkutil.IntToStrLocal(LongInt)`,
+  which the link map confirms is **already in the binary**, so the targeted fix is near-cost-free. Leave
+  `IntToStr(Integer)` for the rest. Re-measure size either way; that is the only way to know.
 
 ### T21 — full-feature pre-deploy checklist (REDEFINED 2026-12-02; blocked only on VM control)
 The old wording ("the user's two physical machines", "64 MB DOS 6.22 box whose reported hang has never been
