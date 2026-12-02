@@ -108,6 +108,31 @@ immediately before a deploy**.
    **app from floppy ~14 s** (don't screenshot before ~12 s or you'll conclude it hung); a `/B` bench run
    ~60 s.
 
+## Image budget: the engine caps a request at 64 images
+
+Every `view_images` result stays in the conversation for the rest of the session and is re-sent
+on every request; deleting the PNGs frees nothing, and compaction is not known to drop them.
+Hitting the cap kills the session mid-pass, so images are a budget -- count them with
+`tools/vmprobes/imgbudget.sh` (log in the scratchpad, warns at 40 of 64).
+
+* **Read a screen as TEXT, not pixels:** `ocr <big.png>` (`tools/vmprobes/ocr.swift`, Vision,
+  language correction OFF -- with it on, Vision "corrects" DOS punctuation away).
+* **OCR is NOT the pre-Enter echo check.** Measured on real captures: a full 10-file `dir a:`
+  listing came back exact including the volume serial and the free-bytes line, but `C:\>ver`
+  read as `C:\ver`, a staged `dir a:` echo read as `dir ai_`, and `SAMPLE2` as `SAMPLEZ`. It
+  drops punctuation and cannot see the cursor, so it cannot prove a command line is exact.
+* **Pack screens into one image:** `mont out.png label=path …` (`tools/vmprobes/mont.swift`).
+  Four full 80×25 screens at 1100×760 cells read fine in a single view. View montages at
+  quality medium/high -- `quality: "low"` thumbnails a canvas that size into grey blocks.
+* **The loop that spends ~1 image per 4 commands:** stage the command on up to four VMs
+  without Enter → capture each → `mont` the four prompt lines → view that ONE image and read
+  all four echoes back → Enter → read the results with `ocr` (0 images).
+* **Pixels stay mandatory** for what OCR cannot see: colour, intensity, inverse video, blink
+  and cursor position -- i.e. every adapter/attribute rendering judgement, which is the whole
+  point of Batch 9. Budget those views; spend nothing else on pixels.
+* Rotate a **fresh session per Batch 9 sub-phase** rather than one long session; the budget
+  cannot be reclaimed inside a session.
+
 ## Measuring free RAM with the app loaded
 DOS 3.3 is single-tasking, so put the probe **inside a test-only copy of the app**: capture
 `MemAvail`/`MaxAvail` into globals at the points of interest (first line of `main`, after load, at peak),
