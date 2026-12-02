@@ -101,7 +101,7 @@ var
 
   InMenu:    Boolean;  { dropdown open }
   InMenuBar: Boolean;  { menu bar active, no dropdown (EDIT-style Alt state) }
-  MenuSel:  Integer;   { 0 = File, 1 = Options, 2 = Help }
+  MenuSel:  Integer;   { index into MenuDefs: File, Edit, Options, Help }
   MenuItem: Integer;
   SubOpen:  Boolean;   { submenu flyout open, to the right of MenuItem }
   SubItem:  Integer;   { cursor inside that flyout -- deliberately NOT the committed
@@ -184,24 +184,52 @@ var
   FileErrKind: Byte;    { why the last Open/Save failed - one of the FIO_* below }
   FileErrCode: Integer; { raw IOResult code, when the failure was an I/O error }
 
+type
+  { One row per top-level menu. Items live in the flat MenuTxt/MenuDescs/MenuHot tables at
+    Start..Start+Count-1, so a new menu is table data, not another selector chain. Read these
+    fields in place -- never copy the record, it owns a managed string. }
+  TMenuDef = record
+    Title: string;       { bar caption }
+    Start: Integer;      { first item in the flat tables }
+    Count: Integer;
+    Width: Integer;      { popdown width in columns }
+    RightAlign: Boolean; { pinned to the right edge of the bar (Help) }
+    ShowKeys: Boolean;   { right-align each item's hotkey letter in the popdown }
+  end;
+
 const
-  FileItems: array[0..5] of string =
-    ('New', 'Open...', 'Save', 'Save As...', 'Export HTML...', 'Exit');
-  FileDescs: array[0..5] of string =
+  MENU_FILE = 0; MENU_EDIT = 1; MENU_OPTIONS = 2; MENU_HELP = 3;
+
+  MenuDefs: array[0..3] of TMenuDef = (
+    (Title: 'File';    Start: 0;  Count: 6; Width: 18; RightAlign: False; ShowKeys: False),
+    (Title: 'Edit';    Start: 6;  Count: 5; Width: 18; RightAlign: False; ShowKeys: True),
+    (Title: 'Options'; Start: 11; Count: 1; Width: 20; RightAlign: False; ShowKeys: False),
+    (Title: 'Help';    Start: 12; Count: 2; Width: 18; RightAlign: True;  ShowKeys: False));
+
+  MenuTxt: array[0..13] of string =
+    ('New', 'Open...', 'Save', 'Save As...', 'Export HTML...', 'Exit',
+     'Undo', 'Redo', 'Cut', 'Copy', 'Paste',
+     'Tabs',
+     'Help', 'About...');
+  MenuDescs: array[0..13] of string =
     ('Removes currently loaded file from memory',
      'Opens an existing file',
      'Saves the current file',
      'Saves the current file under a new name',
      'Exports the document as an HTML file',
-     'Exits the program');
-  FileHots: array[0..5] of Char = ('N','O','S','A','E','X');
-  HelpItems: array[0..1] of string = ('Help', 'About...');
-  HelpDescs: array[0..1] of string = ('Shows the help screen', 'About this program');
-  HelpHots:  array[0..1] of Char = ('H','A');
-  { 'Tabs' is a flyout, not a command: DrawPopdown appends the live " (N)" value. }
-  OptionsItems: array[0..0] of string = ('Tabs');
-  OptionsDescs: array[0..0] of string = ('Sets the tab stop used to display and insert tabs');
-  OptionsHots:  array[0..0] of Char = ('T');
+     'Exits the program',
+     'Undoes the last change',
+     'Redoes the last undone change',
+     'Deletes the selection and places it on the clipboard',
+     'Copies the selection to the clipboard',
+     'Inserts the clipboard at the cursor',
+     'Sets the tab stop used to display and insert tabs',
+     'Shows the help screen',
+     'About this program');
+  { Hotkeys are scoped to their own menu, so File's 'X' (Exit) and Edit's 'X' (Cut)
+    coexist -- only the menu LETTERS are global. }
+  MenuHot: array[0..13] of Char =
+    ('N','O','S','A','E','X', 'U','R','X','C','V', 'T', 'H','A');
   { FreeDOS Edit's list: raw tabs, then four widths. Name and value in one string so
     the flyout is one PutStr per row. 0 means no expansion: the tab draws as one cell
     holding the CP437 tab glyph, exactly as FreeDOS Edit shows it. }
@@ -379,7 +407,10 @@ begin
 end;
 
 { The one definition of the video buffer + three attribute bytes, so mono/color paths cannot drift.
-  MDA has no dim (IBM decodes only 4 mono patterns; $04 is not one), so mono AT_DIM is a substitute. }
+  AT_DIM is dim ON AN AT_INV FIELD -- the only surface it is ever drawn on -- so it is $78 (bright
+  background + foreground intensity) on BOTH paths: a documented dim on mono (dark-on-bright) and
+  dark-gray-on-gray on colour. It is NOT valid on the black page background, where mono cannot dim
+  at all. $78 is documented and hardware-confirmed but unmeasured in our VM: ATTRSWATCH, rules.md. }
 procedure SetTextPalette(mono: Boolean);
 begin
   IsMono := mono;
@@ -387,13 +418,13 @@ begin
   begin
     AT_TEXT := $07;  { IBM-documented: white character, black background }
     AT_INV  := $70;  { IBM-documented: reverse video, blink bit CLEAR }
-    AT_DIM  := $04;  { NOT documented - see above; mono has no dim }
+    AT_DIM  := $78;  { reverse video + foreground intensity: dark on bright }
   end
   else
   begin
     AT_TEXT := $07;  { white on black }
     AT_INV  := $70;  { black on white }
-    AT_DIM  := $08;  { dark gray on black (foreground = intensity bit only) }
+    AT_DIM  := $78;  { dark gray foreground on the light-gray field }
   end;
 end;
 
@@ -2257,24 +2288,30 @@ begin
     BeginBrowser(3, ChangeExt(CurFile, '.htm'));
 end;
 
-{ MenuSel order is File, Options, Help; the bar draws left to right in that order
+{ MenuSel order is File, Edit, Options, Help; the bar draws left to right in that order
   and Left/Right wrap across MenuCountMenus. }
 const
-  MenuCountMenus = 3;
+  MenuCountMenus = 4;
 
 { Item count per menu. }
 function MenuCount(sel: Integer): Integer;
 begin
-  if sel = 0 then Result := 6
-  else if sel = 1 then Result := 1
-  else Result := 2;
+  Result := MenuDefs[sel].Count;
 end;
 
 { Only Options > Tabs owns a flyout for now. The marker and the key handling both
   ask this instead of assuming, so a second one later is a table change. }
 function MenuHasFlyout(sel, idx: Integer): Boolean;
 begin
-  Result := (sel = 1) and (idx = 0);
+  Result := (sel = MENU_OPTIONS) and (idx = 0);
+end;
+
+{ The Edit menu is a shell: no clipboard and no undo stack exist yet (T33), so its items are
+  drawn and navigable but run nothing. A disabled item still highlights when selected -- dimming
+  it then too would hide the cursor -- so only an UNSELECTED disabled item draws dim. }
+function MenuIsEnabled(sel, idx: Integer): Boolean;
+begin
+  Result := sel <> MENU_EDIT;
 end;
 
 { Index of the committed TabStop in TabPick, so the flyout opens with the cursor on
@@ -2301,23 +2338,39 @@ begin
   MarkAllDirty;
 end;
 
+{ Left column of menu i's caption: captions pack from column 1 with a one-column gap, and a
+  RightAlign menu pins to the right edge. Recomputed per call (four iterations) so there is no
+  cached layout to invalidate when a title changes. }
+function MenuBarCol(i: Integer): Integer;
+var k, col: Integer;
+begin
+  if MenuDefs[i].RightAlign then
+    Exit(COLS - Length(MenuDefs[i].Title) - 2);
+  col := 1;
+  for k := 0 to i - 1 do
+    Inc(col, Length(MenuDefs[k].Title) + 3);   { ' Title ' plus one blank column }
+  Result := col;
+end;
+
 procedure DrawMenuBar;
-var sel: Boolean;
+var
+  i, col: Integer;
+  armed: Boolean;
+  cap: string;
 begin
   FillRect(1, MENU_ROW, COLS, MENU_ROW, 32, AT_INV);
-  sel := InMenu or InMenuBar;
-  if sel and (MenuSel = 0) then
-    PutStr(1, MENU_ROW, ' File ', AT_TEXT)
-  else
-    PutStr(1, MENU_ROW, ' File ', AT_INV);
-  if sel and (MenuSel = 1) then
-    PutStr(8, MENU_ROW, ' Options ', AT_TEXT)
-  else
-    PutStr(8, MENU_ROW, ' Options ', AT_INV);
-  if sel and (MenuSel = 2) then
-    PutStr(COLS-6, MENU_ROW, ' Help ', AT_TEXT)
-  else
-    PutStr(COLS-6, MENU_ROW, ' Help ', AT_INV);
+  armed := InMenu or InMenuBar;
+  for i := 0 to MenuCountMenus - 1 do
+  begin
+    { Two appends, not a 3-operand concat (keeps the multi-concat helper unlinked). }
+    cap := ' ';
+    cap := cap + MenuDefs[i].Title;
+    cap := cap + ' ';
+    col := MenuBarCol(i);
+    if col + Length(cap) - 1 > COLS then col := COLS - Length(cap) + 1;
+    if armed and (MenuSel = i) then PutStr(col, MENU_ROW, cap, AT_TEXT)
+    else PutStr(col, MENU_ROW, cap, AT_INV);
+  end;
 end;
 
 procedure DrawTitleBar;
@@ -2559,9 +2612,10 @@ begin
     { EDIT behavior: the status line describes the highlighted item; a flyout
       describes its cursor instead, since that is what Enter would commit }
     if SubOpen then desc := 'Enter selects, Esc goes back'
-    else if MenuSel = 0 then desc := FileDescs[MenuItem]
-    else if MenuSel = 1 then desc := OptionsDescs[MenuItem]
-    else desc := HelpDescs[MenuItem];
+    { A disabled item says so HERE: while a menu is open the status row shows the item
+      description, not StatusMsg, so a message set in ExecuteMenuItem is never drawn. }
+    else if not MenuIsEnabled(MenuSel, MenuItem) then desc := 'Not available yet'
+    else desc := MenuDescs[MenuDefs[MenuSel].Start + MenuItem];
     PutStr(2, STATUS_ROW, desc, AT_INV);
     right := FormatPos;
     PutStr(COLS - Length(right) + 1, STATUS_ROW, right, AT_INV);
@@ -2652,44 +2706,39 @@ end;
 
 procedure DrawPopdown;
 var
-  items: array of string;
-  left, top: Integer;
-  w, h: Integer;
-  i: Integer;
+  left, top, w, h, i, idx: Integer;
+  attr: Byte;
+  lab, ks: string;
 begin
-  if MenuSel = 0 then
-  begin
-    SetLength(items, 6);
-    for i := 0 to 5 do items[i] := FileItems[i];
-    left := 1;   w := 18;
-  end
-  else if MenuSel = 1 then
-  begin
-    SetLength(items, 1);
-    items[0] := TabItemLabel;
-    left := 7;   w := 20;   { under ' Options ', and room for " (N)" plus the marker }
-  end
+  w := MenuDefs[MenuSel].Width;
+  if MenuDefs[MenuSel].RightAlign then left := COLS - w
   else
   begin
-    SetLength(items, 2);
-    items[0] := HelpItems[0];
-    items[1] := HelpItems[1];
-    left := COLS - 18;   w := 18;
+    left := MenuBarCol(MenuSel);
+    if left < 1 then left := 1;
   end;
   top := MENU_ROW + 1;
-  h := Length(items) + 2;
+  h := MenuDefs[MenuSel].Count + 2;
   FillRect(left, top, left+w-1, top+h-1, 32, AT_INV);
   DrawBox(left, top, left+w-1, top+h-1, AT_INV);
-  for i := 0 to High(items) do
+  for i := 0 to MenuDefs[MenuSel].Count - 1 do
   begin
-    if i = MenuItem then
-      PutStr(left+2, top+1+i, items[i], AT_TEXT)
-    else
-      PutStr(left+2, top+1+i, items[i], AT_INV);
+    idx := MenuDefs[MenuSel].Start + i;
+    if i = MenuItem then attr := AT_TEXT
+    else if not MenuIsEnabled(MenuSel, i) then attr := AT_DIM
+    else attr := AT_INV;
+    { A flyout item is a setting, not a command: its label carries the live " (N)" value. }
+    if MenuHasFlyout(MenuSel, i) then lab := TabItemLabel else lab := MenuTxt[idx];
+    PutStr(left+2, top+1+i, lab, attr);
+    if MenuDefs[MenuSel].ShowKeys then
+    begin
+      ks := MenuHot[idx];
+      PutStr(left+w-3, top+1+i, ks, attr);
+    end;
     if MenuHasFlyout(MenuSel, i) then
       PutCell(left+w-2, top+1+i, G_RR, AT_TEXT);  { $10: verified right-pointing pointer }
   end;
-  if SubOpen and (MenuSel = 1) then DrawTabFlyout(left, w, top);
+  if SubOpen and (MenuSel = MENU_OPTIONS) then DrawTabFlyout(left, w, top);
 end;
 
 procedure DrawButton(c, r: Integer; const cap: string; active: Boolean);
@@ -2988,9 +3037,7 @@ end;
 
 function MenuHotKey(sel, idx: Integer): Char;
 begin
-  if sel = 0 then Result := FileHots[idx]
-  else if sel = 1 then Result := OptionsHots[idx]
-  else Result := HelpHots[idx];
+  Result := MenuHot[MenuDefs[sel].Start + idx];
 end;
 
 procedure HandleEsc; forward;
@@ -3013,23 +3060,25 @@ begin
   end;
 end;
 
-{ EDIT-style Alt+letter from the editor: Alt+F/O/H open a menu;
+{ EDIT-style Alt+letter from the editor: Alt+F/E/O/H open a menu;
   Alt+<File hotkey> executes that item directly. A MENU letter wins over an item
-  hotkey, which is also how FreeDOS Edit resolves it -- so Alt+O now opens Options
-  and no longer executes File|Open directly (reach that as Alt+F then O). }
+  hotkey, which is also how FreeDOS Edit resolves it -- so Alt+O opens Options and not
+  File|Open, and Alt+E opens Edit and no longer executes File|Export HTML (which keeps
+  no Alt shortcut by decision; reach it as Alt+F then E). }
 procedure DoAltLetter(c: Char);
 var
   i: Integer;
 begin
   case UpCase(c) of
-    'F': begin InMenu := True; MenuSel := 0; MenuItem := 0; SubOpen := False; end;
-    'O': begin InMenu := True; MenuSel := 1; MenuItem := 0; SubOpen := False; end;
-    'H': begin InMenu := True; MenuSel := 2; MenuItem := 0; SubOpen := False; end;
+    'F': begin InMenu := True; MenuSel := MENU_FILE; MenuItem := 0; SubOpen := False; end;
+    'E': begin InMenu := True; MenuSel := MENU_EDIT; MenuItem := 0; SubOpen := False; end;
+    'O': begin InMenu := True; MenuSel := MENU_OPTIONS; MenuItem := 0; SubOpen := False; end;
+    'H': begin InMenu := True; MenuSel := MENU_HELP; MenuItem := 0; SubOpen := False; end;
   else
-    for i := 0 to High(FileHots) do
-      if UpCase(c) = FileHots[i] then
+    for i := 0 to MenuDefs[MENU_FILE].Count - 1 do
+      if UpCase(c) = MenuHot[MenuDefs[MENU_FILE].Start + i] then
       begin
-        MenuSel  := 0;
+        MenuSel  := MENU_FILE;
         MenuItem := i;
         ExecuteMenuItem;
         Break;
@@ -3037,7 +3086,7 @@ begin
   end;
 end;
 
-{ Alt+letter while the menu bar is active: F/O/H switch menus, other
+{ Alt+letter while the menu bar is active: F/E/O/H switch menus, other
   letters execute the matching hotkey in the current menu. }
 procedure DoMenuAltLetter(c: Char);
 var
@@ -3045,11 +3094,13 @@ var
 begin
   n := MenuCount(MenuSel);
   if UpCase(c) = 'F' then
-  begin MenuSel := 0; MenuItem := 0; SubOpen := False; end
+  begin MenuSel := MENU_FILE; MenuItem := 0; SubOpen := False; end
+  else if UpCase(c) = 'E' then
+  begin MenuSel := MENU_EDIT; MenuItem := 0; SubOpen := False; end
   else if UpCase(c) = 'O' then
-  begin MenuSel := 1; MenuItem := 0; SubOpen := False; end
+  begin MenuSel := MENU_OPTIONS; MenuItem := 0; SubOpen := False; end
   else if UpCase(c) = 'H' then
-  begin MenuSel := 2; MenuItem := 0; SubOpen := False; end
+  begin MenuSel := MENU_HELP; MenuItem := 0; SubOpen := False; end
   else
     for i := 0 to n-1 do
       if UpCase(c) = MenuHotKey(MenuSel, i) then
@@ -3063,6 +3114,10 @@ end;
 procedure ExecuteMenuItem;
 begin
   StatusMsg := '';
+  { A shell item runs nothing: the Edit menu is drawn and navigable, but there is no
+    clipboard or undo stack to call yet (T33). The status line already says 'Not
+    available yet' (DrawStatusBar), and the menu stays open. }
+  if not MenuIsEnabled(MenuSel, MenuItem) then Exit;
   { A flyout item is a setting, not a command: Enter opens the flyout and the menu
     STAYS open, so this must not tear the menu down before handing over. }
   if MenuHasFlyout(MenuSel, MenuItem) then
@@ -3076,7 +3131,7 @@ begin
   InMenu := False;
   InMenuBar := False;
   SubOpen := False;
-  if MenuSel = 0 then
+  if MenuSel = MENU_FILE then
   begin
     case MenuItem of
       0: NewDoc;
@@ -3087,13 +3142,15 @@ begin
       5: HandleEsc;
     end;
   end
-  else if MenuSel = 2 then
+  else if MenuSel = MENU_HELP then
   begin
     case MenuItem of
       0: InHelp  := True;
       1: InAbout := True;
     end;
   end;
+  { MENU_OPTIONS: its only item is the Tabs flyout, handled above.
+    MENU_EDIT: unreachable while every item is disabled. }
 end;
 
 function ConfirmExit: Char;
