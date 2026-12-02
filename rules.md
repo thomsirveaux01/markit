@@ -268,8 +268,15 @@ T30/T31/T32 are items inside it — a full pass closes them.
   the container; only the modifier bindings need a VM. **Candidate for the next work item now that the VM
   pass is parked.**
 * **T22 remaining options** — the Options menu itself **shipped** 2026-12-02 with `Tabs` as its first
-  setting. What is left of T22: colour schemes, WYSIWYG view, undo/redo, find/replace; undo/redo depth needs
-  a per-step RAM/perf measurement first. `Save options` (persisting settings to disk) waits on the `.ini`.
+  setting. What is left of T22: colour schemes, WYSIWYG view, undo/redo, find/replace.
+  **The per-step RAM/perf measurement that gated undo is DONE (Phase 0, 2026-12-02)** and it did NOT
+  confirm the assumption the design was sketched against: MARKIT's own heap is not hundreds of KB
+  free, and the free figure the replica probe reports (546 KB) is ~30× the app's own. Unambiguous
+  result: a single `GetMem` of 8/16/24 KB each succeeds with a document loaded, so a tape in that
+  range is obtainable; the absolute free figure is **unresolved** (16-bit rendering of a LongInt
+  above 32,767 makes `-14432` and `51144` indistinguishable) and must be settled before a tape size
+  is fixed. Perf baseline recorded in `tools/vmprobes/memprobe.pas` + `p0journal.patch`.
+  `Save options` (persisting settings to disk) waits on the `.ini`.
 * **Scrollbars on/off option** (user, 2026-12-02 — stated intent, not yet ordered as work). EDIT shows the
   right-hand vertical border **only when the scrollbars are switched off**; with them on, the text runs into
   the scrollbar column and there is no right border at all. Our frame now matches EDIT's scrollbar-ON case,
