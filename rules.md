@@ -244,11 +244,17 @@ access records while reading. Previous images are backed up locally in `~/markit
 * **Rebuild + re-stage `HWPROBE`** — the binaries on the floppies predate `0859401` (blank `Hz=`, mislabeled
   `BDA_10_kbdlen`).
 * **`40:84` rows−1 is unresolved** — re-measure, do not guess.
-* **`ATTRSWATCH`: one boot, one screenshot** — draw `$07 $0F $70 $78 $01 $08 $04` as labelled swatches on a
-  black field and on a reverse-video field, on mono and on colour. This converts every remaining
-  mono-attribute question into a measurement — notably whether `$78` (documented "reverse video + foreground
-  intensity", hardware-confirmed "dark green on green") really renders as a usable dim for grayed menu items,
-  which is what `AT_DIM` assumes.
+* **`SWATCH` — BUILT, staged on `mktest-A.DSK`, awaiting one boot on the mono VM.**
+  `tools/vmprobes/attrswatch.pas` → `SWATCH.EXE`: `$00 $08 $07 $0F $01` on a black field and
+  `$70 $78 $F0 $F8 $7F $FF` on a lit field, each drawn twice — as adjacent solid blocks (spaces expose the
+  **field** level, blocks the **ink** level, so one screenshot is pixel-measurable) and as full-width text
+  bands. Three screens: blink as found, blink **disabled** (bit 5 of the Mode Control port at `40:63+4`,
+  saved and restored through BDA `40:65` because the register is write-only), blink re-enabled; it then
+  restores Mode Control and clears the screen. Settles `$07` vs `$0F` (does bright mono ink exist), `$70` vs
+  `$F0` (is a lit field one level or two — screens 1 and 2 are the comparison), and whether `$78` is a usable
+  dim. **Mechanics only are container-verified** (rendering is not reproducible there): runs on DOS 3.30,
+  `machine=hercules` gives `40:63=3B4 port=3B8 MONO`, `40:65` goes `$29→$09→$29` and exits restored.
+  EGA/VGA reach blink through `INT 10h AX=1003h`, not this port, and the probe says so on screen.
 * **Re-confirm on a real BIOS** — currently container-measured only: the injected key encodings, the drive
   list, `Ctrl-C` / `Ctrl-Break` behaviour, and INT 21h/36h against a present-but-empty A:.
 

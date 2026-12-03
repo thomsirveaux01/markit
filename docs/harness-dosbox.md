@@ -280,6 +280,10 @@ the next session does not re-burn itself; the evidence is at the end.
   overwrite without `-o` — pass `-o` **and verify the byte count** with `mdir`. `mdel` prompts and reads
   answers from the piped script, swallowing every later line: `mdel … </dev/null`. `mdir` separates name
   and extension with **spaces**, so `grep '\.LOG'` finds nothing — grep `" LOG "`.
+- **⚠ A file destined for a DOS 3.3 guest needs an 8.3 name and mtools will NOT stop you:** `mcopy` of a
+  10-character name writes an LFN entry plus an `ATTRSW~1` alias, `mdir` shows it happily, and real DOS 3.3
+  answers **`Bad command or file name`** `[MEAS 2026-12-03]`. Check the base name is ≤ 8 characters before
+  staging (`SWATCH.EXE`, not `ATTRSWATCH.EXE`).
 - **Stage into a FRESH filename and check the byte count before `mcopy`:** a `/tmp/ae2.bat` left over from
   another agent's session (20 B of an old probe batch) silently beat a `|| printf "\r\n"` fallback, so the
   "restored" `AUTOEXEC.BAT` was 20 B and looked fine in `mdir` until its size was read. The container's
