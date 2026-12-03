@@ -244,17 +244,21 @@ access records while reading. Previous images are backed up locally in `~/markit
 * **Rebuild + re-stage `HWPROBE`** — the binaries on the floppies predate `0859401` (blank `Hz=`, mislabeled
   `BDA_10_kbdlen`).
 * **`40:84` rows−1 is unresolved** — re-measure, do not guess.
-* **`SWATCH` — BUILT, staged on `mktest-A.DSK`, awaiting one boot on the mono VM.**
-  `tools/vmprobes/attrswatch.pas` → `SWATCH.EXE`: `$00 $08 $07 $0F $01` on a black field and
-  `$70 $78 $F0 $F8 $7F $FF` on a lit field, each drawn twice — as adjacent solid blocks (spaces expose the
-  **field** level, blocks the **ink** level, so one screenshot is pixel-measurable) and as full-width text
-  bands. Three screens: blink as found, blink **disabled** (bit 5 of the Mode Control port at `40:63+4`,
-  saved and restored through BDA `40:65` because the register is write-only), blink re-enabled; it then
-  restores Mode Control and clears the screen. Settles `$07` vs `$0F` (does bright mono ink exist), `$70` vs
-  `$F0` (is a lit field one level or two — screens 1 and 2 are the comparison), and whether `$78` is a usable
-  dim. **Mechanics only are container-verified** (rendering is not reproducible there): runs on DOS 3.30,
-  `machine=hercules` gives `40:63=3B4 port=3B8 MONO`, `40:65` goes `$29→$09→$29` and exits restored.
-  EGA/VGA reach blink through `INT 10h AX=1003h`, not this port, and the probe says so on screen.
+* **`SWATCH` — MEASURED on the mono VM `[MEAS 2026-12-03]`; the mono questions are closed.**
+  `tools/vmprobes/attrswatch.pas` → `SWATCH.EXE` (staged on `mktest-A.DSK`; **8.3 name required** — see
+  `docs/harness-dosbox.md`). Pixel-measured off the user's capture, blink-disabled frame, grid calibrated on
+  the probe's own full-width bands and cross-checked against the `$01` underline landing on scanline 12:
+  **the mono target has exactly THREE levels** — black `rgb(0,0,0)`; **mid green `rgb(11,188,43)`** L=140;
+  **bright green `rgb(57,255,96)`** L=201. The reachable cells are:
+  `$07` = mid ink on black · **`$0F` = BRIGHT ink on black** (L=201, 44% above `$07` — the intensity bit is a
+  real second ink level, and it is a level no theme uses yet) · `$70` = black ink on a bright field ·
+  `$78` = mid ink on a bright field (a 31%-below-field dim, so `AT_DIM` is sound) · `$00`/`$08` = black.
+  `$70` ≡ `$F0` and `$78` ≡ `$F8` (bit 7 buys nothing on the field); `$7F`/`$FF` fields are BLACK, confirming
+  the field lights only when fg RGB = `000`. **Consequence for theming: a "paper" body plus brighter UI is
+  expressible today with nibbles the model already allows** (`fg` nibbles 8–15 are legal; only `bg` is capped
+  at 0–7) — hierarchy comes from ink level vs field, never from two fields. **Still open:** whether `$F0`
+  visibly *blinks* when blink is enabled is a live-observation question a static capture cannot answer, and
+  the probe's `now=` field reports what it wrote to the port, not what the hardware did.
 * **Re-confirm on a real BIOS** — currently container-measured only: the injected key encodings, the drive
   list, `Ctrl-C` / `Ctrl-Break` behaviour, and INT 21h/36h against a present-but-empty A:.
 
@@ -384,8 +388,9 @@ the native reference · HTML export byte-compared · mode set and restore · the
   becomes display-class dependent.** Two caveats to keep:
   no byte can both light the field and refuse to draw ink, so `$70` is invisible *because every `bBody` write is
   a space* (`FillRect`/`ClearShadow` — verified, it is never paired with a glyph), a weaker guarantee than
-  CGA's; and the brightest field reachable under our invariants is 2/3, since the 3/3 field (`$F0`) needs bit 7,
-  which the no-blink rule forbids. `MS Edit` also draws a *bright* menu bar with a *dark* filename notch, which
+  CGA's. **Measured on the mono VM `[MEAS 2026-12-03]`: a lit field has exactly ONE level — `$70` and `$F0`
+  are pixel-identical (`rgb(57,255,96)`, luminance delta `0.0`) — so the proposed blink-disable at `3B8h` and
+  the bit-7 relaxation are neither wanted nor needed: `$70` is already the brightest field the adapter gives.** `MS Edit` also draws a *bright* menu bar with a *dark* filename notch, which
   needs two chrome surfaces — the theme model has one, so a paper theme inverts the whole chrome row instead.
 * **Table invariants, both from the attribute layout the four adapters share:** every `bg` nibble stays 0–7 so
   **bit 7 is never set and nothing blinks** on CGA/EGA/VGA (no blink-disable needed anywhere), and no theme may
