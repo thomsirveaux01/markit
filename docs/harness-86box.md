@@ -146,14 +146,16 @@ built on first entity lookup and `sample.md` contains no named entities, so load
 Force the path (parse a string containing `&amp;`) or the measurement proves nothing.
 
 ## Test disks and getting data to a VM
-`mktest-A/B/C/D.DSK` in the repo root, one per agent VM, 1,474,560 B FAT12 (`mformat -t 80 -h 2 -s 18`),
+`mktest-A/B/C/D.DSK` in **`disks/`** (repo root), one per agent VM, 1,474,560 B FAT12 (`mformat -t 80 -h 2 -s 18`),
 labels `MKTEST_A`..`MKTEST_D`, **10 files each**: `MARKIT.EXE` (current build), `SAMPLE.MD`, `SAMPLE2.MD`,
 `GFMREF.MD`, `ENT3.MD`, `BIG.MD`, `U2049.MD`, `README.TXT`, `KEYRATE.EXE`, `HWPROBE.EXE`. **Only the volume
 label differs** — contents are identical, so which disk sits in which VM doesn't matter; identify a VM by its
 **window title**, not the disk label. Guest writes land on the disk that ran (`mktest-D.DSK` holds
-`SAMPLE.HTM` + `U2049.HTM` + `SAVED1.MD` from the last export and Save As runs) — the expected mtime/md5 divergence below, not corruption. A/B/C share one volume serial (they were copied from a single image) and `mktest-D` has its own, so the serial identifies an image but does **not** prove contents match — compare `MARKIT.EXE` md5 for that. **Read an image with `mdir` in full**: piping it through `tail` once cut the label/serial header and manufactured a "the volume label is gone" false alarm. Gitignored (binaries, not source); `.DSK` is gitignored at `.gitignore:21`, so an image is its
-own only record — keep its md5 and `MARKIT.EXE` size with each build. `mktest.DSK` (the old shared disk) is
-superseded by the four: leave it alone.
+`SAMPLE.HTM` + `U2049.HTM` + `SAVED1.MD` from the last export and Save As runs) — the expected mtime/md5 divergence below, not corruption. A/B/C share one volume serial (they were copied from a single image) and `mktest-D` has its own, so the serial identifies an image but does **not** prove contents match — compare `MARKIT.EXE` md5 for that. **Read an image with `mdir` in full**: piping it through `tail` once cut the label/serial header and manufactured a "the volume label is gone" false alarm. Gitignored (binaries, not source), so an image is its
+own only record — keep its md5 and `MARKIT.EXE` size with each build.
+**`disks/` is the one home for disk images** — test floppies, utility floppies (`CTMOUSE.DSK`) and the VHD
+images the containers boot. Only the deploy floppy `markit35.DSK` stays in the repo root. **Moving an image
+breaks any VM that has it mounted by path** — re-pointing is the user's job in the 86Box UI, never ours.
 **Identify a test floppy by volume label and `MARKIT.EXE` size, never by About** — `APP_BUILD` increments
 only on a deploy, so several different binaries all report the same build number. Bump `APP_BUILD` on
 request if hand-testing needs an unambiguous About string; never silently.
