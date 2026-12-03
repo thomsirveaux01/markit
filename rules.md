@@ -183,21 +183,24 @@
   buffer-gap `TEditor` is the unusable one: one level of undo only, and the clipboard is a whole editor
   object.
 
-## 🧭 Current state & MASTER TO-DO (2026-12-02)
+## 🧭 Current state & MASTER TO-DO (2026-12-03)
 
-**Deployed: build 24** (`APP_BUILD`, `dos/markit.pas`), deployed 2026-12-02 to `markit35.DSK`. `APP_BUILD`
+**Deployed: build 25** (`APP_BUILD`, `dos/markit.pas`), deployed 2026-12-03 to `markit35.DSK`. `APP_BUILD`
 moves only on the user's explicit word.
 
-**Deployed binary: 171,822 B**, DGROUP `0x9868` = **39,016 B** (26,520 B headroom under the 64 KB segment
+**Deployed binary: 175,668 B**, DGROUP `0x9AA8` = **39,592 B** (25,944 B headroom under the 64 KB segment
 limit), stack `0x2000`, against the 512 KB ceiling; built with the recipe in `docs/harness-dosbox.md` as
 written, `-O2 -Os -Xm` included — so a link map exists for this binary if a crash address ever needs
-symbolising. Gates green on its source: conformance **652/652** with `-Cr -Co -Ci`, differential corpus
-**IDENTICAL** to golden, `undo_test` **109/109**, `ls_test` 61/61, `punct_test` OK; comparison-warning gate
-at zero, total warnings the 3 deliberate `NEW`/`DISPOSE`-for-objects hints. Confirmed on target before
-deploying: About reads **`v0.1.0 build 24`** with the current credit lines, `A:\SAMPLE.MD` cold-opened from
-`AUTOEXEC.BAT` renders, and the app exits cleanly to `C:`. Image md5 `cb994f84…`; the `MARKIT.EXE` inside it
-round-trips byte-identical to the built binary and **A: was not written** during the boot pass. Pre-deploy
-image backed up at `~/markit-floppy-backup/markit35.DSK.pre-deploy-build23`.
+symbolising. Gates green on its source: conformance **652/652**, differential corpus **IDENTICAL** to
+golden, `undo_test` **109/109**, `ls_test` 61/61, `punct_test` OK; comparison-warning gate at zero, total
+warnings the 3 deliberate `NEW`/`DISPOSE`-for-objects hints. This deploy carries the theming engine (nine
+Title-case themes, per-class defaults), the Display window, Edit menu + undo tape, Tabs dialog, and the
+EDIT-style scrollbars. Confirmed on target before deploying: About reads **`v0.1.0 build 25`** with the
+current credit lines, `A:\SAMPLE.MD` opens and renders, the app exits cleanly to `C:`, and **A: was not
+written** during the boot pass (image md5 unchanged after the run). Image md5 `63291ed7…` (label `MARKIT`,
+serial `0B2F-07BD`, both files contiguous); the `MARKIT.EXE` inside it round-trips byte-identical to the
+boot-tested binary (md5 `8f2b9ee6…`). Pre-deploy image backed up at
+`~/markit-floppy-backup/markit35.DSK.pre-deploy-build24`.
 
 **Working tree == deployed floppy.** A deploy needs the user's explicit word.
 
@@ -275,7 +278,7 @@ access records while reading. Previous images are backed up locally in `~/markit
 * **Re-confirm on a real BIOS** — currently container-measured only: the injected key encodings, the drive
   list, `Ctrl-C` / `Ctrl-Break` behaviour, and INT 21h/36h against a present-but-empty A:.
 
-**Video detection — the DISPLAY decides, not the card (changed 2026-12-03; built, NOT deployed):**
+**Video detection — the DISPLAY decides, not the card (changed 2026-12-03; deployed in build 25):**
 `InitVideo` picks mono/colour from **BDA `40:63`** (`$3B4` mono, `$3D4` colour — measured correct on all four
 machines), so a colour EGA or VGA now gets **mode 3** instead of being forced into mono mode 7. The old chain
 asked "is this EGA-or-VGA?" and answered "then mono", which is display-blind — the `F000:AA55` signature is
@@ -330,7 +333,7 @@ the native reference · HTML export byte-compared · mode set and restore · the
   items above.
 * **MARKIT-vs-`EDIT.COM` snappiness** — not measured. `EDIT.COM` runs in the `dos622-test` container (MS-DOS
   6.22) and typed keys reach it reliably there; the keystroke-rate comparison itself still needs a VM.
-### Theming — BUILT 2026-12-03, not deployed
+### Theming — deployed in build 25 (2026-12-03)
   Four surfaces `sfBody / sfChrome / sfDialog / sfStatus` + `DimInk`, each an `fg`/`bg` **nibble** pair in
   `Ink[]`; **`RefreshTheme` is the only code in the program that produces an attribute byte** (`aX` normal,
   `iX` inverse = selection / focus / frame glyphs / armed caption, `bX` invisible erase). Draw code reads the
@@ -481,9 +484,8 @@ the native reference · HTML export byte-compared · mode set and restore · the
   `/M` opens **Dark** (`$00/$07/$70` only); no bit-7 byte and no `$01` in either. Esc restores the theme the
   window was opened with. Gates green: **652/652**, corpus
   **IDENTICAL** to golden, `undo_test` 109/109, `ls_test` 61/61, `punct_test` OK, comparison warnings 0.
-* **Current working-tree size** (nine-theme table, thin arrows): **175,668 B EXE, DGROUP `0x9AA8` = 39,592 B**
-  (25,944 B headroom under the 64 KB segment limit), against the deployed 171,822 B / 39,016 B. Re-measure
-  whole — sizes do not add up linearly.
+* **Deployed size (build 25**, nine-theme table, thin arrows): **175,668 B EXE, DGROUP `0x9AA8` = 39,592 B**
+  (25,944 B headroom under the 64 KB segment limit). Re-measure whole — sizes do not add up linearly.
 * **Still open:** the table is keyed by `VideoKind` **for visibility only** — every theme's *ink values* are
   still one CGA-legal set shared by all four classes, so per-`VideoKind` palettes (and the EGA/VGA
   palette-redefinition work) are unstarted. **`Blue`'s palette was the agent's design**; the user has since
