@@ -42,6 +42,10 @@ const
   BROW_TOP = 11;
   BROWS    = 7;
 
+  { Tabs flyout width: ONE constant, because DrawTabFlyout paints the box and
+     HandleMousePopdown has to hit-test exactly that box. }
+  TAB_FLY_W = 14;
+
   { Default CP437 cells per TAB stop: 8 = the EDIT/terminal convention, measured on
     EDIT.COM (a TAB at col 1 lands the caret on col 9). CommonMark 0.31.2 s2.2 measures
     4 and CSS tab-size defaults to 8, so there is no single right answer -- which is why
@@ -2303,6 +2307,39 @@ begin
   SelRepaint;
 end;
 
+{ Move the view to document line `want`, carrying the caret with it. UpdateScroll
+  runs after every event and snaps VScroll back to keep the caret visible, so a view
+  move that leaves the caret behind is silently undone. }
+procedure SetVScroll(want: Integer);
+var visH, nl: Integer;
+begin
+  if want < 0 then want := 0;
+  if want > High(Lines) then want := High(Lines);
+  VScroll := want;
+  visH := EDIT_BOTTOM - EDIT_TOP + 1;
+  nl := CurLine;
+  if nl < VScroll then nl := VScroll
+  else if nl >= VScroll + visH then nl := VScroll + visH - 1;
+  if nl <> CurLine then
+  begin
+    CurLine := nl;
+    if CurCol > Length(Lines[CurLine]) then CurCol := Length(Lines[CurLine]);
+  end;
+end;
+
+{ Move the horizontal view to byte `b` of the caret's line -- the unit HScroll is kept
+  in, which makes this the exact inverse of DrawHScrollBar's thumb map. }
+procedure SetHByte(b: Integer);
+var line: string;
+begin
+  line := Lines[CurLine];
+  if b < 0 then b := 0;
+  if b > Length(line) then b := Length(line);
+  while (b > 1) and IsCont(Ord(line[b])) do Dec(b);   { never split a UTF-8 sequence }
+  HScroll := b;
+  if HScroll > CurCol then CurCol := HScroll;         { carry the caret to the left edge }
+end;
+
 { Wheel scroll. The view moves under the caret and the caret is carried with it,
   as Page Up/Down carry it: leave the caret outside the window and UpdateScroll
   snaps the scroll straight back, which reads as a wheel that does nothing. }
@@ -2377,10 +2414,13 @@ begin
   end;
 end;
 
+{ The chrome's claim on an event: menu bar, popdown, flyout, scrollbars. Defined with
+  the menu layer it mirrors, so it can reuse the geometry helpers there. }
+function HandleMouseChrome: Boolean; forward;
+
 { One place where a mouse event meets the UI state, mirroring the keyboard
-  dispatch in the main loop. Wired so far: the text area. The menu bar,
-  popdowns, scrollbars, the file browser and the dialogs are the next phases,
-  and until they are they simply ignore the event. }
+  dispatch in the main loop. Wired: the text area and the chrome. The file browser
+  and the dialogs are the next phase, and until they are they ignore the event. }
 procedure HandleMouseEvent;
 begin
   if MouseEvt = ME_WHEEL then
@@ -2389,7 +2429,10 @@ begin
     WheelScroll;
     Exit;
   end;
-  if InBrowser or InMenu or InMenuBar or InHelp or InAbout then Exit;
+  if InBrowser or InHelp or InAbout then Exit;
+  { A release falls through to the text even from the chrome: it ends the gesture the
+    press started, wherever the pointer happened to be when the button came up. }
+  if (MouseEvt <> ME_RELEASE) and HandleMouseChrome then Exit;
   if (MouseRow < EDIT_TOP) or (MouseRow > EDIT_BOTTOM) or
      (MouseCol < EDIT_LEFT) or (MouseCol > EDIT_RIGHT) then Exit;
   HandleMouseText;
@@ -4074,12 +4117,184 @@ begin
   TabItemLabel := s;
 end;
 
+{ ---- Mouse on the chrome -------------------------------------------------------
+  Every box below is the SAME arithmetic as the draw code that paints it, kept side by
+  side rather than shared: the same mirroring the caret placement does for DrawTextArea.
+  A hit box copied from a stale screenshot, or left behind when a title changes width,
+  is the failure mode to avoid. }
+
+{ Its one command entry point, hoisted to sit above this block; the implementation
+  stays where it was, below the dialogs it drives. }
+procedure ExecuteMenuItem; forward;
+
+var
+  { Scratch for the box maths; globals only so no caller has to carry four out-params. }
+  PopLeft, PopTop, PopW, PopH: Integer;
+  FlyLeft, FlyTop, FlyW, FlyH: Integer;
+
+{ Caption under the pointer, or -1. Same layout pass as DrawMenuBar, right-edge clamp included. }
+function MenuBarHit: Integer;
+var i, col, n: Integer;
+begin
+  Result := -1;
+  for i := 0 to MenuCountMenus - 1 do
+  begin
+    n := Length(MenuDefs[i].Title) + 2;      { ' Title ' }
+    col := MenuBarCol(i);
+    if col + n - 1 > COLS then col := COLS - n + 1;
+    if (MouseCol >= col) and (MouseCol < col + n) then Exit(i);
+  end;
+end;
+
+{ Open the caption, switch to it, or close it when it is already the open one. A drag
+  along the bar tracks the pointer, so sliding to another caption before releasing
+  leaves THAT one open, as it does under EDIT. }
+procedure HandleMouseMenuBar;
+var i: Integer;
+begin
+  i := MenuBarHit;
+  if i < 0 then
+  begin
+    { Pressed on the bare rest of the bar row: that is the way out of the bar. }
+    if MouseEvt = ME_PRESS then
+    begin InMenu := False; InMenuBar := False; SubOpen := False; end;
+    Exit;
+  end;
+  if (MouseEvt = ME_PRESS) and InMenu and (MenuSel = i) then
+  begin
+    InMenu := False; InMenuBar := False; SubOpen := False;   { the open title closes }
+    Exit;
+  end;
+  MenuSel := i; MenuItem := 0; SubOpen := False;
+  InMenu := True; InMenuBar := True;
+end;
+
+{ The popdown box, as DrawPopdown computes it. }
+procedure PopdownRect;
+begin
+  PopW := MenuDefs[MenuSel].Width;
+  if MenuDefs[MenuSel].RightAlign then PopLeft := COLS - PopW
+  else
+  begin
+    PopLeft := MenuBarCol(MenuSel);
+    if PopLeft < 1 then PopLeft := 1;
+  end;
+  PopTop := MENU_ROW + 1;
+  PopH := MenuDefs[MenuSel].Count + 2;
+end;
+
+{ The Tabs flyout box, as DrawTabFlyout computes it: hung off the CURRENT parent row. }
+procedure FlyoutRect;
+begin
+  PopdownRect;
+  FlyW := TAB_FLY_W;
+  FlyH := High(TabPickNames) + 3;
+  FlyLeft := PopLeft + PopW;
+  FlyTop := PopTop + MenuItem;
+end;
+
+{ True when the popdown or the flyout took the click; False means it fell outside both.
+  A PRESS commits, a DRAG only moves the cursor -- otherwise dragging across an item
+  would run its command once per motion event. }
+function HandleMousePopdown: Boolean;
+var i: Integer;
+begin
+  Result := False;
+  if SubOpen then
+  begin
+    FlyoutRect;
+    if (MouseCol >= FlyLeft) and (MouseCol < FlyLeft + FlyW) and
+       (MouseRow >= FlyTop) and (MouseRow < FlyTop + FlyH) then
+    begin
+      Result := True;
+      i := MouseRow - (FlyTop + 1);        { interior rows only; the frame is inert }
+      if (i >= 0) and (i <= High(TabPickNames)) then
+      begin
+        SubItem := i;
+        if MouseEvt = ME_PRESS then CommitTabStop;
+      end;
+      Exit;
+    end;
+  end;
+  PopdownRect;
+  if (MouseCol < PopLeft) or (MouseCol >= PopLeft + PopW) or
+     (MouseRow < PopTop) or (MouseRow >= PopTop + PopH) then Exit;
+  Result := True;
+  i := MouseRow - (PopTop + 1);
+  if (i < 0) or (i >= MenuDefs[MenuSel].Count) then Exit;   { top/bottom border }
+  if MenuIsDivider(MenuSel, i) then Exit;                   { a rule is not a target }
+  MenuItem := i;
+  { ExecuteMenuItem owns every consequence: it opens the flyout for a setting, runs the
+    command otherwise, and no-ops on a disabled item exactly as Enter does. }
+  if MouseEvt = ME_PRESS then ExecuteMenuItem;
+end;
+
+{ Vertical bar: the arrows step a line, the track jumps to the fraction it marks, and a
+  drag repeats both -- ME_DRAG fires once per motion, so jiggling the held button on an
+  arrow scrolls. Holding it perfectly still still does nothing: there is no timer. }
+procedure HandleMouseVBar;
+var visH, trackH, total, slot: Integer;
+begin
+  if (MouseRow < EDIT_TOP) or (MouseRow > EDIT_BOTTOM) then Exit;   { corner cells inert }
+  if MouseRow = EDIT_TOP then begin SetVScroll(VScroll - 1); Exit; end;
+  if MouseRow = EDIT_BOTTOM then begin SetVScroll(VScroll + 1); Exit; end;
+  visH := EDIT_BOTTOM - EDIT_TOP + 1;
+  trackH := EDIT_BOTTOM - EDIT_TOP - 1;
+  if trackH < 2 then Exit;
+  slot := MouseRow - (EDIT_TOP + 1);
+  if slot > trackH - 1 then slot := trackH - 1;
+  total := Length(Lines);
+  if total <= visH then begin SetVScroll(0); Exit; end;
+  SetVScroll(slot * (total - visH) div (trackH - 1));   { inverse of the thumb map }
+end;
+
+{ Horizontal bar, same shape. The step is one BYTE, the unit HScroll and the thumb map
+  both use, so a TAB scrolls its whole width: coarse, but never out of step with the thumb. }
+procedure HandleMouseHBar;
+var visW, trackW, total, slot: Integer;
+begin
+  if MouseCol = 2 then begin SetHByte(HScroll - 1); Exit; end;
+  if MouseCol = FRAME_RCOL then begin SetHByte(HScroll + 1); Exit; end;
+  if (MouseCol < 3) or (MouseCol > FRAME_RCOL - 1) then Exit;   { end bars inert }
+  trackW := FRAME_RCOL - 3;
+  if trackW < 2 then Exit;
+  slot := MouseCol - 3;
+  if slot > trackW - 1 then slot := trackW - 1;
+  visW := EDIT_RIGHT - EDIT_LEFT + 1;
+  total := MaxLineLen;
+  if total <= visW then begin SetHByte(0); Exit; end;
+  SetHByte(slot * (total - visW) div (trackW - 1));
+end;
+
+{ The chrome's answer to an event. True = consumed, keep it from the text area. }
+function HandleMouseChrome: Boolean;
+begin
+  Result := True;
+  if InMenu then
+  begin
+    { With a popdown open the bar row still switches menus, the boxes take their own
+      cells, and a click clear of everything dismisses the menu: the keyboard Esc backs
+      out to the bar, but a mouse click away means "get out of the way". }
+    if MouseRow = MENU_ROW then HandleMouseMenuBar
+    else if not HandleMousePopdown then
+    begin InMenu := False; InMenuBar := False; SubOpen := False; end;
+    Exit;
+  end;
+  if MouseRow = MENU_ROW then begin HandleMouseMenuBar; Exit; end;
+  if MouseCol = VSCROLL_COL then begin HandleMouseVBar; InMenuBar := False; Exit; end;
+  if MouseRow = HSCROLL_ROW then begin HandleMouseHBar; InMenuBar := False; Exit; end;
+  { Anywhere else the click does what it would have done unarmed, so the Alt state
+    simply ends and the text area still gets it. }
+  InMenuBar := False;
+  Result := False;
+end;
+
 { The flyout, hung off its parent row. The highlight is the CURSOR, not the committed
   value: the whole point is to look over the choices without changing anything. }
 procedure DrawTabFlyout(parentLeft, parentW, parentTop: Integer);
 var left, top, w, h, i: Integer;
 begin
-  w := 14;
+  w := TAB_FLY_W;
   h := High(TabPickNames) + 3;
   left := parentLeft + parentW;
   top := parentTop + MenuItem;   { box border one row above the parent item row }
@@ -4458,7 +4673,6 @@ begin
 end;
 
 procedure HandleEsc; forward;
-procedure ExecuteMenuItem; forward;
 function GuardUnsaved: Boolean; forward;
 { Options > Display: a window of its own, defined with the other dialogs but run
   from ExecuteMenuItem, which sits above it. }
