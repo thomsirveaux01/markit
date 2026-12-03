@@ -141,6 +141,13 @@
      draws for each attribute byte. Most colour choices collapse on mono, and the checks say which.
      Mono legality here is decided by decoding every byte the theme emits; confirm on the MDA VM
      before shipping, since the 1/3 luminance level is monitor-dependent.</p>
+  <p><strong>Bright backgrounds work on MDA</strong> &mdash; that is MS-DOS Edit's look, and it is attribute
+     <code>$70</code>: black ink on a lit field. Use <strong>Bright paper</strong> to start from it. One thing
+     stands in the way of shipping it: the app derives the invisible-erase byte as
+     <code>(bg &lt;&lt; 4) | bg</code>, which is invisible on a colour card because fg = bg, but on mono
+     <code>$77</code> is white on <em>black</em> &mdash; a bright field only appears when the foreground RGB is
+     <code>000</code>. The <strong>Mono erase byte</strong> dropdown compares today's rule with the proposed
+     mono rule so the difference can be seen before the app is changed.</p>
 </header>
 
 <main>
@@ -185,6 +192,12 @@
             <option value="gray">gray (judge luminance)</option>
           </select>
         </label>
+        <label id="monoeaselab" style="display:none">Mono erase byte
+          <select id="monoerase">
+            <option value="asbuilt">as the app builds it today &mdash; fg = bg</option>
+            <option value="proposed">proposed mono rule &mdash; $70 / $00 (NOT in the app yet)</option>
+          </select>
+        </label>
         <label>Bit 7 means
           <select id="blinkmode">
             <option value="blink">blink (the default)</option>
@@ -223,6 +236,7 @@
       <div class="row">
         <button data-load="Dark">Load Dark</button>
         <button data-load="Blue">Load Blue</button>
+        <button id="paper" title="MS-DOS Edit's look on MDA: a bright $70 field everywhere, black ink, dark inverse for selection. Mono-legal only under the proposed mono erase rule -- on the rule the app builds today the erased cells go black.">Bright paper (MS Edit)</button>
         <button id="rand">Random CGA</button>
         <button id="save">Save to library</button>
       </div>
@@ -477,6 +491,18 @@ const BUILTIN = {
   Blue:  { name: "Blue",  kinds: ["cga","ega","vga"],         body: [7, 1], chrome: [0, 7], dialog: [0, 7], status: [0, 3], dim: [8, 7], dimMono: [8, 7] }
 };
 
+/* A design starting point, deliberately NOT a BUILTIN row: BUILTIN feeds the library
+   and the exported TThemes array, and the app does not ship this. It is MS-DOS Edit's
+   MDA look -- black ink on a bright $70 "paper" field, dark chrome, dim $78 for
+   disabled items. Two honest departures from the real Edit: Edit draws a BRIGHT menu
+   bar and a DARK filename notch, which needs two chrome surfaces and we have one, so
+   this inverts the whole chrome row instead (a dark bar over bright paper, which also
+   keeps the notch legible); and it is only mono-legal under the proposed mono erase
+   rule -- on the byte the app derives today the erased cells go black. */
+const PRESET_PAPER = { name: "Paper", kinds: ["mono", "cga", "ega", "vga"],
+  body: [0, 7], chrome: [7, 0], dialog: [0, 7], status: [0, 7],
+  dim: [8, 7], dimMono: [8, 7] };
+
 let theme = clone(BUILTIN.Blue);
 let fmt = "pascal";
 
@@ -487,12 +513,33 @@ function hex2(n) { return "$" + (n < 16 ? "0" : "") + n.toString(16).toUpperCase
    `mono` mirrors ApplyTheme in dos/markit.pas — `if IsMono then DimInk := dimMono
    else DimInk := dim` — so aDim is the ONE byte whose value depends on the display,
    and any mono preview computed from `dim` shows the wrong dim ink. */
-function derived(t, mono) {
+/* The invisible-erase byte. RefreshTheme derives it as (bg << 4) | bg, which is
+   invisible on a COLOUR card because fg == bg. On MDA that trick does not exist:
+   a bright field only appears when foreground RGB is 000, so $77 is white on
+   BLACK -- a bright mono body would go black in every erased cell (everything
+   below the last line, the title row, the horizontal-scrollbar row).
+   The PROPOSED mono rule erases with the field itself: $70 where the body field is
+   bright, $00 (Non-Display) everywhere else. That is NOT in the app yet; the toggle
+   exists so the two can be compared side by side. */
+function monoEraseRule() {
+  const el = document.getElementById("monoerase");
+  return el && el.value === "proposed" ? "proposed" : "asbuilt";
+}
+function monoEraseByte(t, rule) {
+  const bg = t.body[1] & 15;
+  /* The table invariant keeps every bg nibble 0..7, so `bg === 7` is exactly
+     "the body field is bright" and bit 7 never enters here. */
+  if (rule !== "proposed") return ((bg << 4) | bg) & 255;
+  return bg === 7 ? 0x70 : 0x00;
+}
+
+function derived(t, mono, erase) {
   const dimInk = (mono && t.dimMono) ? t.dimMono : t.dim;
+  const rule = mono ? (erase === undefined ? monoEraseRule() : erase) : "asbuilt";
   const d = {};
   d.aBody   = (t.body[1]   << 4) | t.body[0];
   d.iBody   = (t.body[0]   << 4) | t.body[1];
-  d.bBody   = (t.body[1]   << 4) | t.body[1];
+  d.bBody   = mono ? monoEraseByte(t, rule) : ((t.body[1] << 4) | t.body[1]);
   d.aChrome = (t.chrome[1] << 4) | t.chrome[0];
   d.iChrome = (t.chrome[0] << 4) | t.chrome[1];
   d.aDialog = (t.dialog[1] << 4) | t.dialog[0];
@@ -807,13 +854,14 @@ function contrast(a, b) {
        plain white) as if they were broken. Collapsing to white is legal, it just
        loses the distinction -- which is a warning, not a fault.
    Returns { legal, notes: [{level, text}] }. */
-function monoReport(t) {
+function monoReport(t, erase) {
   /* A mono verdict must be taken on the bytes mono actually gets, and mono's dim
      role is dimMono, not dim. */
-  const d = derived(t, true);
+  const rule = erase === undefined ? monoEraseRule() : erase;
+  const d = derived(t, true, rule);
   const notes = [];
   let legal = true;
-  const blinkers = [], underlines = [], invisible = [], collapsed = [], eraseDraws = [];
+  const blinkers = [], underlines = [], invisible = [], collapsed = [], eraseDraws = [], eraseGaps = [];
 
   for (const [k, v] of Object.entries(d)) {
     const m = mdaDecode(v, "gray");
@@ -822,7 +870,18 @@ function monoReport(t) {
     if ((v & 7) === 1 && !isErase) underlines.push(k + "=" + hex2(v));
     /* bX is SUPPOSED to draw nothing, so non-display is correct there and a
        visible decode is the fault -- the inverse of the rule for text bytes. */
-    if (isErase) { if (!m.blank) eraseDraws.push(k + "=" + hex2(v) + " (" + m.name + ")"); continue; }
+    if (isErase) {
+      /* An erase byte must be unable to draw ink. On colour that means fg == bg;
+         on mono it means foreground RGB 000 -- the field may be lit, because every
+         bBody write is a space (FillRect / ClearShadow) and a space on a lit field
+         is only the field. Then its field must MATCH the body's, or it leaves a
+         patch of the wrong luminance. */
+      const fg3 = v & 7, field = (v >> 4) & 7;
+      if (fg3 !== 0) eraseDraws.push(k + "=" + hex2(v) + " (" + m.name + ")");
+      else if (((t.body[1] & 15) === 7) !== (field === 7))
+        eraseGaps.push(k + "=" + hex2(v) + " (" + m.name + ")");
+      continue;
+    }
     if (m.blank) invisible.push(k + "=" + hex2(v));
     if (m.collapsed) collapsed.push(k + "=" + hex2(v));
   }
@@ -847,11 +906,27 @@ function monoReport(t) {
   if (invisible.length) { legal = false;
     notes.push({ level: "bad", text: "decodes to Non-Display (" + invisible.join(", ") + "): foreground RGB 000 on a black field draws no glyph at all, so that text is invisible on mono." }); }
   if (eraseDraws.length) { legal = false;
-    notes.push({ level: "bad", text: "the invisible-erase byte " + eraseDraws.join(", ") + " would DRAW on MDA. It exists to erase, so it must decode to Non-Display; here it would smear visible marks across everything it erases." }); }
+    notes.push({ level: "bad", text: "the invisible-erase byte " + eraseDraws.join(", ") + " has a non-zero foreground RGB, so on MDA it DRAWS. Erasing on mono needs foreground RGB 000: $00 on a black field, $70 on a bright one. As it stands every erased cell -- everything below the last line, the title row, the horizontal-scrollbar row -- shows ink instead of the field." }); }
+  if (eraseGaps.length) { legal = false;
+    notes.push({ level: "bad", text: "the erase byte " + eraseGaps.join(", ") + " has a different field from the body, so every cell it erases is the wrong luminance: a bright body gets black holes, a black body gets bright patches." }); }
   if (flat.length)
     notes.push({ level: "warn", text: "on MDA there is no separation between " + flat.join("; ") + " -- the bytes differ but decode to the same appearance, so that boundary disappears on mono." });
   if (collapsed.length)
     notes.push({ level: "warn", text: "collapse to plain white on MDA (" + collapsed.join(", ") + "): legal, but the colour choice is simply gone -- only foreground RGB 000/001/111 do anything distinct on mono." });
+
+  /* A bright body is a legitimate thing to want -- it is what MS-DOS Edit does on
+     MDA -- so when a theme fails ONLY because of the erase byte, say exactly that
+     and point at the toggle rather than leaving a bare "not mono-legal". Warnings
+     (surfaces collapsing onto one appearance) do not disqualify the claim: mono has
+     seven appearances for five surfaces, so some sharing is inherent. */
+  const bads = notes.filter(n => n.level === "bad");
+  if (bads.length && bads.every(n => /erase byte/.test(n.text)) &&
+      ((t.body[1] & 15) === 7) && rule !== "proposed")
+    notes.push({ level: "warn", text:
+      "The erase byte is the ONLY thing wrong here: a bright $70 body works fine on MDA, " +
+      "and the byte the app derives today ($77) is what turns it black. Switch \u201cMono erase " +
+      "byte\u201d above to the proposed rule to see it render as paper -- then approve the app " +
+      "change if you want it on the VM." });
 
   return { legal, notes };
 }
@@ -910,8 +985,18 @@ function renderChecks() {
       " (under 2:1) " + (view.kind === "mono" ? "on MDA" : "in colour") +
       ". Readable on a bright CRT, often not on a real one.</li>");
 
-  /* Mono: the precise report, not the old nibble guess. */
-  const rep = monoReport(theme);
+  /* Mono: the precise report, not the old nibble guess. State which erase rule the
+     verdict was taken under, or "mono-legal" means two different things depending on
+     a dropdown the reader may not have noticed. */
+  const rule = monoEraseRule();
+  if (view.kind === "mono")
+    out.push(rule === "proposed"
+      ? '<li class="warn"><strong>Mono erase: PROPOSED rule</strong> (<code>$70</code> on a bright field, '
+        + '<code>$00</code> elsewhere). <strong>This is not what the app does today</strong> &mdash; it derives '
+        + '<code>(bg &lt;&lt; 4) | bg</code>. The verdict below assumes the app change is made.</li>'
+      : '<li class="muted"><strong>Mono erase: as built</strong> &mdash; <code>bBody = (bg &lt;&lt; 4) | bg</code>, '
+        + 'the byte <code>RefreshTheme</code> derives today. Switch the dropdown to see the proposed rule.</li>');
+  const rep = monoReport(theme, rule);
   if (rep.legal && !rep.notes.length)
     out.push('<li class="ok"><strong>Mono-legal and distinct</strong> &mdash; every byte decodes to a '
       + 'documented MDA appearance and no two surfaces collapse onto each other. Still confirm on the '
@@ -935,6 +1020,7 @@ function renderPaletteRef() {
   const view = viewOpts();
   const pr = document.getElementById("palref");
   document.getElementById("phosphorlab").style.display = view.kind === "mono" ? "" : "none";
+  document.getElementById("monoeaselab").style.display = view.kind === "mono" ? "" : "none";
 
   if (view.kind !== "mono") {
     document.getElementById("paltitle").textContent = "CGA palette reference";
@@ -951,7 +1037,10 @@ function renderPaletteRef() {
 
   /* Every reachable mono appearance, produced by decoding rather than typed out,
      so the table cannot drift from the decoder above it. */
-  const codes = [0x00, 0x01, 0x07, 0x08, 0x09, 0x0f, 0x70, 0x71, 0x78, 0x79, 0x7f, 0xf0, 0xf8];
+  /* $77 is here on purpose: it is what the app derives for the erase byte of a
+     bright body, and mono renders it white on BLACK -- the field only lights when
+     foreground RGB is 000. Seeing it in the table is how that trap gets learned. */
+  const codes = [0x00, 0x01, 0x07, 0x08, 0x09, 0x0f, 0x70, 0x71, 0x77, 0x78, 0x79, 0x7f, 0xf0, 0xf8];
   const seen = new Set();
   const rows = [];
   for (const c of codes) {
@@ -1305,8 +1394,12 @@ function refresh() {
     b.setAttribute("aria-selected", b.dataset.fmt === fmt ? "true" : "false"));
 }
 
-function loadTheme(n) {
-  theme = clone(BUILTIN[n]);
+function loadTheme(n) { applyTheme(BUILTIN[n]); }
+
+/* One path for putting a theme on the bench, whether it came from the shipped table
+   or from a preset that is not in it. */
+function applyTheme(t) {
+  theme = clone(t);
   document.getElementById("tname").value = theme.name;
   setKindBoxes(theme.kinds);
   document.getElementById("dmsame").checked =
@@ -1359,7 +1452,7 @@ function init() {
     document.getElementById(id).addEventListener("change", () => { renderScreen(); renderDerived(); }));
   /* Switching view is a whole-window change: the tube, the derived table, the
      checks and the reference card all mean something different on mono. */
-  ["viewkind", "phosphor"].forEach(id =>
+  ["viewkind", "phosphor", "monoerase"].forEach(id =>
     document.getElementById(id).addEventListener("change", () => {
       renderScreen(); renderDerived(); renderChecks(); renderSurfaces();
       renderPaletteRef(); renderLibrary();
@@ -1384,6 +1477,7 @@ function init() {
     b.addEventListener("click", () => { fmt = b.dataset.fmt; refresh(); }));
   document.querySelectorAll("[data-load]").forEach(b =>
     b.addEventListener("click", () => loadTheme(b.dataset.load)));
+  document.getElementById("paper").addEventListener("click", () => applyTheme(PRESET_PAPER));
   document.getElementById("screen").addEventListener("mousemove", e => {
     const c = e.target.closest(".c");
     document.getElementById("attrReadout").textContent = c

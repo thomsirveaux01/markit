@@ -307,6 +307,13 @@ the native reference · HTML export byte-compared · mode set and restore · the
   items above.
 * **MARKIT-vs-`EDIT.COM` snappiness** — not measured. `EDIT.COM` runs in the `dos622-test` container (MS-DOS
   6.22) and typed keys reach it reliably there; the keystroke-rate comparison itself still needs a VM.
+* **Mono erase byte — proposed change, NOT started, awaiting the user's word.** `bBody` is CGA-only logic and
+  blocks bright mono bodies (see the bright-field bullet under Theming). The change is one branch in
+  `RefreshTheme`, with `IsMono` already in scope:
+  `if IsMono then (if Ink[sfBody].bg = 7 then bBody := $70 else bBody := $00) else bBody := (bg shl 4) or bg`.
+  It changes no byte of either shipped row (`Dark` derives `$00` under both rules; `Blue` is colour-only), and
+  the lab already mirrors it behind the **Mono erase byte** toggle with `labbright.js` covering both sides, so
+  the app half is the only work left. The user has the lab and asked to see the lab half first.
 
 ### Theming — BUILT 2026-12-03, not deployed
   Four surfaces `sfBody / sfChrome / sfDialog / sfStatus` + `DimInk`, each an `fg`/`bg` **nibble** pair in
@@ -356,6 +363,20 @@ the native reference · HTML export byte-compared · mode set and restore · the
   video + fg intensity is the only below-normal level MDA has); on a theme whose dialog field is dark, `$08`
   there is fg `000` = **non-display = invisible text**, so `dimMono` exists to degrade to normal rather than to
   invisible. A theme with a dark dialog field must never ship a `dimMono` written for a bright one.
+* **On MDA a bright field requires foreground RGB `000`** — IBM's four-decoding table (`bg 111` + `fg 000` =
+  Reverse Video) and the hardware-tested restatement agree, and its reachable-pair table lists no "bright ink on
+  a bright field" row at all. So **`$70` is paper** (black ink on a lit field — what MS-DOS Edit shows on MDA)
+  and **`$77` is white on BLACK**, not white-on-white as IBM's "any other code" line suggests. (The "`77h`
+displays as solid green" claim in circulation is from the **3270 PC clone** section of the same notes, not MDA.)
+  **Consequence, and it is a real limit today:** `bBody := (bg shl 4) or bg` is invisible on a *colour* card
+  because fg = bg, but on mono `$77` draws — so a bright body would go black in every erased cell: everything
+  below the last line (`FillRect(..., 32, bBody)` on the tail rows), the title row, and the horizontal-scrollbar
+  row. **A bright mono body cannot ship until `bBody` becomes display-class dependent.** Two caveats to keep:
+  no byte can both light the field and refuse to draw ink, so `$70` is invisible *because every `bBody` write is
+  a space* (`FillRect`/`ClearShadow` — verified, it is never paired with a glyph), a weaker guarantee than
+  CGA's; and the brightest field reachable under our invariants is 2/3, since the 3/3 field (`$F0`) needs bit 7,
+  which the no-blink rule forbids. `MS Edit` also draws a *bright* menu bar with a *dark* filename notch, which
+  needs two chrome surfaces — the theme model has one, so a paper theme inverts the whole chrome row instead.
 * **Table invariants, both from the attribute layout the four adapters share:** every `bg` nibble stays 0–7 so
   **bit 7 is never set and nothing blinks** on CGA/EGA/VGA (no blink-disable needed anywhere), and no theme may
   emit a byte whose **foreground RGB is `001`** — that is the underline case.
@@ -416,6 +437,12 @@ the native reference · HTML export byte-compared · mode set and restore · the
   discipline applies to the byte itself: `derived(t, mono)` mirrors `ApplyTheme`'s swap, so **`aDim` is the
   only emitted byte that differs between a display class** and any mono view computed from `dim` shows the
   wrong dim ink. A wiring harness asserts both (plus that the table invariants see through `dimMono`).
+  The mono view also carries a **Mono erase byte** toggle (`as built` / `proposed`) so a bright `$70` body can
+  be seen under the rule the app has and the rule it does not yet have — the verdict states in words which one
+  it was taken under, and a theme that fails *only* on the erase byte is told so, with the way out. **Bright
+  paper (MS Edit)** is a preset, deliberately kept out of `BUILTIN` so it cannot leak into the library or the
+  exported `TThemes` array (which stays verified against the Pascal source). Two harnesses cover this area:
+  `labmonodim.js` for the wiring, `labbright.js` for the bright-field and erase-rule behaviour.
 * **Export stays faithful to the live `TTheme`:** each row carries `onKinds: [vkMono, …]` and table order is free
   (no sort). **Verified byte-faithful to the real rows in `dos/markit.pas`** — the check derives the row list,
   the order and the array bound from the Pascal source rather than naming themes, so a row added or retired on
