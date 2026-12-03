@@ -115,6 +115,19 @@
   value. **`Right` NEVER opens a flyout** — a flyout swallows `Right` by design, so opening one on `Right`
   would dead-end the bar and make later menus unreachable by arrowing. `Right` always moves menus; only
   `Enter` opens. **Export HTML carries no `Alt+` shortcut** — `Alt+E` is Edit's.
+- **Menu dividers are table data, not a parallel list.** A divider is the row whose
+  `MenuTxt` entry is the **empty string**; `MenuIsDivider` tests that and is the only
+  predicate. Such a row occupies a line and counts toward `Count`, but is **never
+  selectable** (`MenuStepItem` skips it on ↑/↓), **never fires** (`MenuIsEnabled` returns
+  False, so `ExecuteMenuItem` no-ops), has no hotkey, no chord, no description (the status
+  row goes blank — checked *before* the enabled test, or a rule would read "Not available
+  yet"), and draws `G_H` across the interior instead of a label, never the inverse attr.
+  **Invariant: no menu may START with a divider** — every open path initialises
+  `MenuItem` to 0 without skipping. Current rules: File has one **above and below**
+  `Export HTML…`, Edit has one between the undo group and the clipboard group.
+  **⚠ Three functions key off ITEM INDEX, so reordering a menu edits all three**:
+  `MenuHasFlyout` (Tabs), `MenuIsEnabled` (Edit's five), `ExecuteMenuItem` (all four
+  menus). Options is now `Display` 0, `Tabs` 1 — Display was moved above Tabs (user).
 - **Dialog focus contract:** `Yes`/`No`/`Cancel` buttons take focus and Tab/Shift+Tab/←/→ walk them; **Esc
   cancels**. The focused button is drawn `AT_TEXT` (`$07`) on the `AT_INV` (`$70`) field, so the active button
   is the dark rectangle. Shift+Tab arrives as an **extended** key (`AL=$00`, scan `$0F`), never as `#9`, so it

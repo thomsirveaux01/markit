@@ -276,42 +276,51 @@ const
   MENU_FILE = 0; MENU_EDIT = 1; MENU_OPTIONS = 2; MENU_HELP = 3;
 
   MenuDefs: array[0..3] of TMenuDef = (
-    (Title: 'File';    Start: 0;  Count: 6; Width: 18; RightAlign: False; ShowKeys: False),
-    (Title: 'Edit';    Start: 6;  Count: 5; Width: 18; RightAlign: False; ShowKeys: True),
-    (Title: 'Options'; Start: 11; Count: 2; Width: 20; RightAlign: False; ShowKeys: False),
-    (Title: 'Help';    Start: 13; Count: 2; Width: 18; RightAlign: True;  ShowKeys: False));
+    (Title: 'File';    Start: 0;  Count: 8; Width: 18; RightAlign: False; ShowKeys: False),
+    (Title: 'Edit';    Start: 8;  Count: 6; Width: 18; RightAlign: False; ShowKeys: True),
+    (Title: 'Options'; Start: 14; Count: 2; Width: 20; RightAlign: False; ShowKeys: False),
+    (Title: 'Help';    Start: 16; Count: 2; Width: 18; RightAlign: True;  ShowKeys: False));
 
-  MenuTxt: array[0..14] of string =
-    ('New', 'Open...', 'Save', 'Save As...', 'Export HTML...', 'Exit',
-     'Undo', 'Redo', 'Cut', 'Copy', 'Paste',
-     'Tabs', 'Display',
+  { A DIVIDER is a menu row whose MenuTxt entry is the EMPTY STRING. It is a row in
+    every sense -- it occupies a line and counts toward Count -- but it is never
+    selectable, never fires, has no hotkey and no description. MenuIsDivider is the
+    ONLY test for one; navigation skips it, DrawPopdown paints G_H across the row
+    instead of a label, and MenuIsEnabled reports False so ExecuteMenuItem no-ops.
+    Adding one is table data: insert an '' entry and bump that menu's Count. }
+  MenuTxt: array[0..17] of string =
+    ('New', 'Open...', 'Save', 'Save As...', '', 'Export HTML...', '', 'Exit',
+     'Undo', 'Redo', '', 'Cut', 'Copy', 'Paste',
+     'Display', 'Tabs',
      'Help', 'About...');
-  MenuDescs: array[0..14] of string =
+  MenuDescs: array[0..17] of string =
     ('Removes currently loaded file from memory',
      'Opens an existing file',
      'Saves the current file',
      'Saves the current file under a new name',
+     '',
      'Exports the document as an HTML file',
+     '',
      'Exits the program',
      'Undoes the last change',
      'Redoes the last undone change',
+     '',
      'Deletes the selection and places it on the clipboard',
      'Copies the selection to the clipboard',
      'Inserts the clipboard at the cursor',
-     'Sets the tab stop used to display and insert tabs',
      'Chooses the color theme applied to the whole display',
+     'Sets the tab stop used to display and insert tabs',
      'Shows the help screen',
      'About this program');
   { Hotkeys are scoped to their own menu, so File's 'X' (Exit) and Edit's 'X' (Cut)
     coexist -- only the menu LETTERS are global. }
-  MenuHot: array[0..14] of Char =
-    ('N','O','S','A','E','X', 'U','R','X','C','V', 'T','D', 'H','A');
+  MenuHot: array[0..17] of Char =
+    ('N','O','S','A', #0,'E', #0,'X', 'U','R', #0,'X','C','V', 'D','T', 'H','A');
   { What the popdown's shortcut column shows: the letter of the control chord the app
     actually binds, caret-prefixed. #0 = no chord, so the menu accelerator letter shows.
     The chord letters differ from the accelerators (Undo is Ctrl+Z, not the 'U' that opens
     it), so printing MenuHot here would advertise a key that does nothing. }
-  MenuChord: array[0..14] of Char =
-    (#0,#0,#0,#0,#0,#0, 'Z','Y','X','C','V', #0,#0, #0,#0);
+  MenuChord: array[0..17] of Char =
+    (#0,#0,#0,#0, #0,#0, #0,#0, 'Z','Y', #0,'X','C','V', #0,#0, #0,#0);
   { FreeDOS Edit's list: raw tabs, then four widths. Name and value in one string so
     the flyout is one PutStr per row. 0 means no expansion: the tab draws as one cell
     holding the CP437 tab glyph, exactly as FreeDOS Edit shows it. }
@@ -3149,11 +3158,42 @@ begin
   Result := MenuDefs[sel].Count;
 end;
 
+{ A divider row: see the MenuTxt note. Checked by EMPTY LABEL, so the table stays
+  the single source of truth -- no parallel list of divider indices to keep in step. }
+function MenuIsDivider(sel, idx: Integer): Boolean;
+begin
+  Result := MenuTxt[MenuDefs[sel].Start + idx] = '';
+end;
+
+{ Move the popdown cursor by delta rows, WRAPPING and SKIPPING dividers -- a rule
+  you cannot stop on is the only sane behaviour, and it is what Windows/DOS menus do.
+  The skip loop is bounded by the menu's own Count, so a menu that was nothing but
+  dividers returns where it started rather than spinning forever.
+  INVARIANT this relies on: no menu may START with a divider -- every open path
+  initialises MenuItem to 0 without skipping. Trivial to honour, and worth knowing
+  before inserting a rule at the top of a menu. }
+function MenuStepItem(sel, fromItem, delta: Integer): Integer;
+var n, i, p: Integer;
+begin
+  n := MenuDefs[sel].Count;
+  p := fromItem;
+  for i := 1 to n do
+  begin
+    Inc(p, delta);
+    if p < 0 then p := n - 1
+    else if p >= n then p := 0;
+    if not MenuIsDivider(sel, p) then Exit(p);
+  end;
+  Result := fromItem;
+end;
+
 { Only Options > Tabs owns a flyout for now. The marker and the key handling both
-  ask this instead of assuming, so a second one later is a table change. }
+  ask this instead of assuming, so a second one later is a table change.
+  ⚠ This is an ITEM INDEX, so reordering Options moves it: Display is 0 and Tabs is 1
+  (Display was moved above Tabs, user). Same for MenuIsEnabled and ExecuteMenuItem. }
 function MenuHasFlyout(sel, idx: Integer): Boolean;
 begin
-  Result := (sel = MENU_OPTIONS) and (idx = 0);
+  Result := (sel = MENU_OPTIONS) and (idx = 1);
 end;
 
 { Undo/Redo follow the tape, Cut/Copy need a selection and Paste needs a non-empty
@@ -3161,12 +3201,15 @@ end;
   hide the cursor -- so only an UNSELECTED disabled item draws dim. }
 function MenuIsEnabled(sel, idx: Integer): Boolean;
 begin
+  { A divider is never enabled: it cannot be run, and reporting False here is what
+    makes ExecuteMenuItem a no-op if one is ever reached. }
+  if MenuIsDivider(sel, idx) then Exit(False);
   if sel <> MENU_EDIT then Exit(True);
   case idx of
     0: Result := TapeCanUndo;
     1: Result := TapeCanRedo;
-    2: Result := SelHasSpan;      { Cut }
-    3: Result := SelHasSpan;      { Copy }
+    3: Result := SelHasSpan;      { Cut }
+    4: Result := SelHasSpan;      { Copy }
   else Result := ClipText <> '';  { Paste }
   end;
 end;
@@ -3478,6 +3521,10 @@ begin
     if SubOpen then desc := 'Enter selects, Esc goes back'
     { A disabled item says so HERE: while a menu is open the status row shows the item
       description, not StatusMsg, so a message set in ExecuteMenuItem is never drawn. }
+    { A divider has nothing to describe -- it is a rule, not a command. Checked BEFORE
+      the enabled test, because MenuIsEnabled is False for a divider and would otherwise
+      print 'Not available yet' on a line. }
+    else if MenuIsDivider(MenuSel, MenuItem) then desc := ''
     else if not MenuIsEnabled(MenuSel, MenuItem) then desc := 'Not available yet'
     else desc := MenuDescs[MenuDefs[MenuSel].Start + MenuItem];
     PutStr(2, STATUS_ROW, desc, aStatus);
@@ -3598,6 +3645,15 @@ begin
   for i := 0 to MenuDefs[MenuSel].Count - 1 do
   begin
     idx := MenuDefs[MenuSel].Start + i;
+    { A divider is a rule across the interior, not a row of text: no label, no
+      shortcut, no flyout pointer, and never the inverse attr (it cannot be the
+      selected item -- navigation skips it -- but drawing it inverse would also
+      turn the whole rule into a highlight bar if a navigation bug ever landed here). }
+    if MenuIsDivider(MenuSel, i) then
+    begin
+      FillRect(left + 1, top + 1 + i, left + w - 2, top + 1 + i, G_H, aDialog);
+      Continue;
+    end;
     if i = MenuItem then attr := iDialog
     else if not MenuIsEnabled(MenuSel, i) then attr := aDim
     else attr := aDialog;
@@ -4038,26 +4094,31 @@ begin
       { Seed with CurFile so the browser opens on the DOCUMENT's drive and directory,
         exactly as export does; with no seed it opened on the DOS current disk. }
       3: BeginBrowser(2, CurFile);
-      4: DoExport;
-      5: HandleEsc;
+      { 4 and 6 are the rules around Export (user wanted one above and below);
+        MenuItem can never rest on one, but the case labels are explicit so a
+        future edit cannot silently renumber Export onto a divider slot. }
+      5: DoExport;
+      7: HandleEsc;
     end;
   end
   else if MenuSel = MENU_EDIT then
   begin
+    { Index 2 is the rule between the undo group and the clipboard group. }
     case MenuItem of
       0: DoUndo;
       1: DoRedo;
-      2: DoCut;
-      3: DoCopy;
-      4: DoPaste;
+      3: DoCut;
+      4: DoCopy;
+      5: DoPaste;
     end;
   end
   else if MenuSel = MENU_OPTIONS then
   begin
-    { Item 0 (Tabs) is the flyout and was handled above; Display is a command
-      that opens its own window. }
+    { Display is 0 and opens its own window; Tabs is 1, the flyout, and was
+      handled above before this case ran. Indices follow the table order --
+      Display was moved above Tabs (user). }
     case MenuItem of
-      1: ShowDisplayDialog;
+      0: ShowDisplayDialog;
     end;
   end
   else if MenuSel = MENU_HELP then
@@ -4087,7 +4148,9 @@ end;
 procedure ShowDisplayDialog;
 const
   DF_LIST = 0; DF_OK = 1; DF_CANCEL = 2;
-  BL = 21; BR = 60; BT = 7; BB = 19;
+  BL = 21; BR = 60; BT = 7;
+  BB = 18;   { one row shorter since the help line was dropped }
+
 var
   n, sel, focus, i, idx, listBot, orig: Integer;
   res: Char;
@@ -4125,7 +4188,9 @@ begin
       if idx = sel then attr := iDialog else attr := aDialog;
       PutStr(BL + 4, BT + 5 + i, TThemes[idx].Name, attr);
     end;
-    PutStr(BL + 3, BB - 3, 'Up/Dn preview  Tab moves  Esc cancels', aDialog);
+    { No help line: Up/Down to preview, Tab to move and Esc to cancel are standard
+      DOS dialog behaviour and restating them cost a row (user). BB is one row
+      shorter to match. }
     DrawButton(BL + 6,  BB - 2, 'OK',     focus = DF_OK);
     DrawButton(BL + 23, BB - 2, 'Cancel', focus = DF_CANCEL);
     FlushVideo;
@@ -4424,8 +4489,9 @@ begin
   if IsExtKey then
   begin
     case KeyScan of
-      $48: begin Dec(MenuItem); if MenuItem < 0 then MenuItem := numItems-1; end;
-      $50: begin Inc(MenuItem); if MenuItem >= numItems then MenuItem := 0; end;
+      { Up/Down step through MenuStepItem so dividers are skipped, not landed on. }
+      $48: MenuItem := MenuStepItem(MenuSel, MenuItem, -1);
+      $50: MenuItem := MenuStepItem(MenuSel, MenuItem,  1);
       $4B: begin Dec(MenuSel); if MenuSel < 0 then MenuSel := MenuCountMenus-1;
              MenuItem := 0; end;
       { Right ALWAYS moves menus. Opening the flyout here made Help unreachable: Right
