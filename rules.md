@@ -410,6 +410,12 @@ the native reference · HTML export byte-compared · mode set and restore · the
   pairs only — comparing all pairs flags Dark's body ink against its inverse chrome ink, which never touch.
   Still not a VM: the **1/3 luminance level is monitor-dependent** and on some monitors reads as plain black,
   which matters because `$78` is the only dim mono has — so the MDA VM remains the last word.
+  **A nibble is a FIELD, never an attribute byte.** Nothing on mono has an appearance until the byte is
+  composed (`(bg << 4) | fg`), so every mono preview — swatch, picker, chip — composes first and decodes
+  second: nibble `8` read as `$08` is Non-Display, but the app is emitting `$78`, which is dim. The same
+  discipline applies to the byte itself: `derived(t, mono)` mirrors `ApplyTheme`'s swap, so **`aDim` is the
+  only emitted byte that differs between a display class** and any mono view computed from `dim` shows the
+  wrong dim ink. A wiring harness asserts both (plus that the table invariants see through `dimMono`).
 * **Export stays faithful to the live `TTheme`:** each row carries `onKinds: [vkMono, …]` and table order is free
   (no sort). **Verified byte-faithful to the real rows in `dos/markit.pas`** — the check derives the row list,
   the order and the array bound from the Pascal source rather than naming themes, so a row added or retired on

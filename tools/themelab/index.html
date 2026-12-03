@@ -92,6 +92,15 @@
     text-shadow: 0 0 2px #000, 0 0 2px #000;
   }
   .sw.on { outline: 2px solid var(--accent); outline-offset: 1px; }
+  /* In the MDA view: a nibble that decodes exactly like the selected one is the
+     same choice, so say so -- mono has far fewer appearances than nibbles. */
+  .sw.equiv { outline: 1px dashed rgba(255,255,255,.6); outline-offset: -3px; }
+  .sw.und { text-decoration: underline; }
+  /* A swatch whose decoded cell would show nothing at all (Non-Display, or ink at
+     the field's own level): hatched, so "this choice is invisible" reads as a
+     finding rather than as a broken control. */
+  .sw.flat { background-image: repeating-linear-gradient(45deg,
+               rgba(128,128,128,.55) 0 2px, transparent 2px 5px); }
   .sw.blinkable { position: relative; }
   .sw.blinkable::after { content: ""; position: absolute; top: 1px; right: 1px; width: 0; height: 0;
     border-left: 5px solid transparent; border-top: 5px solid #fff; opacity: .75; }
@@ -220,13 +229,18 @@
       <div id="surfaces" style="margin-top:11px"></div>
       <div class="surf">
         <h3>Mono variant</h3>
-        <div class="sub">Used only on MDA. Untick &ldquo;same as dim&rdquo; to override;
-          mono can only dim <em>inside</em> a bright field, so a dark-field theme has to
-          degrade its dim to normal text.</div>
+        <div class="sub">Used only on MDA: <code>ApplyTheme</code> swaps <code>dimMono</code> in for
+          <code>dim</code> on a mono display, so this is the byte mono uses for a disabled item.
+          Untick &ldquo;dimMono = dim&rdquo; to override. Mono can only dim <em>inside</em> a bright
+          field, so a dark-field theme has to degrade its dim to normal text.</div>
         <div class="row">
           <label><input type="checkbox" id="dmsame" checked> dimMono = dim</label>
           <label>fg <select id="dmf"></select></label>
           <label>bg <select id="dmb"></select></label>
+        </div>
+        <div class="row">
+          <span class="chip" id="dmchip">Aa</span>
+          <span class="muted" id="dmchipname"></span>
         </div>
       </div>
     </div>
@@ -469,8 +483,12 @@ let fmt = "pascal";
 function clone(t) { return JSON.parse(JSON.stringify(t)); }
 function hex2(n) { return "$" + (n < 16 ? "0" : "") + n.toString(16).toUpperCase(); }
 
-/* RefreshTheme(), transcribed. This is the only colour arithmetic in either place. */
-function derived(t) {
+/* RefreshTheme(), transcribed. This is the only colour arithmetic in either place.
+   `mono` mirrors ApplyTheme in dos/markit.pas — `if IsMono then DimInk := dimMono
+   else DimInk := dim` — so aDim is the ONE byte whose value depends on the display,
+   and any mono preview computed from `dim` shows the wrong dim ink. */
+function derived(t, mono) {
+  const dimInk = (mono && t.dimMono) ? t.dimMono : t.dim;
   const d = {};
   d.aBody   = (t.body[1]   << 4) | t.body[0];
   d.iBody   = (t.body[0]   << 4) | t.body[1];
@@ -480,7 +498,7 @@ function derived(t) {
   d.aDialog = (t.dialog[1] << 4) | t.dialog[0];
   d.iDialog = (t.dialog[0] << 4) | t.dialog[1];
   d.aStatus = (t.status[1] << 4) | t.status[0];
-  d.aDim    = (t.dim[1]    << 4) | t.dim[0];
+  d.aDim    = (dimInk[1]   << 4) | dimInk[0];
   return d;
 }
 
@@ -510,8 +528,8 @@ function menuBarCol(i) {
   return col;
 }
 
-function drawScreen(t, state, showSel) {
-  const d = derived(t);
+function drawScreen(t, state, showSel, mono) {
+  const d = derived(t, mono);
   const s = Screen();
 
   /* body: the whole screen starts as an invisible body field */
@@ -702,7 +720,7 @@ function renderScreen() {
   const state = document.getElementById("state").value;
   const showSel = document.getElementById("showsel").value === "1";
   const view = viewOpts();
-  const s = drawScreen(theme, state, showSel);
+  const s = drawScreen(theme, state, showSel, view.kind === "mono");
   const el = document.getElementById("screen");
   const frag = document.createDocumentFragment();
   for (let r = 0; r < ROWS; r++) {
@@ -735,8 +753,11 @@ function surfaceOfAttr(attr, d) {
 }
 
 function renderDerived() {
-  const d = derived(theme);
+  /* The table is the app's output for THIS view, so on MDA its aDim row is the
+     dimMono byte — the same swap ApplyTheme does at run time. */
   const view = viewOpts();
+  const d = derived(theme, view.kind === "mono");
+  const dMono = derived(theme, true);
   const rows = Object.entries(d).map(([k, v]) => {
     const c = cellColors(v, view.blinkMode, view.kind, view.phosphor);
     const fg = v & 15, bg = (v >> 4) & 7;
@@ -747,8 +768,10 @@ function renderDerived() {
       ? '<td class="muted">invisible</td>'
       : '<td class="' + (cr < 3 ? "warn" : "muted") + '">' + cr.toFixed(2) + ":1</td>";
     /* The mono decode is shown in BOTH views: the commonest mono mistake is
-       making a theme that looks fine in colour and collapses on MDA. */
-    const m = mdaDecode(v, view.phosphor);
+       making a theme that looks fine in colour and collapses on MDA. It decodes
+       the MONO derivation, so the aDim row shows dimMono -- the byte mono gets --
+       even while the user is looking at the colour view. */
+    const m = mdaDecode(dMono[k], view.phosphor);
     const mCell = (k[0] === "b")
       ? '<td class="muted">non-display</td>'
       : '<td><span class="chip" style="background:' + m.bg + ";color:" + m.fg + '">Aa</span> '
@@ -785,7 +808,9 @@ function contrast(a, b) {
        loses the distinction -- which is a warning, not a fault.
    Returns { legal, notes: [{level, text}] }. */
 function monoReport(t) {
-  const d = derived(t);
+  /* A mono verdict must be taken on the bytes mono actually gets, and mono's dim
+     role is dimMono, not dim. */
+  const d = derived(t, true);
   const notes = [];
   let legal = true;
   const blinkers = [], underlines = [], invisible = [], collapsed = [], eraseDraws = [];
@@ -834,12 +859,20 @@ function monoReport(t) {
 function monoLegal(t) { return monoReport(t).legal; }
 
 function renderChecks() {
-  const d = derived(theme);
+  /* Colour checks read the colour derivation and the mono report reads the mono one,
+     because aDim is the byte that differs (dim vs dimMono). The two table INVARIANTS
+     -- never bit 7, never foreground RGB 001 -- bind both dim roles, so they are
+     checked against the union of the two derivations: a dimMono that blinks or
+     underlines is a broken row even when dim itself is clean. */
+  const d = derived(theme, false);
+  const dMono = derived(theme, true);
+  const bytesOf = k => hex2(d[k]) + (dMono[k] === d[k] ? "" : "/" + hex2(dMono[k]));
+  const offending = test => Object.keys(d).filter(k => test(d[k]) || test(dMono[k]));
   const out = [];
   const names = Object.keys(d);
-  const blinkers = names.filter(k => d[k] & 0x80);
+  const blinkers = offending(b => b & 0x80);
   if (blinkers.length)
-    out.push('<li class="bad"><strong>Blink:</strong> ' + blinkers.join(", ") +
+    out.push('<li class="bad"><strong>Blink:</strong> ' + blinkers.map(k => k + "=" + bytesOf(k)).join(", ") +
       " has bit 7 set. On CGA/EGA/VGA that blinks instead of giving a colour, and the table " +
       "invariant is that no theme ever sets it.</li>");
   else out.push('<li class="ok"><strong>No blink.</strong> Every background nibble is 0&ndash;7.</li>');
@@ -848,9 +881,9 @@ function renderChecks() {
      on MDA any fg RGB 001 underlines whatever the background is, and on CGA the
      same byte is a coloured glyph. That is the divergence the invariant exists
      to prevent, so the check is on (byte & 7) === 1, not on byte === $01. */
-  const ones = names.filter(k => (d[k] & 7) === 1);
+  const ones = offending(b => (b & 7) === 1);
   if (ones.length)
-    out.push('<li class="bad"><strong>Underlines on MDA</strong> (' + ones.map(k => k + "=" + hex2(d[k])).join(", ") +
+    out.push('<li class="bad"><strong>Underlines on MDA</strong> (' + ones.map(k => k + "=" + bytesOf(k)).join(", ") +
       "): foreground RGB 001. On mono that draws an underline whatever the background; on CGA it is a coloured glyph &mdash; " +
       "the divergence IBM warned about. No theme may emit it.</li>");
   else out.push('<li class="ok"><strong>No underline byte</strong> &mdash; no emitted byte has foreground RGB 001.</li>');
@@ -946,19 +979,52 @@ function renderPaletteRef() {
 /* Text colour for a swatch label: white on the dark half of the palette. */
 function darkPal(i) { return i === 0 || i === 1 || i === 4 || i === 5 || i === 8; }
 
-function swatchGrid(container, labelText, value, onChange, allowBlink) {
+/* A nibble is a FIELD, not an attribute: on mono it has no appearance of its own
+   until it is composed with the nibble on the other side of the byte. So in the MDA
+   view every swatch previews the byte this choice would actually emit -- composed
+   with the other field of the same surface -- and what THAT decodes to. Decoding a
+   bare nibble as if it were an attribute byte is the mistake this avoids: nibble 8
+   read as $08 is Non-Display, but the app is really emitting $78, which is dim. */
+function monoNibble(nib, ctx) {
+  if (!ctx || !ctx.mono) return null;
+  const attr = ctx.field === "fg"
+    ? (((ctx.other & 15) << 4) | (nib & 15))
+    : (((nib & 15) << 4) | (ctx.other & 15));
+  return { attr: attr & 255, m: mdaDecode(attr & 255, ctx.phosphor) };
+}
+/* Two nibbles are the same CHOICE on mono when their cells cannot be told apart. */
+function monoLook(m) { return m.bg + "|" + m.fg + "|" + (m.underline ? "u" : "n"); }
+
+function swatchGrid(container, labelText, value, onChange, allowBlink, ctx) {
   const lab = document.createElement("div");
   lab.className = "lab";
   lab.textContent = labelText;
   const grid = document.createElement("div");
   grid.className = "pal";
+  const sel = monoNibble(value, ctx);
   PAL.forEach(p => {
     const b = document.createElement("button");
-    b.className = "sw" + (p.i === value ? " on" : "") + (allowBlink && p.i >= 8 ? " blinkable" : "");
-    b.style.background = p.hex;
-    b.style.color = darkPal(p.i) ? "#fff" : "#000";
+    let cls = "sw" + (p.i === value ? " on" : "") + (allowBlink && p.i >= 8 ? " blinkable" : "");
+    const mn = monoNibble(p.i, ctx);
+    let title = p.i + " " + p.name + " " + p.hex + (allowBlink && p.i >= 8 ? "   bit 7 = BLINK" : "");
+    if (mn) {
+      const m = mn.m;
+      cls += (m.underline ? " und" : "") +
+             (p.i === value || !sel ? "" : (monoLook(m) === monoLook(sel.m) ? " equiv" : "")) +
+             (m.blank || m.bg === m.fg ? " flat" : "");
+      title = p.i + " \u2192 " + hex2(mn.attr) + " on MDA: " + m.name + "  (" +
+              m.fgLevel + " ink on " + m.bgLevel + " field)";
+      /* backgroundColor, not the `background` shorthand: the shorthand resets
+         background-image, which would wipe the .flat hatch this class draws. */
+      b.style.backgroundColor = m.bg;
+      b.style.color = m.fg;
+    } else {
+      b.style.backgroundColor = p.hex;
+      b.style.color = darkPal(p.i) ? "#fff" : "#000";
+    }
+    b.className = cls;
     b.textContent = p.i;
-    b.title = p.i + " " + p.name + " " + p.hex + (allowBlink && p.i >= 8 ? "   bit 7 = BLINK" : "");
+    b.title = title;
     b.onclick = () => onChange(p.i);
     grid.appendChild(b);
   });
@@ -967,6 +1033,15 @@ function swatchGrid(container, labelText, value, onChange, allowBlink) {
 }
 
 function renderSurfaces() {
+  const view = viewOpts();
+  const mono = view.kind === "mono";
+  const phosphor = view.phosphor;
+  /* Mono labels in mono's own terms -- on MDA bit 3 is the intensity line and only
+     foreground RGB 000 / 001 / 111 do anything distinct at all. */
+  const fgLab = mono ? "foreground   (MDA: 0 no glyph \u00b7 1 underline \u00b7 7 ink; 8/9/15 intense)"
+                     : "foreground   (bit 3 = intensity)";
+  const bgLab = mono ? "background   (MDA: 0 black field \u00b7 7 bright field \u00b7 bit 7 = blink)"
+                     : "background   (8-15 set bit 7 = blink)";
   const host = document.getElementById("surfaces");
   host.replaceChildren();
   SURFACES.forEach(su => {
@@ -975,10 +1050,12 @@ function renderSurfaces() {
     const h = document.createElement("h3"); h.textContent = su.label;
     const sub = document.createElement("div"); sub.className = "sub"; sub.textContent = su.sub;
     card.appendChild(h); card.appendChild(sub);
-    swatchGrid(card, "foreground   (bit 3 = intensity)", theme[su.key][0],
-               v => { theme[su.key][0] = v; refresh(); }, false);
-    swatchGrid(card, "background   (8-15 set bit 7 = blink)", theme[su.key][1],
-               v => { theme[su.key][1] = v; refresh(); }, true);
+    swatchGrid(card, fgLab, theme[su.key][0],
+               v => { theme[su.key][0] = v; refresh(); }, false,
+               { mono, phosphor, field: "fg", other: theme[su.key][1] });
+    swatchGrid(card, bgLab, theme[su.key][1],
+               v => { theme[su.key][1] = v; refresh(); }, true,
+               { mono, phosphor, field: "bg", other: theme[su.key][0] });
     const row = document.createElement("div"); row.className = "row"; row.style.marginTop = "8px";
     const sw = document.createElement("button"); sw.textContent = "swap fg / bg";
     sw.onclick = () => { const a = theme[su.key]; theme[su.key] = [a[1], a[0]]; refresh(); };
@@ -993,7 +1070,9 @@ function renderSurfaces() {
   });
 
   const mf = document.getElementById("dmf"), mb = document.getElementById("dmb");
-  fillSelect(mf, theme.dimMono[0]); fillSelect(mb, theme.dimMono[1]);
+  fillSelect(mf, theme.dimMono[0], { mono, phosphor, field: "fg", other: theme.dimMono[1] });
+  fillSelect(mb, theme.dimMono[1], { mono, phosphor, field: "bg", other: theme.dimMono[0] });
+  renderDimChip(view);
   mf.onchange = () => { document.getElementById("dmsame").checked = false; theme.dimMono[0] = +mf.value; refresh(); };
   mb.onchange = () => { document.getElementById("dmsame").checked = false; theme.dimMono[1] = +mb.value; refresh(); };
   document.getElementById("dmsame").onchange = e => {
@@ -1001,18 +1080,33 @@ function renderSurfaces() {
   };
 }
 
-function fillSelect(sel, value) {
+/* The mono dim byte, live, next to the controls that set it. This is the one role
+   whose byte differs between the colour row and the mono row, so it is shown where
+   it is chosen -- "dim" is a relationship between two luminance levels, and the only
+   honest way to show it is the composed cell. */
+function renderDimChip(view) {
+  const chip = document.getElementById("dmchip"), cap = document.getElementById("dmchipname");
+  if (!chip || !cap) return;
+  const attr = (((theme.dimMono[1] & 15) << 4) | (theme.dimMono[0] & 15)) & 255;
+  const m = mdaDecode(attr, view.phosphor);
+  chip.style.background = m.bg; chip.style.color = m.fg;
+  chip.textContent = m.blank ? "  " : "Aa";
+  cap.textContent = hex2(attr) + " on MDA: " + m.name + "  (" + m.fgLevel + " ink on " +
+                    m.bgLevel + " field)" +
+                    (view.kind === "mono" ? "" : "   \u00b7 used on MDA only");
+}
+
+function fillSelect(sel, value, ctx) {
   if (!sel.options.length)
     PAL.forEach(p => { const o = document.createElement("option"); o.value = p.i;
       o.textContent = p.i + " \u00b7 " + p.name; sel.appendChild(o); });
   sel.value = value;
-  /* The swatch behind the picker shows what this nibble looks like in the view
-     the user is working in, not always its CGA colour. */
-  const view = viewOpts();
-  const c = view.kind === "mono" ? mdaDecode(value, view.phosphor) : null;
-  sel.style.background = c ? c.bg : PAL[value].hex;
-  sel.style.color = c ? c.fg : ((value === 0 || value === 1 || value === 4 ||
-                                 value === 5 || value === 8) ? "#fff" : "#000");
+  /* The swatch behind the picker shows this nibble as the view shows it: on CGA its
+     palette colour, on MDA the decode of the byte it forms with the other field. */
+  const mn = monoNibble(value, ctx);
+  sel.style.background = mn ? mn.m.bg : PAL[value].hex;
+  sel.style.color = mn ? mn.m.fg : (darkPal(value) ? "#fff" : "#000");
+  sel.title = mn ? hex2(mn.attr) + " on MDA: " + mn.m.name : "";
 }
 
 /* -------------------------------------------------------------------- export */
@@ -1038,7 +1132,8 @@ function colorSummary(t) {
      whether the theme can survive mono instead of leaving that to be asked. */
   const d = derived(t);
   const monoKeys = ["aBody", "iBody", "aChrome", "aDialog", "aStatus", "aDim"];
-  const mono = monoKeys.map(k => "  " + k.padEnd(8) + hex2(d[k]) + " -> " + mdaDecode(d[k], "gray").name);
+  const dm = derived(t, true);          /* mono gets dimMono, so the summary must too */
+  const mono = monoKeys.map(k => "  " + k.padEnd(8) + hex2(dm[k]) + " -> " + mdaDecode(dm[k], "gray").name);
   const rep = monoReport(t);
   return t.name + "  -- shows on " + where + "\n" +
          rows.join("\n") + "\n" +
@@ -1139,7 +1234,7 @@ function renderLibrary() {
       /* In mono the strip shows the decoded appearance of the surface's normal
          byte, which is the only honest mono preview of a swatch. */
       const c = view.kind === "mono"
-        ? cellColors(derived(t)["a" + k[0].toUpperCase() + k.slice(1)], "blink", "mono", view.phosphor)
+        ? cellColors(derived(t, true)["a" + k[0].toUpperCase() + k.slice(1)], "blink", "mono", view.phosphor)
         : { bg: PAL[t[k][1]].hex, fg: PAL[t[k][0]].hex };
       d.style.background = c.bg; d.style.color = c.fg;
       d.title = k + " " + t[k].join("/"); d.textContent = "Aa";
@@ -1200,6 +1295,10 @@ function setKindBoxes(kinds) {
 function refresh() {
   theme.name = (document.getElementById("tname").value || "Untitled").slice(0, 10);
   theme.kinds = readKindBoxes();
+  /* While "dimMono = dim" is ticked the two must not drift: editing the colour dim
+     with the box ticked used to leave a stale override behind that the label
+     claimed was equal, and that stale byte is exactly what mono would render. */
+  if (document.getElementById("dmsame").checked) theme.dimMono = theme.dim.slice();
   renderSurfaces(); renderScreen(); renderDerived(); renderChecks();
   document.getElementById("export").value = exportText(theme, fmt);
   document.querySelectorAll(".tabs button").forEach(b =>
@@ -1210,6 +1309,8 @@ function loadTheme(n) {
   theme = clone(BUILTIN[n]);
   document.getElementById("tname").value = theme.name;
   setKindBoxes(theme.kinds);
+  document.getElementById("dmsame").checked =
+    theme.dimMono[0] === theme.dim[0] && theme.dimMono[1] === theme.dim[1];
   refresh();
 }
 
