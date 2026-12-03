@@ -174,8 +174,8 @@
 moves only on the user's explicit word.
 
 **Deployed binary: 180,374 B**, DGROUP `0x9780` = **38,784 B** (26,752 B headroom under the 64 KB segment
-limit), stack `0x2000`, against the 512 KB ceiling. Built with the **shipped** recipe — `-O2 -Os` is still not
-VM-validated, so it is excluded; a test build with them is 9,328 B smaller. Gates green on its source:
+limit), stack `0x2000`, against the 512 KB ceiling. Built **without `-O2 -Os`** — the flags are validated and
+belong in every build (see *Size levers*); the next deploy recovers **9,392 B**. Gates green on its source:
 conformance **652/652** with `-Cr -Co -Ci`, differential corpus **IDENTICAL** to golden, `undo_test`
 **109/109**, `ls_test` 61/61, `punct_test` OK; comparison-warning gate at zero, total warnings the 3
 deliberate `NEW`/`DISPOSE`-for-objects hints. Confirmed on target before deploying: About reads
@@ -270,7 +270,9 @@ the native reference · HTML export byte-compared · mode set and restore · the
 * **T20 export progress** — one pass over a document that already fits conventional RAM, no measured slow
   phase: a progress bar is not justified.
 * **Size levers, measured 2026-12-02** (map-aggregated on the current build, 181,214 B / DGROUP 38,808 B);
-  none ordered yet. `-O2 -Os` = **−9,392 B EXE / +208 B DGROUP**, blocked only on VM validation. `RunBench`
+  none ordered yet. `-O2 -Os` = **−9,392 B EXE / +208 B DGROUP** (171,822 B / DGROUP 39,016 B, 26,520 B
+  headroom), re-measured both arms on the current source; **validated and ready — the deployed build does not
+  carry them**, so shipping them is a deploy decision. `RunBench`
   (the `/B` startup benchmark, dev-only) = **−705 B EXE**. `RealBuf` = **−4,000 B DGROUP**, but the flush diff
   would then read video memory per cell instead of a RAM mirror — a latency risk, and DGROUP headroom is
   26,728 B, so it is not needed. **Dead source is not a size lever:** smartlinking already drops 8,840

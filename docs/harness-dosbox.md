@@ -237,7 +237,7 @@ shutdown procedure is in `rules.md`.
 ```
 cd /root/tui   # markit.pas + cmark.pas + cmarkutil.pas + entities.inc + casefold.inc + punctsym.inc
 rm -f cmark.ppu cmark.a cmarkutil.ppu cmarkutil.a markit.a markit-large.exe
-/root/fpc-dos/bin/ppcross8086 -Tmsdos -WmLarge -CX -XX \
+/root/fpc-dos/bin/ppcross8086 -Tmsdos -WmLarge -CX -XX -O2 -Os -Xm \
   -Fu/root/fpc-dos/lib/fpc/3.2.2/units/msdos/8086-large/rtl \
   -Fu/root/fpc-dos/lib/fpc/3.2.2/units/msdos/8086-large/rtl-console \
   -Fu/root/tui -o/root/tui/markit-large.exe /root/tui/markit.pas
@@ -247,9 +247,14 @@ echo "COMPILE_EXIT=${PIPESTATUS[0]}"   # MUST verify 0 — `tail` in a pipe hide
 - **Stack comes from the SOURCE:** `{$M $2000,$0}` in `dos/markit.pas` (8 KB) — the recipe needs no `-Cs`
   and a build cannot silently revert to the RTL's 16 KB default. Verify
   `grep '^ STACK||STACK' MARKIT.map` → `0x2000`.
-- **`-O2 -Os` = −8,296 B**, user-approved and in the current *test* binary, but **never VM-validated** —
-  until it is, the shipped recipe is exactly the block above. `-O3 -Os` −8,312; `-Os` alone −32; `-Xs` = 0
-  (no symbol table in a DOS EXE).
+- **`-O2 -Os` belongs in EVERY build, shipped and test** (user-approved; the T6 hardware debt is retired —
+  deployed builds 20 and 22 carried them and the user has run those on the 8088 VMs without issue). Omitting
+  them ships a binary ~9 KB larger for nothing. Measured on the 2026-12-02 source, one fresh dir each:
+  **with = 171,822 B / DGROUP `0x9868` = 39,016 B** (26,520 B headroom); **without = 181,214 B / DGROUP
+  `0x9798` = 38,808 B** — **−9,392 B EXE / +208 B DGROUP**. `-O3 -Os` is no better than `-O2 -Os`, `-Os` alone
+  does almost nothing, and `-Xs` = 0 (no symbol table in a DOS EXE).
+- **`-Xm` is byte-neutral** — the map build and the non-map build are `cmp`-identical, so always pass it: a
+  deploy without a map leaves no way to symbolise a crash address on that exact binary.
 - **Compile every variant in a FRESH directory** — a reused one with `.ppu`/`.o` silently links units built
   with different options and produces fake numbers. Proof of a real rebuild: `Compiling …/cmark.pas` and
   ~8,100 lines in the log.
@@ -263,10 +268,8 @@ echo "COMPILE_EXIT=${PIPESTATUS[0]}"   # MUST verify 0 — `tail` in a pipe hide
   on the Mac). A stale `.ppu` in a reused dir also **suppresses warnings and fakes the warning count** —
   that is how the project's #1 gate nearly got reported broken. `rm -rf` + `mkdir` the build dir every
   time; proof of a real rebuild is `8320 lines compiled` in the log.
-- **Size comparisons are only valid within one flag set.** The current test-binary recipe carries
-  `-O2 -Os -Xm`: from the repo sources it reproduces **156,318 B / DGROUP `0x92F0` / md5
-  `eff12e79d5ccfd5c90b1ccae8c613849`** byte-for-byte (verified twice, 2026-12-02). The same sources
-  without `-O2 -Os` give **165,084 B / DGROUP `0x927E`** — an 8,766 B gap that is flags, not code.
+- **Size comparisons are only valid within one flag set**, and absolute sizes are only valid for the source
+  they were measured on — re-measure both arms in fresh dirs rather than reusing a remembered number.
 - `/root/sb.sh <name> -O2 -Os` builds and prints size + DGROUP. **Flags are ARGUMENTS**: without them you
   get an unoptimised build (197,074 B) comparable to nothing.
 - **The i8086 log is an instrument: keep `Comparison might be always false` = 0 and `Comment level` = 0.
