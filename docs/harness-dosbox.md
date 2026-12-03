@@ -315,6 +315,11 @@ feel questions need a VM.
   `-i 4028609E`, not `-i 4028-609E`, which dies with `Volume ID must be a
   hexadecimal number`.** Then `fsck.fat -v`, md5 every file back out of the image,
   and diff the BPB against the blessed `markit35.DSK`.
+- **⚠ `mcopy -ma ::/*` silently TRUNCATES binaries when extracting** `[MEAS 2026-12-03]`: the `.MD` fixtures
+  came out at the right size but every `.EXE` came out at a fraction of it (MARKIT 17,825 B of 175,668 B),
+  with no error and no warning. **Extract one file at a time** (`mcopy -i IMG ::NAME NAME`) and check each
+  size against `mdir` — that returned every file byte-identical. Do not conclude from a wildcard extract that
+  a disk is corrupt; it was the extraction, not the disk.
 - **mtools:** every command needs `-i <image>` (else `Drive '::' not supported`). `mcopy` silently refuses to
   overwrite without `-o` — pass `-o` **and verify the byte count** with `mdir`. `mdel` prompts and reads
   answers from the piped script, swallowing every later line: `mdel … </dev/null`. `mdir` separates name

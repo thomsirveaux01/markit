@@ -570,6 +570,9 @@ the native reference · HTML export byte-compared · mode set and restore · the
   Still unmeasured from the old T16 list: fixed buffers for the remaining per-char appends, table-driving
   `HtmlBlockType`, collapsing repeated set expressions, dynamic→fixed/linked arrays (~1.7 KB, but it changes
   RAM behaviour, so it is its own decision).
+  **From the mouse work: collapse the ~11 `FillChar`+`Intr($33)` call sites into one helper (est. 0.5–0.9 KB)**
+  — **PARKED 2026-12-03 by user order**, to be taken up inside a thorough optimisation pass rather than
+  piecemeal. Unmeasured estimate, so it enters that pass as a candidate, not a number.
 * **Document ceiling** — `MaxDocBytes` is 32,767 bytes on the 16-bit build (`TODO(buffer-pooling)`,
   `dos/markit.pas`); deferred as unlikely to block an alpha/beta and may fall out of feature work. The real
   ceiling is the engine's **per-line arrays**, not the front-end's storage.
