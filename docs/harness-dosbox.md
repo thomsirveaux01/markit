@@ -107,16 +107,26 @@ shutdown procedure is in `rules.md`.
   stale shading that a screenshot hides, and works while the app runs. This is how selection rendering
   (`$70` = `AT_INV` inside the text area only, so chrome's own `$70` cannot fake a result) was verified.
   `[MEAS 2026-12-02]`
-- **This DOSBox does not reproduce adapter rendering** (see `rules.md`). Mode 3 renders attribute nibbles
-  swapped vs the standard convention on the default machine type (swapped and unswapped identically under
-  `machine=cga`); mode-7 reverse video renders on `svga_s3`, not `machine=hercules`. Adapter switching:
-  append `[dos] machine=cga|hercules|svga_s3` to the **container's** DOSBox conf (back up first,
-  `/root/dosbox-conf-backup.txt`).
-- **⚠ DOSBox is not an EGA.** It does **not implement INT 10h `AH=12h AL=10h`** — measured 2026-12-03 with
-  `tools/vmprobes/egaid.pas` on `svga_s3`/DOS 3.30: the `BX=$BEEF`/`CX=$BEEF` sentinels come back **unchanged**
-  on a machine whose `AX=1A00` answers as VGA. So the EGA-vs-CGA branch (`1210h`) **cannot be tested in the
-  container at all** — VM-only. Same probe: DOSBox's `F000` has **no `'IBM RUNTIME CONFIG'` anywhere in the
-  segment** (full-segment scan, not just `AA55`), and its video ROM at `C000` is 32,768 B with `C000:001E=49`.
+- **⚠ `machine=` lives in the `[dosbox]` section, NOT `[dos]`.** A `[dos] machine=cga` line is **silently
+  ignored** — measured 2026-12-03: with it in `[dos]`, `EGAID` output was **byte-identical** to the `svga_s3`
+  run (still `AX=1A00 => VGA-class`); moved to `[dosbox]` it took effect at once (`AX=1A00` echoes, no `C000`
+  video ROM, `40:63` still `$3D4`). **So every "measured under `machine=cga`/`hercules`" claim in this file that
+  predates 2026-12-03 was taken with the switch ignored, i.e. on the default machine — re-measure before
+  repeating any of them**, including "mode 3 renders attribute nibbles swapped" and "mode-7 reverse video
+  renders on `svga_s3`, not `machine=hercules`". Correct switching: prepend
+  `[dosbox]` newline `machine=cga|hercules|svga_s3` to the **container's**
+  `.config/dosbox-automation/dosbox-automation.conf` (back up first), then full stack restart — a conf edit
+  needs DOSBox to restart, not just a guest reboot. This DOSBox still does not reproduce adapter *rendering*
+  (see `rules.md`); use a VM for how an attribute looks.
+- **DOSBox does implement INT 10h `AH=12h BL=10h`** (the EGA info call) — `tools/vmprobes/egaid.pas`,
+  `[MEAS 2026-12-03]`: default machine answers `BH=00 BL=03 CH=00 CL=09`; `machine=cga` leaves the sentinels
+  alone (`BH=FF BL=10`) and echoes `AX=1A00`, i.e. **a correct CGA negative**. So the EGA-vs-CGA ladder IS
+  partly container-checkable — the CGA half proves the test does not lie the other way. **Only the positive
+  (a real EGA answering) needs a VM.** An earlier note here claimed DOSBox did not implement the call at all;
+  that was measured with the selector in `AL` and `BL=$EE`, an undefined subfunction, so it was measuring a
+  call that was never made — see `rules.md` Video detection. Same probe, still true: DOSBox's `F000` has no
+  `'IBM RUNTIME CONFIG'` anywhere in the segment (full-segment scan), and on the default machine its `C000`
+  video ROM is 32,768 B with `C000:001E=49` (absent entirely under `machine=cga`).
 
 ## Input
 - `POST /api/v1/input/*` returns `200 {"events_scheduled":N}` and **silently drops** keystrokes (~50% even

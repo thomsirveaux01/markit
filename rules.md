@@ -256,19 +256,26 @@ machines. That chain survives only as the fallback when `40:63` holds neither kn
 discriminates nothing (`AX=446D` on CGA/EGA/VGA, `447D` on MDA, `AH=$44` on all four, video field `11b` on all
 four), so `EgaPlusAdapter`/`MonoAdapter` are fallback-only.
 **`VideoKind`** (`vkMono/vkCga/vkEga/vkVga`) = `40:63` for the display, **`AX=1A00` answered with `BX≠0`** ⇒
-VGA-class (mono/CGA/EGA echo it as an IRET stub), then `F000:AA55` to split EGA from CGA. The kind prints on
-the About version line so a VM screenshot can confirm it. `/M` `/C` override everything.
-**⚠ `F000:AA55` IS FALSE ON THE EGA MACHINE** — hand-measured 2026-12-03 on all four via the About line:
-MDA, CGA and VGA are right, **EGA reports `[CGA]`**, so `vkEga` is unreachable on the target. Neither book
-ever used that test: Dyck/Dyck/Kliewer ("EGA & VGA Programmer's Reference Guide" 2nd ed, *Presence Test*)
-ladder `AX=1A00` for VGA onto **`AH=12h AL=10h`, "unique to the EGA"** (`BH` = memory in 64 K blocks,
-`BL` = display code 04 colour / 05 mono), and Ferraro puts EGA identity in the **video** BIOS at
-`C000:0000/0009/001E` — `F000` is the *system* BIOS, so `F000:AA55` describes the motherboard ROM, not the
-card in the slot. **The fix (replace `EgaVgaRom` with `AX=1210h`) is designed, NOT implemented and NOT
-approved: `EGAID.EXE` measures both ladders side by side and must be run on all four first — the CGA column
-is what proves `1210h` does not lie the other way, and DOSBox cannot substitute (it does not implement
-`AH=12h AL=10h`).** Consequence today is **nil**: the theme table is not keyed by `VideoKind`, so EGA gets
-Blue whatever the label says, and the bug is confined to the About readout until a theme is EGA-specific.
+VGA-class (mono/CGA/EGA echo it as an IRET stub), then **`AH=12h BL=10h`** to split EGA from CGA. The kind
+prints on the About version line so a VM screenshot can confirm it. `/M` `/C` override everything.
+**`AH=12h` subfunctions are selected by `BL`, NOT `AL`** — IBM PS/2 & PC BIOS Interface TR p.2-32 and its
+Video Presence Test p.4-14, RBIL, Dyck/Dyck/Kliewer 2nd ed, Epson DBIOS ("subfunctions for function 12h are
+called by (BL) register values, and not (AL) register values as in other functions"). Returns **`BH` = video
+state** (00 colour /3Dx/, 01 mono /3Bx/) and **`BL` = installed memory** (00=64K 01=128K 02=192K 03=256K),
+`CH` feature connector, `CL` switch settings. Presence = `BL≤3` and the `BH=$FF` sentinel moved. **Never test
+`AH` after the call** — the Tseng ET4000 BIOS v8.00n destroys it `[RBIL]`. The 04/05 "EGA colour/mono" codes
+are **Display Combination Codes from `AX=1A00` BX** (RBIL table 00039: 1 MDA, 2 CGA, 4 EGA colour, 5 EGA
+mono, 7 VGA mono, 8 VGA colour), *not* returns of `AH=12h`.
+**⚠ A `12h` call with the selector in `AL` is an unknown subfunction: the BIOS leaves the registers alone, so
+such a test can only ever answer "no EGA"** — a false negative that looks exactly like a working test, and the
+reason a wrong-register probe once "measured" that DOSBox does not implement this call at all. `EGAID.EXE`
+carries the correct call; the `F000:AA55` system-BIOS string is not a card test and is gone.
+**Container as CGA negative control `[MEAS 2026-12-03]`:** with the correct call, `machine=cga` gives
+`BH=FF BL=10` (sentinels survive → CGA) and `AX=1A00` echoes; the default machine gives `BH=00 BL=03` but
+`AX=1A00` answers VGA first. App About reads **`[CGA]`** under `machine=cga` and **`[VGA]`** by default. So
+the CGA half of the ladder is container-checkable; **only a real EGA can confirm the positive.**
+Consequence of the old bug was **nil visually**: the theme table is not keyed by `VideoKind`, so EGA got Blue
+whatever the label said, and the bug was confined to the About readout.
 **`VerifyBuffer`** write-reads one cell at startup (**8** attempts — CGA snow makes a single failed
 read-back meaningless) and follows whichever buffer is really there, because EGA can relocate its text buffer
 and a misdetected combo card otherwise paints perfectly into RAM nothing scans.
