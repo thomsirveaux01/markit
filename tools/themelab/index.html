@@ -1,0 +1,920 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MarkIt — CGA theme lab</title>
+<!--
+  Design tool, not shipped code. It reproduces the MARKIT colour model exactly so
+  that a theme designed here can be pasted into `TThemes` in dos/markit.pas
+  without translation:
+
+    * a theme is four surface inks (body, chrome, dialog, status) + a dim ink;
+    * fg and bg are attribute NIBBLES. The attribute byte is (bg << 4) | fg,
+      exactly as RefreshTheme() derives it -- bit 3 of fg is intensity, bit 7 of
+      bg is BLINK by default (background intensity only if blink is disabled);
+    * every attribute byte on screen is DERIVED (aX / iX / bX). Nothing here
+      picks a colour per widget, because nothing in the app can either.
+
+  Geometry, glyphs, menu columns, dialog boxes and status-bar text are transcribed
+  from dos/markit.pas so the preview is the app, not a sketch of it.
+-->
+<style>
+  :root {
+    --bg: #101216; --panel: #191c22; --panel2: #20242b; --ink: #dde2ea;
+    --dim: #8a93a2; --line: #2c313a; --accent: #79c7ff; --ok: #74d6a2;
+    --warn: #ffcc66; --bad: #ff9188;
+    --cw: 9px; --ch: 18px; --fs: 15px;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--ink);
+    font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  }
+  header { padding: 18px 22px 6px; }
+  header h1 { margin: 0 0 4px; font-size: 19px; letter-spacing: .2px; }
+  header p { margin: 0; color: var(--dim); font-size: 13px; max-width: 78ch; }
+  main {
+    display: grid; grid-template-columns: minmax(740px, auto) minmax(430px, 1fr);
+    gap: 22px; padding: 16px 22px 60px; align-items: start;
+  }
+  @media (max-width: 1280px) { main { grid-template-columns: 1fr; } }
+  .left { position: sticky; top: 12px; }
+  h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .09em; color: var(--dim);
+       margin: 0 0 8px; font-weight: 600; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 9px; padding: 13px 14px; margin-bottom: 14px; }
+
+  /* ---- the emulated screen ---- */
+  .bezel { background: #26262a; border-radius: 12px; padding: 13px 13px 9px; box-shadow: 0 8px 26px rgba(0,0,0,.5); }
+  .tubewrap { position: relative; background: #000; border-radius: 6px; overflow: hidden; }
+  #screen {
+    display: grid;
+    grid-template-columns: repeat(80, var(--cw));
+    grid-template-rows: repeat(25, var(--ch));
+    font: var(--fs)/var(--ch) "SF Mono", ui-monospace, Menlo, Consolas, "Courier New", monospace;
+  }
+  #screen .c { display: flex; align-items: center; justify-content: center; overflow: hidden; }
+  .tubewrap::after {
+    content: ""; position: absolute; inset: 0; pointer-events: none;
+    background: repeating-linear-gradient(to bottom, rgba(255,255,255,.045) 0 1px, transparent 1px 3px);
+  }
+  .bezelcap { display: flex; justify-content: space-between; color: #9a9a9a; font-size: 11px; padding-top: 7px; }
+  @keyframes cga-blink { 0%, 49% { opacity: 1; } 50%, 100% { opacity: 0; } }
+  #screen .blink { animation: cga-blink .533s steps(1, end) infinite; }
+
+  .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .row + .row { margin-top: 9px; }
+  label { font-size: 12.5px; color: var(--dim); }
+  select, input[type=text], input[type=number] {
+    background: var(--panel2); color: var(--ink); border: 1px solid var(--line);
+    border-radius: 6px; padding: 4px 7px; font-size: 13px;
+  }
+  input[type=range] { accent-color: var(--accent); }
+  button {
+    background: var(--panel2); color: var(--ink); border: 1px solid var(--line);
+    border-radius: 6px; padding: 4px 10px; font-size: 12.5px; cursor: pointer;
+  }
+  button:hover { border-color: var(--accent); color: #fff; }
+  button.primary { border-color: #3d6e8c; background: #1d3441; }
+
+  /* ---- surface editors ---- */
+  .surf { border: 1px solid var(--line); border-radius: 8px; padding: 9px 10px; margin-bottom: 9px; background: #171a20; }
+  .surf h3 { margin: 0 0 2px; font-size: 13px; }
+  .surf .sub { color: var(--dim); font-size: 11.5px; margin-bottom: 7px; }
+  .pal { display: grid; grid-template-columns: repeat(16, 26px); gap: 3px; }
+  .lab { font-size: 11px; color: var(--dim); margin: 7px 0 3px; }
+  .sw {
+    width: 26px; height: 24px; border: 1px solid #000; border-radius: 4px; cursor: pointer;
+    font: 10px/24px monospace; text-align: center; padding: 0; color: #fff;
+    text-shadow: 0 0 2px #000, 0 0 2px #000;
+  }
+  .sw.on { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .sw.blinkable { position: relative; }
+  .sw.blinkable::after { content: ""; position: absolute; top: 1px; right: 1px; width: 0; height: 0;
+    border-left: 5px solid transparent; border-top: 5px solid #fff; opacity: .75; }
+
+  table { border-collapse: collapse; width: 100%; font-size: 12.5px; }
+  th, td { text-align: left; padding: 3px 6px; border-bottom: 1px solid var(--line); vertical-align: middle; }
+  th { color: var(--dim); font-weight: 500; font-size: 11.5px; text-transform: uppercase; letter-spacing: .06em; }
+  td.hex { font-family: ui-monospace, Menlo, monospace; }
+  .chip { display: inline-block; padding: 1px 8px; border-radius: 3px; font-family: ui-monospace, Menlo, monospace; font-size: 12px; }
+  code, pre { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12px; }
+  pre { background: #0d0f13; border: 1px solid var(--line); border-radius: 7px; padding: 10px 11px; overflow-x: auto; margin: 0 0 8px; white-space: pre; }
+  .checks li { margin-bottom: 4px; }
+  .checks { margin: 0; padding-left: 20px; font-size: 12.5px; }
+  .ok { color: var(--ok); } .warn { color: var(--warn); } .bad { color: var(--bad); }
+  .muted { color: var(--dim); }
+  .lib { display: grid; gap: 6px; }
+  .librow { display: grid; grid-template-columns: 1fr auto; gap: 8px; align-items: center;
+            border: 1px solid var(--line); border-radius: 7px; padding: 6px 8px; background: #171a20; }
+  .strip { display: flex; height: 16px; border-radius: 3px; overflow: hidden; margin-top: 4px; border: 1px solid #000; }
+  .strip div { flex: 1; }
+  .tag { font-size: 10.5px; border: 1px solid var(--line); border-radius: 99px; padding: 0 7px; color: var(--dim); }
+  textarea { width: 100%; min-height: 84px; background: #0d0f13; color: var(--ink);
+             border: 1px solid var(--line); border-radius: 7px; padding: 9px 10px;
+             font-family: ui-monospace, Menlo, monospace; font-size: 12px; resize: vertical; }
+  .tabs { display: flex; gap: 5px; margin-bottom: 8px; }
+  .tabs button[aria-selected=true] { border-color: var(--accent); color: #fff; background: #1d3441; }
+  .help { font-size: 12px; color: var(--dim); margin-top: 8px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>MarkIt — CGA theme lab</h1>
+  <p>Every colour is a real CGA RGBI colour; every surface is a surface the app can actually
+     recolour; the preview is the real 80&times;25 window. Export is a paste-ready
+     <code>TThemes</code> row for <code>dos/markit.pas</code>.</p>
+</header>
+
+<main>
+  <div class="left">
+    <div class="bezel">
+      <div class="tubewrap"><div id="screen" aria-label="80 by 25 text screen preview"></div></div>
+      <div class="bezelcap">
+        <span>80&times;25 &middot; mode 3 &middot; CGA 16-colour RGBI</span>
+        <span id="attrReadout" class="muted">hover a cell for its attribute byte</span>
+      </div>
+    </div>
+
+    <div class="card" style="margin-top:14px">
+      <h2>What the screen is showing</h2>
+      <div class="row">
+        <label>State
+          <select id="state">
+            <option value="plain">Editor, at rest</option>
+            <option value="menubar">Menu bar armed (Alt)</option>
+            <option value="menuedit">Edit menu open (dim + chords)</option>
+            <option value="menufile">File menu open</option>
+            <option value="dialog">&ldquo;Save changes?&rdquo; dialog</option>
+            <option value="display">Options &gt; Display window</option>
+            <option value="browser">File browser</option>
+          </select>
+        </label>
+        <label>Selection
+          <select id="showsel">
+            <option value="1">shown (iBody)</option>
+            <option value="0">hidden</option>
+          </select>
+        </label>
+        <label>Bit 7 means
+          <select id="blinkmode">
+            <option value="blink">blink (the default)</option>
+            <option value="bright">background intensity (blink disabled)</option>
+          </select>
+        </label>
+        <label>Size <input type="range" id="scale" min="7" max="15" step="1" value="9"></label>
+      </div>
+      <div class="help">Surfaces you cannot see in a state are not broken &mdash; switch state.
+        Body paints the document, the frame and both scrollbars. Chrome paints the menu bar and the
+        title box. Dialog paints menus, dialogs and the browser. Status paints the bottom row.
+        Dim paints a disabled menu item only (visible in the Edit menu).</div>
+    </div>
+  </div>
+
+  <div class="right">
+    <div class="card">
+      <h2>Theme</h2>
+      <div class="row">
+        <label>Name <input type="text" id="tname" maxlength="10" size="12" value="Untitled"></label>
+        <span class="tag">string[10] &mdash; 10 chars max</span>
+        <label><input type="checkbox" id="tcolor" checked> needsColor</label>
+        <span class="tag" id="monoHint"></span>
+      </div>
+      <div class="row">
+        <button data-load="Dark">Load Dark</button>
+        <button data-load="Light">Load Light</button>
+        <button data-load="Blue">Load Blue</button>
+        <button id="rand">Random CGA</button>
+        <button id="save">Save to library</button>
+      </div>
+      <div id="surfaces" style="margin-top:11px"></div>
+      <div class="surf">
+        <h3>Mono variant</h3>
+        <div class="sub">Used only on MDA. Untick &ldquo;same as dim&rdquo; to override;
+          mono can only dim <em>inside</em> a bright field, so a dark-field theme has to
+          degrade its dim to normal text.</div>
+        <div class="row">
+          <label><input type="checkbox" id="dmsame" checked> dimMono = dim</label>
+          <label>fg <select id="dmf"></select></label>
+          <label>bg <select id="dmb"></select></label>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>Derived attribute bytes &mdash; what the app actually emits</h2>
+      <table id="derived"></table>
+      <div class="help"><code>aX</code> normal &middot; <code>iX</code> inverse (selection, focus,
+        frame glyphs, armed caption) &middot; <code>bX</code> invisible erase. These eight bytes are
+        the entire colour output of the program; <code>RefreshTheme</code> is the only thing that
+        makes them.</div>
+    </div>
+
+    <div class="card">
+      <h2>Checks</h2>
+      <ul class="checks" id="checks"></ul>
+    </div>
+
+    <div class="card">
+      <h2>Export</h2>
+      <div class="tabs">
+        <button data-fmt="pascal" aria-selected="true">Pascal row</button>
+        <button data-fmt="compact" aria-selected="false">One-liner</button>
+        <button data-fmt="tsv" aria-selected="false">TSV</button>
+      </div>
+      <textarea id="export" readonly spellcheck="false"></textarea>
+      <div class="row" style="margin-top:8px">
+        <button class="primary" id="copy">Copy</button>
+        <button id="copyall">Copy whole TThemes block</button>
+        <span id="copymsg" class="ok"></span>
+      </div>
+      <div class="help">A <code>needsColor</code> row must be pasted <strong>after</strong> every
+        mono-legal row: <code>ThemeCount</code> takes a prefix of the table, so a colour-only row in
+        the middle silently deletes everything below it from every mono display.</div>
+    </div>
+
+    <div class="card">
+      <h2>Library</h2>
+      <div class="lib" id="lib"></div>
+      <div class="help">Saved in this browser only. Built-ins are the three themes in the shipped
+        table, so you can start from one and change it.</div>
+    </div>
+
+    <div class="card">
+      <h2>CGA palette reference</h2>
+      <table id="palref"></table>
+      <div class="help">Non-intense 0&ndash;7 and intense 8&ndash;15 are the same eight hues; bit 3
+        is the intensity line, not another colour. 6/14 is the odd one: brown, then yellow.</div>
+    </div>
+  </div>
+</main>
+
+<script>
+"use strict";
+
+/* ---------------------------------------------------------------- CGA palette */
+/* The standard PC RGBI text palette. Attribute nibbles index this directly:
+   bits 2-0 = hue, bit 3 = intensity. */
+const PAL = [
+  { i: 0,  hex: "#000000", name: "black" },
+  { i: 1,  hex: "#0000aa", name: "blue" },
+  { i: 2,  hex: "#00aa00", name: "green" },
+  { i: 3,  hex: "#00aaaa", name: "cyan" },
+  { i: 4,  hex: "#aa0000", name: "red" },
+  { i: 5,  hex: "#aa00aa", name: "magenta" },
+  { i: 6,  hex: "#aa5500", name: "brown" },
+  { i: 7,  hex: "#aaaaaa", name: "light gray" },
+  { i: 8,  hex: "#555555", name: "dark gray (black+int)" },
+  { i: 9,  hex: "#5555ff", name: "light blue" },
+  { i: 10, hex: "#55ff55", name: "light green" },
+  { i: 11, hex: "#55ffff", name: "light cyan" },
+  { i: 12, hex: "#ff5555", name: "light red" },
+  { i: 13, hex: "#ff55ff", name: "light magenta" },
+  { i: 14, hex: "#ffff55", name: "yellow" },
+  { i: 15, hex: "#ffffff", name: "bright white" }
+];
+
+/* CP437 glyphs the app uses, by code point. */
+const G = { 0x09: "\u238b", 0xb2: "\u2592", 0xdb: "\u2588", 0xb3: "\u2502", 0xc4: "\u2500",
+            0xc3: "\u2554", 0xb4: "\u2557", 0xbf: "\u255a", 0xd9: "\u255d",
+            0x1e: "\u2191", 0x1f: "\u2193", 0x11: "\u25c4", 0x10: "\u25ba" };
+
+/* ------------------------------------------------------- app geometry / tables */
+const COLS = 80, ROWS = 25;
+const MENU_ROW = 0, TITLE_ROW = 1, EDIT_TOP = 2, EDIT_BOTTOM = 22,
+      HSCROLL_ROW = 23, STATUS_ROW = 24, VSCROLL_COL = 79,
+      FRAME_LCOL = 0, FRAME_RCOL = 78, EDIT_LEFT = 1, EDIT_RIGHT = 78;
+
+const MENUS = [
+  { title: "File", w: 18, right: false, keys: false, items: [
+      ["New", "N", ""], ["Open...", "O", ""], ["Save", "S", ""],
+      ["Save As...", "A", ""], ["Export HTML...", "E", ""], ["Exit", "X", ""]] },
+  { title: "Edit", w: 18, right: false, keys: true, items: [
+      ["Undo", "U", "^Z"], ["Redo", "R", "^Y"], ["Cut", "X", "^X"],
+      ["Copy", "C", "^C"], ["Paste", "V", "^V"]] },
+  { title: "Options", w: 20, right: false, keys: false, items: [
+      ["Tabs", "T", ""], ["Display", "D", ""]] },
+  { title: "Help", w: 18, right: true, keys: false, items: [
+      ["Help", "H", ""], ["About...", "A", ""]] }
+];
+const MENU_DESC = {
+  0: ["Removes currently loaded file from memory", "Opens an existing file", "Saves the current file",
+      "Saves the current file under a new name", "Exports the document as an HTML file", "Exits the program"],
+  1: ["Undoes the last change", "Redoes the last undone change",
+      "Deletes the selection and places it on the clipboard",
+      "Copies the selection to the clipboard", "Inserts the clipboard at the cursor"],
+  2: ["Sets the tab stop used to display and insert tabs",
+      "Chooses the color theme applied to the whole display"],
+  3: ["Shows the help screen", "About this program"]
+};
+
+const DOC = [
+  "# Time to Mark It!",
+  "",
+  "A Markdown editor that runs on an **8088**, in 80x25, on the",
+  "adapter you already have.",
+  "",
+  "## Themes",
+  "",
+  "A theme is the whole colour answer for one adapter class.",
+  "Pick a *name* and every surface follows:",
+  "",
+  "  * body text and the frame around it",
+  "  * dialogs, menus and the browser",
+  "  * the status bar at the bottom",
+  "",
+  "> Written for the machines we grew up on.",
+  "",
+  "    SET /P ANSWER=Continue?",
+  "    IF \"%ANSWER%\"==\"Y\" GOTO again",
+  "",
+  "1. Open a file"
+];
+const SEL_LINE = 2, SEL_FROM = 34, SEL_TO = 42;   /* the **8088** span */
+
+/* -------------------------------------------------------------- theme plumbing */
+const SURFACES = [
+  { key: "body",   label: "Body",   sub: "document text, the frame, both scrollbars, the title row fill" },
+  { key: "chrome", label: "Chrome", sub: "menu bar and the title box sitting in the top border" },
+  { key: "dialog", label: "Dialog", sub: "menus, dialogs, the file browser, and their boxes" },
+  { key: "status", label: "Status", sub: "the bottom row: hints, messages, cursor position" },
+  { key: "dim",    label: "Dim",    sub: "one job only: a disabled menu item, which sits on Dialog ink" }
+];
+
+const BUILTIN = {
+  Dark:  { name: "Dark",  needsColor: false, body: [7, 0], chrome: [0, 7], dialog: [0, 7], status: [0, 7], dim: [8, 7], dimMono: [8, 7] },
+  Light: { name: "Light", needsColor: false, body: [0, 7], chrome: [7, 0], dialog: [7, 0], status: [7, 0], dim: [8, 0], dimMono: [7, 0] },
+  Blue:  { name: "Blue",  needsColor: true,  body: [7, 1], chrome: [0, 7], dialog: [0, 7], status: [0, 3], dim: [8, 7], dimMono: [8, 7] }
+};
+
+let theme = clone(BUILTIN.Blue);
+let fmt = "pascal";
+
+function clone(t) { return JSON.parse(JSON.stringify(t)); }
+function hex2(n) { return "$" + (n < 16 ? "0" : "") + n.toString(16).toUpperCase(); }
+
+/* RefreshTheme(), transcribed. This is the only colour arithmetic in either place. */
+function derived(t) {
+  const d = {};
+  d.aBody   = (t.body[1]   << 4) | t.body[0];
+  d.iBody   = (t.body[0]   << 4) | t.body[1];
+  d.bBody   = (t.body[1]   << 4) | t.body[1];
+  d.aChrome = (t.chrome[1] << 4) | t.chrome[0];
+  d.iChrome = (t.chrome[0] << 4) | t.chrome[1];
+  d.aDialog = (t.dialog[1] << 4) | t.dialog[0];
+  d.iDialog = (t.dialog[0] << 4) | t.dialog[1];
+  d.aStatus = (t.status[1] << 4) | t.status[0];
+  d.aDim    = (t.dim[1]    << 4) | t.dim[0];
+  return d;
+}
+
+/* --------------------------------------------------------------- screen buffer */
+function Screen() {
+  const ch = new Array(COLS * ROWS).fill(32);
+  const at = new Array(COLS * ROWS).fill(0x07);
+  const idx = (c, r) => r * COLS + c;                       /* c,r are 0-based */
+  return {
+    ch, at,
+    put(c, r, g, a) { if (c < 0 || c >= COLS || r < 0 || r >= ROWS) return; ch[idx(c, r)] = g; at[idx(c, r)] = a; },
+    fill(c1, r1, c2, r2, g, a) { for (let r = r1; r <= r2; r++) for (let c = c1; c <= c2; c++) this.put(c, r, g, a); },
+    text(c, r, s, a) { for (let k = 0; k < s.length && c + k < COLS; k++) this.put(c + k, r, s.charCodeAt(k), a); },
+    box(c1, r1, c2, r2, a) {
+      this.put(c1, r1, 0xc3, a); this.put(c2, r1, 0xb4, a);
+      this.put(c1, r2, 0xbf, a); this.put(c2, r2, 0xd9, a);
+      for (let c = c1 + 1; c <= c2 - 1; c++) { this.put(c, r1, 0xc4, a); this.put(c, r2, 0xc4, a); }
+      for (let r = r1 + 1; r <= r2 - 1; r++) { this.put(c1, r, 0xb3, a); this.put(c2, r, 0xb3, a); }
+    },
+    button(c, r, cap, active, a, ia) { this.text(c, r, "< " + cap + " >", active ? ia : a); }
+  };
+}
+
+function menuBarCol(i) {
+  let col = 0;                                   /* 0-based; Pascal returns 1-based */
+  for (let k = 0; k < i; k++) col += MENUS[k].title.length + 3;
+  return col;
+}
+
+function drawScreen(t, state, showSel) {
+  const d = derived(t);
+  const s = Screen();
+
+  /* body: the whole screen starts as an invisible body field */
+  s.fill(0, 0, COLS - 1, ROWS - 1, 32, d.bBody);
+
+  /* --- menu bar (row 1) --- */
+  s.fill(0, MENU_ROW, COLS - 1, MENU_ROW, 32, d.aChrome);
+  MENUS.forEach((m, i) => {
+    const col = m.right ? COLS - m.title.length - 3 : menuBarCol(i) + 1;
+    const armed = (state === "menubar") ||
+                  (state === "menufile" && i === 0) ||
+                  (state === "menuedit" && i === 1) ||
+                  (state === "display" && i === 2);
+    s.text(col, MENU_ROW, m.title, armed ? d.iChrome : d.aChrome);
+  });
+
+  /* --- top border + title box (row 2) --- */
+  s.fill(0, TITLE_ROW, COLS - 1, TITLE_ROW, 32, d.bBody);
+  s.put(0, TITLE_ROW, 0xc3, d.aBody);
+  for (let c = 1; c <= FRAME_RCOL; c++) s.put(c, TITLE_ROW, 0xc4, d.aBody);
+  s.put(VSCROLL_COL, TITLE_ROW, 0xb4, d.aBody);
+  const title = "SAMPLE.MD";
+  const boxW = title.length + 2;
+  const left = Math.floor((COLS - boxW) / 2) + 1;
+  s.fill(left, TITLE_ROW, left + boxW - 1, TITLE_ROW, 32, d.aChrome);
+  s.text(left + 1, TITLE_ROW, title, d.aChrome);
+
+  /* --- text rows --- */
+  for (let r = EDIT_TOP; r <= EDIT_BOTTOM; r++) {
+    s.put(FRAME_LCOL, r, 0xb3, d.aBody);
+    s.fill(EDIT_LEFT, r, EDIT_RIGHT, r, 32, d.bBody);
+    const li = r - EDIT_TOP;
+    if (li < DOC.length) {
+      const line = DOC[li];
+      for (let k = 0; k < line.length && EDIT_LEFT + k <= EDIT_RIGHT; k++) {
+        const on = showSel && (li === SEL_LINE) && (k >= SEL_FROM) && (k < SEL_TO);
+        s.put(EDIT_LEFT + k, r, line.charCodeAt(k), on ? d.iBody : d.aBody);
+      }
+    }
+  }
+
+  /* --- vertical scrollbar, column 80 --- */
+  const total = DOC.length, visH = EDIT_BOTTOM - EDIT_TOP + 1;
+  const thumbLen = Math.max(1, Math.round(visH * Math.min(1, visH / total)));
+  const thumbTop = 0;
+  s.put(VSCROLL_COL, EDIT_TOP, 0x1e, d.aBody);
+  s.put(VSCROLL_COL, EDIT_BOTTOM, 0x1f, d.aBody);
+  for (let r = EDIT_TOP + 1; r <= EDIT_BOTTOM - 1; r++) {
+    const i = r - (EDIT_TOP + 1);
+    s.put(VSCROLL_COL, r, (i >= thumbTop && i < thumbTop + thumbLen) ? 0xdb : 0xb2, d.aBody);
+  }
+
+  /* --- horizontal scrollbar row (row 24) --- */
+  s.fill(0, HSCROLL_ROW, COLS - 1, HSCROLL_ROW, 32, d.bBody);
+  s.put(FRAME_LCOL, HSCROLL_ROW, 0xb3, d.aBody);
+  s.put(VSCROLL_COL, HSCROLL_ROW, 0xb3, d.aBody);
+  s.put(1, HSCROLL_ROW, 0x11, d.aBody);
+  s.put(FRAME_RCOL, HSCROLL_ROW, 0x10, d.aBody);
+  const trackW = FRAME_RCOL - 2;
+  const hThumb = Math.max(1, Math.round(trackW * 0.55));
+  for (let c = 2; c <= FRAME_RCOL - 1; c++)
+    s.put(c, HSCROLL_ROW, (c - 2 < hThumb) ? 0xdb : 0xb2, d.aBody);
+
+  /* --- status row (row 25) --- */
+  const pos = " 18: 4";
+  s.fill(0, STATUS_ROW, COLS - 1, STATUS_ROW, 32, d.aStatus);
+  if (state === "menufile" || state === "menuedit") {
+    const which = state === "menufile" ? 0 : 1;
+    const item = state === "menufile" ? 1 : 2;
+    s.text(1, STATUS_ROW, MENU_DESC[which][item], d.aStatus);
+  } else if (state === "menubar") {
+    s.text(1, STATUS_ROW, "F1=Help  Enter=Display Menu  Esc=Cancel  Arrow=Next Item", d.aStatus);
+  } else {
+    s.text(1, STATUS_ROW, "F1=Help  Alt=Menu", d.aStatus);
+  }
+  s.text(COLS - pos.length, STATUS_ROW, pos, d.aStatus);
+
+  /* --- overlays --- */
+  if (state === "menufile") drawPopdown(s, d, 0, 1);
+  if (state === "menuedit") drawPopdown(s, d, 1, 2);
+
+  if (state === "dialog") {
+    s.fill(24, 9, 54, 13, 32, d.aDialog);
+    s.box(24, 9, 54, 13, d.aDialog);
+    s.text(27, 10, "Save changes to SAMPLE.MD?", d.aDialog);
+    s.button(26, 12, "Yes", false, d.aDialog, d.iDialog);
+    s.button(35, 12, "No",  false, d.aDialog, d.iDialog);
+    s.button(43, 12, "Cancel", true, d.aDialog, d.iDialog);
+  }
+
+  if (state === "display") {
+    const BL = 20, BR = 59, BT = 6, BB = 18;
+    const names = ["Dark", "Light", "Blue"], selIdx = 2;
+    const listBot = BT + 4 + names.length + 1;
+    s.fill(BL, BT, BR, BB, 32, d.aDialog);
+    s.box(BL, BT, BR, BB, d.aDialog);
+    s.text(Math.floor((BL + BR - 7) / 2), BT + 1, "Display", d.aDialog);
+    s.text(BL + 3, BT + 2, "Theme:", d.aDialog);
+    s.box(BL + 2, BT + 4, BR - 2, listBot, d.iDialog);
+    names.forEach((n, i) =>
+      s.text(BL + 4, BT + 5 + i, n, i === selIdx ? d.iDialog : d.aDialog));
+    s.text(BL + 3, BB - 3, "Up/Dn preview  Tab moves  Esc cancels", d.aDialog);
+    s.button(BL + 6, BB - 2, "OK", false, d.aDialog, d.iDialog);
+    s.button(BL + 23, BB - 2, "Cancel", false, d.aDialog, d.iDialog);
+  }
+
+  if (state === "browser") {
+    s.fill(5, 2, 73, 20, 32, d.aDialog);
+    s.box(5, 2, 73, 20, d.aDialog);
+    s.text(34, 3, "Save As", d.aDialog);
+    s.text(9, 5, "File Name:", d.aDialog);
+    s.fill(21, 5, 67, 5, 32, d.iDialog);
+    s.text(22, 5, "SAMPLE.MD", d.iDialog);
+    s.text(9, 7, "A:\\", d.aDialog);
+    s.text(24, 9, "Files", d.aDialog);
+    s.text(54, 9, "Dirs/Drives", d.aDialog);
+    s.box(9, 10, 47, 18, d.aDialog);
+    ["README  TXT", "SAMPLE  MD", "SAMPLE2 MD", "SEL     MD", "U2049   MD"].forEach((f, i) =>
+      s.text(10, 11 + i, f, i === 1 ? d.iDialog : d.aDialog));
+    s.box(51, 10, 69, 18, d.aDialog);
+    ["<DIR>", "DOCS", "TMP"].forEach((dd, i) =>
+      s.text(52, 11 + i, dd, i === 1 ? d.iDialog : d.aDialog));
+    s.button(13, 19, "OK", false, d.aDialog, d.iDialog);
+    s.button(33, 19, "Cancel", false, d.aDialog, d.iDialog);
+    s.button(55, 19, "Help", false, d.aDialog, d.iDialog);
+  }
+
+  return s;
+}
+
+function drawPopdown(s, d, which, cursor) {
+  const m = MENUS[which];
+  const l = m.right ? COLS - m.w : menuBarCol(which);
+  const t = MENU_ROW + 1;
+  const h = m.items.length + 2;
+  s.fill(l, t, l + m.w - 1, t + h - 1, 32, d.aDialog);
+  s.box(l, t, l + m.w - 1, t + h - 1, d.aDialog);
+  m.items.forEach((it, i) => {
+    /* a disabled item still highlights; only an UNselected disabled item dims */
+    const disabled = (which === 1) && (i >= 2);
+    let a = d.aDialog;
+    if (i === cursor) a = d.iDialog; else if (disabled) a = d.aDim;
+    s.text(l + 2, t + 1 + i, it[0], a);
+    if (m.keys) {
+      if (it[2]) s.text(l + m.w - 4, t + 1 + i, it[2], a);
+      else s.text(l + m.w - 3, t + 1 + i, it[1], a);
+    }
+  });
+}
+
+/* ------------------------------------------------------------------- rendering */
+/* Bit 7 is BLINK by default; with blink disabled it becomes BACKGROUND
+   INTENSITY, the only way a background can be one of the intense eight. */
+function cellColors(attr, blinkMode) {
+  const blinkBit = (attr & 0x80) !== 0;
+  const bgRgb = (attr >> 4) & 7;
+  const fg = attr & 15;
+  const bgIdx = blinkMode === "bright" ? (bgRgb | 8) : bgRgb;
+  return { fg: PAL[fg].hex, bg: PAL[bgIdx].hex, bgIdx: bgIdx, fgIdx: fg,
+           blink: blinkBit && (blinkMode === "blink") };
+}
+
+function renderScreen() {
+  const state = document.getElementById("state").value;
+  const showSel = document.getElementById("showsel").value === "1";
+  const blinkMode = document.getElementById("blinkmode").value;
+  const s = drawScreen(theme, state, showSel);
+  const el = document.getElementById("screen");
+  const frag = document.createDocumentFragment();
+  for (let r = 0; r < ROWS; r++) {
+    for (let c = 0; c < COLS; c++) {
+      const k = r * COLS + c;
+      const col = cellColors(s.at[k], blinkMode);
+      const div = document.createElement("div");
+      div.className = "c" + (col.blink ? " blink" : "");
+      div.style.background = col.bg;
+      div.style.color = col.fg;
+      const code = s.ch[k];
+      div.textContent = (code === 32) ? "" : (G[code] !== undefined ? G[code] : String.fromCharCode(code));
+      div.dataset.a = hex2(s.at[k]);
+      div.dataset.pos = (r + 1) + "," + (c + 1);
+      frag.appendChild(div);
+    }
+  }
+  el.replaceChildren(frag);
+}
+
+function surfaceOfAttr(attr, d) {
+  for (const [k, v] of Object.entries(d)) if (v === attr) return k;
+  return null;
+}
+
+function renderDerived() {
+  const d = derived(theme);
+  const blinkMode = document.getElementById("blinkmode").value;
+  const rows = Object.entries(d).map(([k, v]) => {
+    const c = cellColors(v, blinkMode);
+    const fg = v & 15, bg = (v >> 4) & 7;
+    const cr = contrast(PAL[c.fgIdx].hex, PAL[c.bgIdx].hex);
+    /* bX is invisible ON PURPOSE, so a contrast ratio there is not a warning. */
+    const crCell = (k[0] === "b")
+      ? '<td class="muted">invisible</td>'
+      : '<td class="' + (cr < 3 ? "warn" : "muted") + '">' + cr.toFixed(2) + ":1</td>";
+    return "<tr><td><code>" + k + "</code></td>" +
+           '<td class="hex">' + hex2(v) + "</td>" +
+           '<td class="hex">fg ' + fg + " / bg " + bg + "</td>" +
+           '<td><span class="chip" style="background:' + c.bg + ";color:" + c.fg + '">Aa</span></td>' +
+           crCell + "</tr>";
+  }).join("");
+  document.getElementById("derived").innerHTML =
+    "<tr><th>byte</th><th>value</th><th>nibbles</th><th>on screen</th><th>contrast</th></tr>" + rows;
+}
+
+/* WCAG contrast ratio, as a legibility hint only -- CGA has no gamma-correct path. */
+function lum(hex) {
+  const v = [1, 3, 5].map(i => parseInt(hex.substr(i, 2), 16) / 255)
+    .map(x => (x <= 0.03928 ? x / 12.92 : Math.pow((x + 0.055) / 1.055, 2.4)));
+  return 0.2126 * v[0] + 0.7152 * v[1] + 0.0722 * v[2];
+}
+function contrast(a, b) {
+  const x = lum(a), y = lum(b);
+  return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05);
+}
+
+function monoLegal(t) {
+  const d = derived(t);
+  const okNib = n => (n & 7) === 0 || (n & 7) === 1 || (n & 7) === 7;
+  for (const v of Object.values(d)) {
+    if (v & 0x80) return false;
+    if (v === 0x01) return false;
+    if (!okNib(v & 15) || !okNib((v >> 4) & 15)) return false;
+  }
+  return true;
+}
+
+function renderChecks() {
+  const d = derived(theme);
+  const out = [];
+  const names = Object.keys(d);
+  const blinkers = names.filter(k => d[k] & 0x80);
+  if (blinkers.length)
+    out.push('<li class="bad"><strong>Blink:</strong> ' + blinkers.join(", ") +
+      " has bit 7 set. On CGA/EGA/VGA that blinks instead of giving a colour, and the table " +
+      "invariant is that no theme ever sets it.</li>");
+  else out.push('<li class="ok"><strong>No blink.</strong> Every background nibble is 0&ndash;7.</li>');
+
+  const ones = names.filter(k => d[k] === 0x01);
+  if (ones.length)
+    out.push('<li class="bad"><strong>Emits $01</strong> (' + ones.join(", ") +
+      "): underline on MDA, blue-on-black on CGA &mdash; the divergence IBM warned about. No theme may emit it.</li>");
+  else out.push('<li class="ok"><strong>No $01</strong> emitted.</li>');
+
+  const invis = names.filter(k => ((d[k] >> 4) & 7) === (d[k] & 7) && k[0] === "a");
+  if (invis.length)
+    out.push('<li class="bad"><strong>Invisible text</strong> on ' + invis.join(", ") +
+      ": foreground equals background.</li>");
+
+  const pairs = [["aBody", "aChrome", "body and chrome"], ["aBody", "aDialog", "body and dialog"],
+                 ["aChrome", "aDialog", "chrome and dialog"], ["aStatus", "aChrome", "status and chrome"],
+                 ["aDialog", "aDim", "dialog and dim"]];
+  const flat = pairs.filter(p => d[p[0]] === d[p[1]]).map(p => p[2]);
+  if (flat.length)
+    out.push('<li class="warn"><strong>No separation</strong> between ' + flat.join("; ") +
+      ". Same ink on both means that boundary disappears on screen.</li>");
+
+  const low = names.filter(k => k[0] === "a" &&
+    contrast(PAL[d[k] & 15].hex, PAL[(d[k] >> 4) & 7].hex) < 2);
+  if (low.length)
+    out.push('<li class="warn"><strong>Low contrast</strong> on ' + low.join(", ") +
+      " (under 2:1). Readable on a bright CRT, often not on a real one.</li>");
+
+  const legal = monoLegal(theme);
+  out.push(legal
+    ? '<li class="ok"><strong>Plausibly mono-legal</strong> &mdash; every nibble is 0, 1 or 7 and nothing ' +
+      'blinks. Still confirm on the MDA VM before unchecking <code>needsColor</code>.</li>'
+    : '<li class="muted"><strong>Colour-only</strong> &mdash; some nibble is outside the mono-decodable ' +
+      'set. Keep <code>needsColor</code> ticked and keep the row below every mono-legal one.</li>');
+
+  document.getElementById("checks").innerHTML = out.join("");
+  document.getElementById("monoHint").textContent = legal ? "mono-legal?" : "colour-only";
+}
+
+/* ------------------------------------------------------------------- pickers */
+/* Text colour for a swatch label: white on the dark half of the palette. */
+function darkPal(i) { return i === 0 || i === 1 || i === 4 || i === 5 || i === 8; }
+
+function swatchGrid(container, labelText, value, onChange, allowBlink) {
+  const lab = document.createElement("div");
+  lab.className = "lab";
+  lab.textContent = labelText;
+  const grid = document.createElement("div");
+  grid.className = "pal";
+  PAL.forEach(p => {
+    const b = document.createElement("button");
+    b.className = "sw" + (p.i === value ? " on" : "") + (allowBlink && p.i >= 8 ? " blinkable" : "");
+    b.style.background = p.hex;
+    b.style.color = darkPal(p.i) ? "#fff" : "#000";
+    b.textContent = p.i;
+    b.title = p.i + " " + p.name + " " + p.hex + (allowBlink && p.i >= 8 ? "   bit 7 = BLINK" : "");
+    b.onclick = () => onChange(p.i);
+    grid.appendChild(b);
+  });
+  container.appendChild(lab);
+  container.appendChild(grid);
+}
+
+function renderSurfaces() {
+  const host = document.getElementById("surfaces");
+  host.replaceChildren();
+  SURFACES.forEach(su => {
+    const card = document.createElement("div");
+    card.className = "surf";
+    const h = document.createElement("h3"); h.textContent = su.label;
+    const sub = document.createElement("div"); sub.className = "sub"; sub.textContent = su.sub;
+    card.appendChild(h); card.appendChild(sub);
+    swatchGrid(card, "foreground   (bit 3 = intensity)", theme[su.key][0],
+               v => { theme[su.key][0] = v; refresh(); }, false);
+    swatchGrid(card, "background   (8-15 set bit 7 = blink)", theme[su.key][1],
+               v => { theme[su.key][1] = v; refresh(); }, true);
+    const row = document.createElement("div"); row.className = "row"; row.style.marginTop = "8px";
+    const sw = document.createElement("button"); sw.textContent = "swap fg / bg";
+    sw.onclick = () => { const a = theme[su.key]; theme[su.key] = [a[1], a[0]]; refresh(); };
+    row.appendChild(sw);
+    if (su.key !== "body") {
+      const cp = document.createElement("button"); cp.textContent = "copy from Body";
+      cp.onclick = () => { theme[su.key] = theme.body.slice(); refresh(); };
+      row.appendChild(cp);
+    }
+    card.appendChild(row);
+    host.appendChild(card);
+  });
+
+  const mf = document.getElementById("dmf"), mb = document.getElementById("dmb");
+  fillSelect(mf, theme.dimMono[0]); fillSelect(mb, theme.dimMono[1]);
+  mf.onchange = () => { document.getElementById("dmsame").checked = false; theme.dimMono[0] = +mf.value; refresh(); };
+  mb.onchange = () => { document.getElementById("dmsame").checked = false; theme.dimMono[1] = +mb.value; refresh(); };
+  document.getElementById("dmsame").onchange = e => {
+    if (e.target.checked) { theme.dimMono = theme.dim.slice(); renderSurfaces(); refresh(); }
+  };
+}
+
+function fillSelect(sel, value) {
+  if (!sel.options.length)
+    PAL.forEach(p => { const o = document.createElement("option"); o.value = p.i;
+      o.textContent = p.i + " \u00b7 " + p.name; sel.appendChild(o); });
+  sel.value = value;
+  sel.style.background = PAL[value].hex;
+  sel.style.color = (value === 0 || value === 1 || value === 4 || value === 5 || value === 8) ? "#fff" : "#000";
+}
+
+/* -------------------------------------------------------------------- export */
+function exportText(t, kind) {
+  const nc = t.needsColor ? "True" : "False";
+  const ink = ["body", "chrome", "dialog", "status"]
+    .map(k => "(fg:" + hex2(t[k][0]) + "; bg:" + hex2(t[k][1]) + ")").join(", ");
+  if (kind === "pascal")
+    return "    (Name: '" + t.name + "'; needsColor: " + nc + ";\n" +
+           "     ink: (" + ink + ");\n" +
+           "     dim: (fg:" + hex2(t.dim[0]) + "; bg:" + hex2(t.dim[1]) + "); " +
+           "dimMono: (fg:" + hex2(t.dimMono[0]) + "; bg:" + hex2(t.dimMono[1]) + ")),";
+  if (kind === "compact")
+    return t.name + " | body " + t.body.join("/") + "  chrome " + t.chrome.join("/") +
+           "  dialog " + t.dialog.join("/") + "  status " + t.status.join("/") +
+           "  dim " + t.dim.join("/") + "  dimMono " + t.dimMono.join("/") +
+           "  needsColor=" + (t.needsColor ? "Y" : "N");
+  return [t.name, t.body.join("/"), t.chrome.join("/"), t.dialog.join("/"), t.status.join("/"),
+          t.dim.join("/"), t.dimMono.join("/"), t.needsColor ? "Y" : "N"].join("\t");
+}
+
+/* A whole array, ready to replace TThemes. needsColor rows are pushed LAST on
+   export because ThemeCount takes a PREFIX of the table. */
+function allBlock() {
+  const list = library().slice().sort((a, b) => (a.needsColor ? 1 : 0) - (b.needsColor ? 1 : 0));
+  const rows = list.map(t => exportText(t, "pascal"));
+  rows[rows.length - 1] = rows[rows.length - 1].replace(/,$/, "))");
+  return "  TThemes: array[0.." + (list.length - 1) + "] of TTheme = (\n" + rows.join("\n") + "\n";
+}
+
+/* -------------------------------------------------------------------- library */
+const LKEY = "markit-theme-lab-v1";
+function library() {
+  let saved = [];
+  try { saved = JSON.parse(localStorage.getItem(LKEY) || "[]"); } catch (e) { saved = []; }
+  return Object.values(BUILTIN).map(clone).concat(saved);
+}
+function saveToLibrary() {
+  let saved = [];
+  try { saved = JSON.parse(localStorage.getItem(LKEY) || "[]"); } catch (e) { saved = []; }
+  const t = clone(theme);
+  const i = saved.findIndex(x => x.name === t.name);
+  if (i >= 0) saved[i] = t; else saved.push(t);
+  localStorage.setItem(LKEY, JSON.stringify(saved));
+  renderLibrary();
+}
+function renderLibrary() {
+  const host = document.getElementById("lib");
+  host.replaceChildren();
+  library().forEach(t => {
+    const row = document.createElement("div"); row.className = "librow";
+    const info = document.createElement("div");
+    const nm = document.createElement("div");
+    nm.innerHTML = "<strong>" + t.name + "</strong> " +
+      '<span class="tag">' + (t.needsColor ? "colour-only" : "mono-legal") + "</span>";
+    const strip = document.createElement("div"); strip.className = "strip";
+    ["body", "chrome", "dialog", "status"].forEach(k => {
+      const d = document.createElement("div");
+      d.style.background = PAL[t[k][1]].hex; d.style.color = PAL[t[k][0]].hex;
+      d.title = k + " " + t[k].join("/"); d.textContent = "Aa";
+      d.style.fontSize = "10px"; d.style.textAlign = "center";
+      strip.appendChild(d);
+    });
+    info.appendChild(nm); info.appendChild(strip);
+    const btns = document.createElement("div");
+    const load = document.createElement("button"); load.textContent = "Load";
+    load.onclick = () => { theme = clone(t); document.getElementById("tname").value = t.name;
+      document.getElementById("tcolor").checked = t.needsColor; refresh(); };
+    const cp = document.createElement("button"); cp.textContent = "Copy";
+    cp.onclick = () => copyText(exportText(t, fmt), cp);
+    btns.appendChild(load); btns.appendChild(cp);
+    if (!BUILTIN[t.name]) {
+      const del = document.createElement("button"); del.textContent = "Delete";
+      del.onclick = () => {
+        const saved = (JSON.parse(localStorage.getItem(LKEY) || "[]")).filter(x => x.name !== t.name);
+        localStorage.setItem(LKEY, JSON.stringify(saved)); renderLibrary();
+      };
+      btns.appendChild(del);
+    }
+    row.appendChild(info); row.appendChild(btns);
+    host.appendChild(row);
+  });
+}
+
+function copyText(text, btn) {
+  const done = () => { if (btn) { const o = btn.textContent; btn.textContent = "copied";
+    setTimeout(() => { btn.textContent = o; }, 900); } };
+  if (navigator.clipboard && window.isSecureContext)
+    navigator.clipboard.writeText(text).then(done, () => fallback(text, done));
+  else fallback(text, done);
+  const msg = document.getElementById("copymsg");
+  if (msg) { msg.textContent = "copied"; setTimeout(() => { msg.textContent = ""; }, 1200); }
+}
+function fallback(text, done) {
+  const ta = document.createElement("textarea");
+  ta.value = text; ta.style.position = "fixed"; ta.style.opacity = "0";
+  document.body.appendChild(ta); ta.select();
+  try { document.execCommand("copy"); } catch (e) {}
+  ta.remove(); done();
+}
+
+/* ------------------------------------------------------------------ glue / init */
+function refresh() {
+  theme.name = (document.getElementById("tname").value || "Untitled").slice(0, 10);
+  theme.needsColor = document.getElementById("tcolor").checked;
+  renderSurfaces(); renderScreen(); renderDerived(); renderChecks();
+  document.getElementById("export").value = exportText(theme, fmt);
+  document.querySelectorAll(".tabs button").forEach(b =>
+    b.setAttribute("aria-selected", b.dataset.fmt === fmt ? "true" : "false"));
+}
+
+function loadTheme(n) {
+  theme = clone(BUILTIN[n]);
+  document.getElementById("tname").value = theme.name;
+  document.getElementById("tcolor").checked = theme.needsColor;
+  refresh();
+}
+
+function randomTheme() {
+  const r = n => Math.floor(Math.random() * n);
+  const fg = () => r(16), bg = () => r(8);
+  const base = [fg(), bg()];
+  theme.body = base;
+  theme.chrome = [base[1], base[0]];
+  theme.dialog = [base[1], base[0]];
+  theme.status = [fg(), bg()];
+  theme.dim = [8, base[1]];
+  theme.dimMono = theme.dim.slice();
+  theme.name = "Cga" + String(r(100)).padStart(2, "0");
+  document.getElementById("tname").value = theme.name;
+  refresh();
+}
+
+function init() {
+  ["state", "showsel", "blinkmode"].forEach(id =>
+    document.getElementById(id).addEventListener("change", () => { renderScreen(); renderDerived(); }));
+  document.getElementById("scale").addEventListener("input", e => {
+    const cw = +e.target.value;
+    document.documentElement.style.setProperty("--cw", cw + "px");
+    document.documentElement.style.setProperty("--ch", Math.round(cw * 2) + "px");
+    document.documentElement.style.setProperty("--fs", Math.round(cw * 1.7) + "px");
+  });
+  document.getElementById("tname").addEventListener("input", refresh);
+  document.getElementById("tcolor").addEventListener("change", refresh);
+  document.getElementById("rand").addEventListener("click", randomTheme);
+  document.getElementById("save").addEventListener("click", saveToLibrary);
+  document.getElementById("copy").addEventListener("click", e =>
+    copyText(document.getElementById("export").value, e.currentTarget));
+  document.getElementById("copyall").addEventListener("click", e =>
+    copyText(allBlock(), e.currentTarget));
+  document.querySelectorAll(".tabs button").forEach(b =>
+    b.addEventListener("click", () => { fmt = b.dataset.fmt; refresh(); }));
+  document.querySelectorAll("[data-load]").forEach(b =>
+    b.addEventListener("click", () => loadTheme(b.dataset.load)));
+  document.getElementById("screen").addEventListener("mousemove", e => {
+    const c = e.target.closest(".c");
+    document.getElementById("attrReadout").textContent = c
+      ? "cell " + c.dataset.pos + "  attr " + c.dataset.a
+      : "hover a cell for its attribute byte";
+  });
+
+  const pr = document.getElementById("palref");
+  pr.innerHTML = "<tr><th>nibble</th><th>colour</th><th>hex</th><th>name</th></tr>" +
+    PAL.map(p => "<tr><td class=\"hex\">" + p.i + "</td>" +
+      '<td><span class="chip" style="background:' + p.hex + ';color:' +
+      (darkPal(p.i) ? "#fff" : "#000") + '">Aa</span></td>' +
+      '<td class="hex">' + p.hex + "</td><td>" + p.name + "</td></tr>").join("");
+
+  renderLibrary(); refresh();
+}
+document.addEventListener("DOMContentLoaded", init);
+</script>
+</body>
+</html>

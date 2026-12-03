@@ -344,6 +344,14 @@ the native reference · HTML export byte-compared · mode set and restore · the
   `3C0h`) and VGA's palette is redefinable too — so an EGA-vs-VGA split buys a *redefinable* palette and
   43/50-row text, never more simultaneous colours. WYSIWYG view, find/replace and `Save options` still wait on
   the `.ini`.
+* **Designing new themes:** `tools/themelab/index.html` is an offline interactive CGA lab — it draws the real
+  80×25 window (geometry, glyphs, menu columns and dialog boxes transcribed from `dos/markit.pas`) and exports
+  **paste-ready `TThemes` rows**, so nothing designed there needs translating on the way in. Its colour
+  arithmetic is `RefreshTheme` transcribed, and that is **verified**: its attribute plane matches the plane
+  measured off the running app for Dark (`$00x78 $07x2` on blank rows, `$70` chrome, `$70` status) and Blue
+  (`$11x78 $17x2`, `$70` chrome, `$30` status). It puts `needsColor` rows last on a whole-table export and
+  flags blink / `$01` / invisible text / missing separation itself — but a flag is not a VM, and mono legality
+  stays a hint until the MDA machine agrees.
 
 ### Deferred — needs a fresh decision before any work
 * **Scrollbars on/off option** (user intent, not yet ordered as work). EDIT shows the right-hand vertical
