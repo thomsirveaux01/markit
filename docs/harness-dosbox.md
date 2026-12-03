@@ -390,6 +390,12 @@ echo "COMPILE_EXIT=${PIPESTATUS[0]}"   # MUST verify 0 — `tail` in a pipe hide
 - **Always re-stage before compiling** (`container exec -i dosbox-test bash -c 'cat > /root/tui/FILE' <
   <local>`), and re-stage + rebuild + redeploy to C: before **every** guest test — stale binaries cause
   misdiagnosis. `/root/tui/` holds leftover diagnostic programs (harmless clutter).
+- **⛔ `/root` itself is a unit-search trap:** FPC searches the **current directory**, and `/root` is
+  littered with stale `.ppu` files from older project layouts (`clipboard.ppu`, `editor.ppu`, …). A build
+  run with cwd `/root` silently resolves units from them; a build in a private dir then fails on a unit
+  the stage copy never had (`undotape`), revealing the fake. **Always `cd` into the fresh build dir, pass
+  the COMPLETE unit set the `uses` clauses name (grep them — the shared stage is stale and misses
+  `undotape.pas`), and treat a unit-resolution difference between two runs as a red flag, not noise.**
 - **⛔ Never build from the shared `/root/stage`.** Another agent works in the same container and
   `/root/stage/cmark.pas` has changed mid-session under one (a GFM `TFlavor` variant, 126,526 B,
   md5 `39cd66d1…` vs the repo's `c7c0480e…`), breaking a build. Build in a **private fresh directory** and
