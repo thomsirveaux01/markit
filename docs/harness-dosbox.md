@@ -259,6 +259,21 @@ the next session does not re-burn itself; the evidence is at the end.
   `mkfs.vfat -s` is sectors-per-cluster, not per-track; `mformat -f 1440` needs the file **exactly**
   1440 KiB. **Verification standard for any image: boot DOS and RUN the program off it** — an mtools
   round-trip only proves mtools agrees with itself.
+- **⚠ `mcopy -o` over an EXISTING file can leave the EXE FRAGMENTED — check
+  cluster chains after any in-place refresh `[MEAS 2026-12-03]`.** Refreshing a
+  test floppy by overwriting `MARKIT.EXE`/`EGAID.EXE` with a **larger** build
+  left both non-contiguous (the new tail spilled into clusters already claimed by
+  other files), which every host-side check passes happily. **Rebuild the image
+  instead of overwriting it:** extract all files, `dd` a fresh 1,474,560 B image,
+  `mkfs.fat -F 12 -s 1 -r 224 -i 4028609E -n MKTEST_A`, then `mcopy` the files in
+  — on a fresh volume mtools allocates from the first free cluster, so every file
+  lands contiguous. Verify by walking the FAT12 chain per directory entry and
+  asserting each chain ascends by exactly 1 (root dir at sector
+  `reserved + nfats*secsperfat`; a cluster is 12 bits packed 2-per-3-bytes, odd
+  entries take the high nibble). **`mkfs.fat`'s volume-id flag wants bare hex —
+  `-i 4028609E`, not `-i 4028-609E`, which dies with `Volume ID must be a
+  hexadecimal number`.** Then `fsck.fat -v`, md5 every file back out of the image,
+  and diff the BPB against the blessed `markit35.DSK`.
 - **mtools:** every command needs `-i <image>` (else `Drive '::' not supported`). `mcopy` silently refuses to
   overwrite without `-o` — pass `-o` **and verify the byte count** with `mdir`. `mdel` prompts and reads
   answers from the piped script, swallowing every later line: `mdel … </dev/null`. `mdir` separates name
