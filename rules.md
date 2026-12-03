@@ -493,46 +493,19 @@ the native reference · HTML export byte-compared · mode set and restore · the
   `3C0h`) and VGA's palette is redefinable too — so an EGA-vs-VGA split buys a *redefinable* palette and
   43/50-row text, never more simultaneous colours. WYSIWYG view, find/replace and `Save options` still wait on
   the `.ini`.
-* **Designing new themes:** `tools/themelab/index.html` is an offline interactive lab with **two views of the
-  same theme — CGA and MDA** — switched by *View as*. It draws the real
-  80×25 window (geometry, glyphs, menu columns and dialog boxes transcribed from `dos/markit.pas`) and exports
-  **paste-ready `TThemes` rows**, so nothing designed there needs translating on the way in. Its colour
-  arithmetic is `RefreshTheme` transcribed, and that is **verified**: its attribute plane matches the plane
-  measured off the running app for Dark (`$00x78 $07x2` on blank rows, `$70` chrome, `$70` status) and Blue
-  (`$11x78 $17x2`, `$70` chrome, `$30` status).
-* **The MDA view decodes; it does not desaturate.** Mono has no palette to index, so the lab implements the
-  real MDA decoding (`mdaDecode`) and renders the four phosphor levels — green (authentic) or gray (to judge
-  luminance). Verified against IBM OA2 Vol 2 Apr84 p.22 for the four documented decodings, and against two
-  hardware write-ups for where IBM's table is wrong: the other 240 codes give white on **black**, not
-  white-on-white, and underline fires on foreground RGB `001` whatever the field. A harness asserts the decoder
-  against those expectations and that **exactly seven** fg/bg luminance pairs are reachable — the documented
-  count — across all 256 attribute bytes.
-  **Mono legality is now decided by decoding every emitted byte, not by the old "every nibble is 0, 1 or 7"
-  heuristic**, which both missed the `$11`/`$71` underline case and treated a merely *degenerate* byte (a colour
-  that collapses to plain white on mono) as if it were broken. The report separates broken from warning, checks
-  that the invisible-erase byte really is invisible on mono, and checks separation on the **adjacent** surface
-  pairs only — comparing all pairs flags Dark's body ink against its inverse chrome ink, which never touch.
-  Still not a VM: the **1/3 luminance level is monitor-dependent** and on some monitors reads as plain black,
-  which matters because `$78` is the only dim mono has — so the MDA VM remains the last word.
-  **A nibble is a FIELD, never an attribute byte.** Nothing on mono has an appearance until the byte is
-  composed (`(bg << 4) | fg`), so every mono preview — swatch, picker, chip — composes first and decodes
-  second: nibble `8` read as `$08` is Non-Display, but the app is emitting `$78`, which is dim. The same
-  discipline applies to the byte itself: `derived(t, mono)` mirrors `ApplyTheme`'s swap, so **`aDim` is the
-  only emitted byte that differs between a display class** and any mono view computed from `dim` shows the
-  wrong dim ink. A wiring harness asserts both (plus that the table invariants see through `dimMono`).
-  The mono view also carries a **Mono erase byte** toggle (`as built` / `proposed`) so a bright `$70` body can
-  be seen under the rule the app has and the rule it does not yet have — the verdict states in words which one
-  it was taken under, and a theme that fails *only* on the erase byte is told so, with the way out. **Bright
-  paper (MS Edit)** is a preset, deliberately kept out of `BUILTIN` so it cannot leak into the library or the
-  exported `TThemes` array (which stays verified against the Pascal source). Two harnesses cover this area:
-  `labmonodim.js` for the wiring, `labbright.js` for the bright-field and erase-rule behaviour.
-* **Export stays faithful to the live `TTheme`:** each row carries `onKinds: [vkMono, …]` and table order is free
-  (no sort). **Verified byte-faithful to the real rows in `dos/markit.pas`** — the check derives the row list,
-  the order and the array bound from the Pascal source rather than naming themes, so a row added or retired on
-  one side only fails it. "Copy colours to clipboard" emits a plain-text nibble summary for pasting into chat,
-  now including what each emitted byte decodes to on MDA and whether the theme is mono-legal at all; the library
-  stores `onKinds` under `markit-theme-lab-v2` and migrates v1 `needsColor` rows on read. Still a design aid,
-  not a build input, so no gate covers it — the export and mono checks are scratchpad harnesses, not CI.
+* **Designing new themes:** `tools/themelab/index.html` is an offline interactive lab that previews the
+  **colour display only** — the MDA decoder, *View as* switch and mono presets were torn out on 2026-12-03;
+  the measured mono facts live in the `SWATCH` bullet above and the git history. It draws the real 80×25
+  window (geometry, glyphs, menu columns and dialog boxes transcribed from `dos/markit.pas` — keep the
+  transcription current when the app's chrome changes) and exports **paste-ready `TThemes` rows**.
+  **`BUILTIN` must mirror `TThemes` ROW FOR ROW, in table order** — the whole-array export is meant to be
+  pasted straight back over `TThemes`, so a row missing in the lab is a row silently DELETED from the app;
+  that is why the lab still carries the mono-only `Light` row and passes every row's `dimMono` through the
+  export untouched even though it neither edits nor previews it. The mirror is verified by **parsing both
+  sides and diffing** (rows, order, values) after any edit to either. `onKinds` round-trips per row and table
+  order is free (no sort). "Copy colours to clipboard" emits the plain-text nibble summary for chat; the
+  library stores rows under `markit-theme-lab-v2` and migrates v1 `needsColor` on read. A design aid, not a
+  build input — no gate covers it; the mirror diff is a scratchpad harness, not CI.
 
 ### Deferred — needs a fresh decision before any work
 * **Scrollbars on/off option** (user intent, not yet ordered as work). EDIT shows the right-hand vertical

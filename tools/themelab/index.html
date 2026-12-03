@@ -3,13 +3,15 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>MarkIt — CGA + MDA theme lab</title>
+<title>MarkIt — CGA theme lab</title>
 <!--
   Design tool, not shipped code. It reproduces the MARKIT colour model exactly so
   that a theme designed here can be pasted into `TThemes` in dos/markit.pas
   without translation:
 
-    * a theme is four surface inks (body, chrome, dialog, status) + a dim ink;
+    * a theme is four surface inks (body, chrome, dialog, status) + a dim ink,
+      plus its mono variant `dimMono`, which this lab carries through to the
+      export unchanged but does not edit or preview;
     * fg and bg are attribute NIBBLES. The attribute byte is (bg << 4) | fg,
       exactly as RefreshTheme() derives it -- bit 3 of fg is intensity, bit 7 of
       bg is BLINK by default (background intensity only if blink is disabled);
@@ -18,6 +20,11 @@
 
   Geometry, glyphs, menu columns, dialog boxes and status-bar text are transcribed
   from dos/markit.pas so the preview is the app, not a sketch of it.
+
+  The lab previews the COLOUR display only. The MDA decoder that used to live here
+  is retired; the measured mono facts it was built on are in rules.md and the git
+  history. `mono` survives as a kind label because the app still ships mono-only
+  rows and the whole-array export must mirror TThemes row for row.
 -->
 <style>
   :root {
@@ -54,9 +61,6 @@
     font: var(--fs)/var(--ch) "SF Mono", ui-monospace, Menlo, Consolas, "Courier New", monospace;
   }
   #screen .c { display: flex; align-items: center; justify-content: center; overflow: hidden; }
-  /* MDA decodes fg RGB 001 to Underline, so the mono view needs a real
-     underline -- it is an appearance, not an ornament. */
-  #screen .und { text-decoration: underline; }
   .tubewrap::after {
     content: ""; position: absolute; inset: 0; pointer-events: none;
     background: repeating-linear-gradient(to bottom, rgba(255,255,255,.045) 0 1px, transparent 1px 3px);
@@ -92,15 +96,6 @@
     text-shadow: 0 0 2px #000, 0 0 2px #000;
   }
   .sw.on { outline: 2px solid var(--accent); outline-offset: 1px; }
-  /* In the MDA view: a nibble that decodes exactly like the selected one is the
-     same choice, so say so -- mono has far fewer appearances than nibbles. */
-  .sw.equiv { outline: 1px dashed rgba(255,255,255,.6); outline-offset: -3px; }
-  .sw.und { text-decoration: underline; }
-  /* A swatch whose decoded cell would show nothing at all (Non-Display, or ink at
-     the field's own level): hatched, so "this choice is invisible" reads as a
-     finding rather than as a broken control. */
-  .sw.flat { background-image: repeating-linear-gradient(45deg,
-               rgba(128,128,128,.55) 0 2px, transparent 2px 5px); }
   .sw.blinkable { position: relative; }
   .sw.blinkable::after { content: ""; position: absolute; top: 1px; right: 1px; width: 0; height: 0;
     border-left: 5px solid transparent; border-top: 5px solid #fff; opacity: .75; }
@@ -132,24 +127,10 @@
 </head>
 <body>
 <header>
-  <h1>MarkIt — CGA + MDA theme lab</h1>
+  <h1>MarkIt — CGA theme lab</h1>
   <p>Every colour is a real CGA RGBI colour; every surface is a surface the app can actually
      recolour; the preview is the real 80&times;25 window. Export is a paste-ready
      <code>TThemes</code> row for <code>dos/markit.pas</code>.</p>
-  <p>Switch <strong>View as</strong> to <strong>MDA</strong> to see the same theme through the monochrome
-     decoder instead of the colour palette &mdash; not a greyscale filter, but what an MDA actually
-     draws for each attribute byte. Most colour choices collapse on mono, and the checks say which.
-     Mono legality here is decided by decoding every byte the theme emits. The decoder is calibrated
-     against a pixel measurement taken on the project's mono VM (see the MDA decode block), so it
-     matches that target; another monitor or emulator may render the same three levels at a different
-     absolute brightness.</p>
-  <p><strong>Bright backgrounds work on MDA</strong> &mdash; that is MS-DOS Edit's look, and it is attribute
-     <code>$70</code>: black ink on a lit field. Use <strong>Bright paper</strong> to start from it. One thing
-     stands in the way of shipping it: the app derives the invisible-erase byte as
-     <code>(bg &lt;&lt; 4) | bg</code>, which is invisible on a colour card because fg = bg, but on mono
-     <code>$77</code> is white on <em>black</em> &mdash; a bright field only appears when the foreground RGB is
-     <code>000</code>. The <strong>Mono erase byte</strong> dropdown compares today's rule with the proposed
-     mono rule so the difference can be seen before the app is changed.</p>
 </header>
 
 <main>
@@ -157,7 +138,7 @@
     <div class="bezel">
       <div class="tubewrap"><div id="screen" aria-label="80 by 25 text screen preview"></div></div>
       <div class="bezelcap">
-        <span id="tubecap">80&times;25 &middot; mode 3 &middot; CGA 16-colour RGBI</span>
+        <span>80&times;25 &middot; mode 3 &middot; CGA 16-colour RGBI</span>
         <span id="attrReadout" class="muted">hover a cell for its attribute byte</span>
       </div>
     </div>
@@ -182,24 +163,6 @@
             <option value="0">hidden</option>
           </select>
         </label>
-        <label>View as
-          <select id="viewkind">
-            <option value="cga">CGA (16 colours)</option>
-            <option value="mono">MDA (monochrome decode)</option>
-          </select>
-        </label>
-        <label id="phosphorlab" style="display:none">Phosphor
-          <select id="phosphor">
-            <option value="green">green (authentic MDA)</option>
-            <option value="gray">gray (judge luminance)</option>
-          </select>
-        </label>
-        <label id="monoeaselab" style="display:none">Mono erase byte
-          <select id="monoerase">
-            <option value="asbuilt">as the app builds it today &mdash; fg = bg</option>
-            <option value="proposed">proposed mono rule &mdash; $70 / $00 (NOT in the app yet; never $F0, it blinks)</option>
-          </select>
-        </label>
         <label>Bit 7 means
           <select id="blinkmode">
             <option value="blink">blink (the default)</option>
@@ -221,7 +184,6 @@
       <div class="row">
         <label>Name <input type="text" id="tname" maxlength="10" size="12" value="Untitled"></label>
         <span class="tag">string[10] &mdash; 10 chars max</span>
-        <span class="tag" id="monoHint"></span>
       </div>
       <div class="row">
         <span class="tag">shows on</span>
@@ -238,27 +200,10 @@
       <div class="row">
         <button data-load="Dark">Load Dark</button>
         <button data-load="Blue">Load Blue</button>
-        <button id="paper" title="MS-DOS Edit's look on MDA: a bright $70 field everywhere, black ink, dark inverse for selection. Mono-legal only under the proposed mono erase rule -- on the rule the app builds today the erased cells go black.">Bright paper (MS Edit)</button>
         <button id="rand">Random CGA</button>
         <button id="save">Save to library</button>
       </div>
       <div id="surfaces" style="margin-top:11px"></div>
-      <div class="surf">
-        <h3>Mono variant</h3>
-        <div class="sub">Used only on MDA: <code>ApplyTheme</code> swaps <code>dimMono</code> in for
-          <code>dim</code> on a mono display, so this is the byte mono uses for a disabled item.
-          Untick &ldquo;dimMono = dim&rdquo; to override. Mono can only dim <em>inside</em> a bright
-          field, so a dark-field theme has to degrade its dim to normal text.</div>
-        <div class="row">
-          <label><input type="checkbox" id="dmsame" checked> dimMono = dim</label>
-          <label>fg <select id="dmf"></select></label>
-          <label>bg <select id="dmb"></select></label>
-        </div>
-        <div class="row">
-          <span class="chip" id="dmchip">Aa</span>
-          <span class="muted" id="dmchipname"></span>
-        </div>
-      </div>
     </div>
 
     <div class="card">
@@ -298,14 +243,14 @@
     <div class="card">
       <h2>Library</h2>
       <div class="lib" id="lib"></div>
-      <div class="help">Saved in this browser only. Built-ins are the three themes in the shipped
-        table, so you can start from one and change it.</div>
+      <div class="help">Saved in this browser only. Built-ins mirror the shipped
+        <code>TThemes</code> table row for row, so you can start from one and change it.</div>
     </div>
 
     <div class="card">
-      <h2 id="paltitle">CGA palette reference</h2>
+      <h2>CGA palette reference</h2>
       <table id="palref"></table>
-      <div class="help" id="palhelp">Non-intense 0&ndash;7 and intense 8&ndash;15 are the same eight hues; bit 3
+      <div class="help">Non-intense 0&ndash;7 and intense 8&ndash;15 are the same eight hues; bit 3
         is the intensity line, not another colour. 6/14 is the odd one: brown, then yellow.</div>
     </div>
   </div>
@@ -336,93 +281,14 @@ const PAL = [
   { i: 15, hex: "#ffffff", name: "bright white" }
 ];
 
-/* ------------------------------------------------------------- MDA decode -----
-   Mono has no palette to index: an MDA attribute byte DECODES to one of a small
-   number of appearances, and most of the 256 codes collapse onto the same one.
-   MEASURED on the project's mono VM on 2026-12-03 (tools/vmprobes/attrswatch.pas, pixel-sampled off a
-   capture of its own swatches): there are exactly THREE luminance levels, not four, and only FIVE
-   reachable foreground/background level pairs. The four-level / seven-pair model this file used to
-   carry came from the hardware write-ups and is retired: it invented a 1/3 level this target does not
-   have, and a second field level that does not exist here. Designing against either one produces a
-   theme that cannot be built.
-
-   The rules, and where each comes from:
-   1. Layout is the same 8 bits as CGA: bit 7 blink, bits 6-4 background RGB,
-      bit 3 foreground intensity, bits 2-0 foreground RGB.
-      [IBM PS/2 and PC Technical Reference, Options and Adapters Vol 2, Apr 1984,
-      MDA section p.22 -- the same T1 source the pc-video-adapters skill cites]
-   2. IBM documents four decodings, keyed on the RGB triples:
-         bg 000 + fg 000 -> Non-Display
-         bg 000 + fg 001 -> Underline
-         bg 000 + fg 111 -> white on black
-         bg 111 + fg 000 -> Reverse Video
-      so reverse is a VALUE ($70), not a bit. [same T1 source]
-   3. IBM then claims the other 240 codes give "white characters on a white
-      background". That is FALSE on hardware, and the claim reads as a warning to
-      programmers rather than a description: the other codes give white on BLACK,
-      and underline fires whenever fg RGB == 001 whatever the background (so $71
-      underlines too, which the IBM table and DOSBox both miss).
-      [RGB Classic Games, "Character attributes" -- real-hardware test; corroborated
-      by the IBM ASCII attribute chart cited there, and by seasip.info/VintagePC/mda.html
-      which describes the attribute as a bitmap: "Bits 0-2: 1 => underline"]
-   4. MEASURED, and it contradicts the write-ups on three points:
-        * A lit field has ONE level. $70 and $F0 are pixel-identical -- both rgb(57,255,96),
-          luminance delta 0.000. Bit 7 never brightens a field on this target.
-        * $07 ink is rgb(11,188,43) and $0F ink is rgb(57,255,96): the foreground INTENSITY bit is a
-          real second ink level, 44% brighter. This is the level that buys a bright UI on mono.
-        * $78 ink is rgb(11,188,43) -- the SAME mid level as $07, 31% below the field. There is no
-          1/3 dim ink.
-        * With blink enabled, bit 7 BLINKS the cell (watched live on the VM). With blink disabled it
-          is a no-op. Bit 7 is therefore pure downside: it can never buy brightness, only blinking.
-      [SWATCH on the mono VM, 2026-12-03. The write-ups' "2/3 vs 3/3 field" and "1/3 dim ink" are
-      wrong on this target, so they are kept OUT of the decoder: nothing here may be designed against
-      a level the machine does not have.]
-
-   The app never sets bit 7. The blink check flags any byte that does, and on this target that flag
-   means "this blinks", not "this is brighter".
-*/
-/* Three levels, and they are the measured ones: mid = rgb(11,188,43), bright = rgb(57,255,96), so the
-   green view IS the target rather than a stylisation of it. The gray view keeps the measured
-   mid:bright ratio (140/201 = 0.70 -> 0xb2) and normalises bright to white; inventing a fourth step to
-   fill out #555/#aaa/#fff is exactly the mistake this rewrite exists to stop. */
-const MONO_LEVELS = ["black", "mid", "bright"];
-const PHOSPHOR = {
-  gray:  ["#000000", "#b2b2b2", "#ffffff"],
-  green: ["#000000", "#0bbc2b", "#39ff60"]
-};
-
-/* Decode one attribute byte to what THIS target shows, on the three measured levels. */
-function mdaDecode(attr, phosphor) {
-  const blinkBit = (attr & 0x80) !== 0;      /* measured: blinks, and brightens NOTHING */
-  const bg3 = (attr >> 4) & 7;
-  const intense = (attr & 0x08) !== 0;
-  const fg3 = attr & 7;
-  const hex = PHOSPHOR[phosphor] || PHOSPHOR.gray;
-  let fgL, bgL, name, underline = false, blank = false, collapsed = false;
-
-  if (fg3 === 0 && bg3 === 7) {              /* paper family: the only lit field that exists */
-    bgL = 2;                                 /* measured: $70 and $F0 are IDENTICAL */
-    fgL = intense ? 1 : 0;                   /* $78 is mid ink on the field, not a 1/3 level */
-    name = intense ? "dim on paper" : "paper (black on bright field)";
-  } else if (fg3 === 0) {                    /* bg 000, or any field with no glyph */
-    fgL = 0; bgL = 0; blank = true; name = "non-display";
-  } else if (fg3 === 1) {                    /* Underline, whatever the field is */
-    fgL = intense ? 2 : 1; bgL = 0; underline = true;
-    name = intense ? "underline, bright" : "underline";
-  } else {                                   /* field stays BLACK: it lights only for fg RGB 000 */
-    fgL = intense ? 2 : 1; bgL = 0; name = intense ? "bright ink on black" : "mid ink on black";
-    /* Any fg RGB other than 000/001/111 lands here, i.e. it is just the mid ink: the
-       colour a designer picked on CGA is simply gone on mono. */
-    collapsed = fg3 !== 7;
-  }
-  return { name, fgL, bgL, underline, blank, collapsed, blink: blinkBit,
-           fg: hex[fgL], bg: hex[bgL], fgLevel: MONO_LEVELS[fgL], bgLevel: MONO_LEVELS[bgL] };
-}
-
-/* CP437 glyphs the app uses, by code point. */
-const G = { 0x09: "\u238b", 0xb2: "\u2592", 0xdb: "\u2588", 0xb3: "\u2502", 0xc4: "\u2500",
+/* CP437 glyphs the app uses, by code point. Transcribed from dos/markit.pas:
+   box drawing, the THIN scrollbar arrows ($18-$1B, EDIT's), the solid submenu
+   pointer $10, and the $B0 LIGHT SHADING track. The thumb is a SPACE with the
+   inverse attribute -- there is deliberately no thumb glyph. */
+const G = { 0x09: "\u238b", 0xb0: "\u2591", 0xb3: "\u2502", 0xc4: "\u2500",
             0xc3: "\u2554", 0xb4: "\u2557", 0xbf: "\u255a", 0xd9: "\u255d",
-            0x1e: "\u2191", 0x1f: "\u2193", 0x11: "\u25c4", 0x10: "\u25ba" };
+            0x18: "\u2191", 0x19: "\u2193", 0x1a: "\u2192", 0x1b: "\u2190",
+            0x10: "\u25ba" };
 
 /* ------------------------------------------------------- app geometry / tables */
 const COLS = 80, ROWS = 25;
@@ -430,26 +296,31 @@ const MENU_ROW = 0, TITLE_ROW = 1, EDIT_TOP = 2, EDIT_BOTTOM = 22,
       HSCROLL_ROW = 23, STATUS_ROW = 24, VSCROLL_COL = 79,
       FRAME_LCOL = 0, FRAME_RCOL = 78, EDIT_LEFT = 1, EDIT_RIGHT = 78;
 
+/* Transcribed from MenuDefs / MenuTxt / MenuChord in dos/markit.pas.
+   A null item is a DIVIDER: a row in every sense, never selectable, drawn as a
+   horizontal rule across the popdown interior. */
 const MENUS = [
   { title: "File", w: 18, right: false, keys: false, items: [
-      ["New", "N", ""], ["Open...", "O", ""], ["Save", "S", ""],
-      ["Save As...", "A", ""], ["Export HTML...", "E", ""], ["Exit", "X", ""]] },
+      ["New", "N", ""], ["Open...", "O", ""], ["Save", "S", ""], ["Save As...", "A", ""],
+      null, ["Export HTML...", "E", ""], null, ["Exit", "X", ""]] },
   { title: "Edit", w: 18, right: false, keys: true, items: [
-      ["Undo", "U", "^Z"], ["Redo", "R", "^Y"], ["Cut", "X", "^X"],
-      ["Copy", "C", "^C"], ["Paste", "V", "^V"]] },
+      ["Undo", "U", "^Z"], ["Redo", "R", "^Y"], null,
+      ["Cut", "X", "^X"], ["Copy", "C", "^C"], ["Paste", "V", "^V"]] },
   { title: "Options", w: 20, right: false, keys: false, items: [
-      ["Tabs", "T", ""], ["Display", "D", ""]] },
+      ["Display", "D", ""], ["Tabs", "T", ""]] },
   { title: "Help", w: 18, right: true, keys: false, items: [
       ["Help", "H", ""], ["About...", "A", ""]] }
 ];
+/* MenuDescs, per menu, "" for a divider. */
 const MENU_DESC = {
   0: ["Removes currently loaded file from memory", "Opens an existing file", "Saves the current file",
-      "Saves the current file under a new name", "Exports the document as an HTML file", "Exits the program"],
-  1: ["Undoes the last change", "Redoes the last undone change",
+      "Saves the current file under a new name", "", "Exports the document as an HTML file", "",
+      "Exits the program"],
+  1: ["Undoes the last change", "Redoes the last undone change", "",
       "Deletes the selection and places it on the clipboard",
       "Copies the selection to the clipboard", "Inserts the clipboard at the cursor"],
-  2: ["Sets the tab stop used to display and insert tabs",
-      "Chooses the color theme applied to the whole display"],
+  2: ["Chooses the color theme applied to the whole display",
+      "Sets the tab stop used to display and insert tabs"],
   3: ["Shows the help screen", "About this program"]
 };
 
@@ -487,7 +358,9 @@ const SURFACES = [
 ];
 
 /* The four adapter classes, in the order the Pascal set literal writes them.
-   `k` is the lab's key, `vk` the enum name in dos/markit.pas. */
+   `k` is the lab's key, `vk` the enum name in dos/markit.pas. `mono` is a label
+   here, nothing more: the lab previews colour only, but the app ships mono-only
+   rows and onKinds must round-trip through the export untouched. */
 const KINDS = [
   { k: "mono", vk: "vkMono", label: "MDA" },
   { k: "cga",  vk: "vkCga",  label: "CGA" },
@@ -498,18 +371,15 @@ const ALL_KINDS = KINDS.map(x => x.k);
 
 /* Mirrors TThemes in dos/markit.pas ROW FOR ROW, in table order. The whole-array
    export below is meant to be pasted straight back over TThemes, so a row missing
-   here is a row silently DELETED from the app -- that is why this list carries
-   Light even though it is mono-only. Keep it in step with the table.
+   here is a row silently DELETED from the app -- that is why this list still
+   carries Light even though the lab cannot preview mono. Keep it in step with the
+   table, including each row's dimMono, which the export passes through unchanged.
    Visibility stays a set per row because the next theme need not be either
    "everywhere" or "colour-only". */
 const BUILTIN = {
   Dark:  { name: "Dark",  kinds: ["mono","cga","ega","vga"], body: [7, 0], chrome: [0, 7], dialog: [0, 7], status: [0, 7], dim: [8, 7], dimMono: [8, 7] },
   Blue:  { name: "Blue",  kinds: ["cga","ega","vga"],         body: [7, 1], chrome: [0, 7], dialog: [0, 7], status: [0, 3], dim: [8, 7], dimMono: [8, 7] },
   Light: { name: "Light", kinds: ["mono"],                    body: [0, 7], chrome: [7, 0], dialog: [15, 0], status: [7, 0], dim: [8, 7], dimMono: [7, 0] },
-  /* The six colour-only themes added to TThemes on 2026-12-03. All are field themes
-     (they tint the page), and on MDA a bg nibble is only lit or dark, so each would
-     decode as plain white-on-black -- the lab's own monoLegal agrees, which is what
-     "not visible on MDA" means in decoding terms. */
   Red:      { name: "RED",      kinds: ["cga","ega","vga"], body: [7, 4], chrome: [0, 7], dialog: [0, 7], status: [0, 5], dim: [8, 7], dimMono: [8, 7] },
   Pink:     { name: "PINK",     kinds: ["cga","ega","vga"], body: [7, 5], chrome: [0, 7], dialog: [0, 7], status: [7, 4], dim: [8, 7], dimMono: [8, 7] },
   Terminal: { name: "TERMINAL", kinds: ["cga","ega","vga"], body: [2, 0], chrome: [0, 2], dialog: [0, 2], status: [0, 2], dim: [8, 2], dimMono: [8, 2] },
@@ -518,18 +388,6 @@ const BUILTIN = {
   Winter:   { name: "WINTER",   kinds: ["cga","ega","vga"], body: [0, 3], chrome: [7, 1], dialog: [7, 1], status: [7, 1], dim: [8, 1], dimMono: [8, 1] }
 };
 
-/* A design starting point, deliberately NOT a BUILTIN row: BUILTIN feeds the library
-   and the exported TThemes array, and the app does not ship this. It is MS-DOS Edit's
-   MDA look -- black ink on a bright $70 "paper" field, dark chrome, dim $78 for
-   disabled items. Two honest departures from the real Edit: Edit draws a BRIGHT menu
-   bar and a DARK filename notch, which needs two chrome surfaces and we have one, so
-   this inverts the whole chrome row instead (a dark bar over bright paper, which also
-   keeps the notch legible); and it is only mono-legal under the proposed mono erase
-   rule -- on the byte the app derives today the erased cells go black. */
-const PRESET_PAPER = { name: "Paper", kinds: ["mono", "cga", "ega", "vga"],
-  body: [0, 7], chrome: [7, 0], dialog: [0, 7], status: [0, 7],
-  dim: [8, 7], dimMono: [8, 7] };
-
 let theme = clone(BUILTIN.Blue);
 let fmt = "pascal";
 
@@ -537,43 +395,31 @@ function clone(t) { return JSON.parse(JSON.stringify(t)); }
 function hex2(n) { return "$" + (n < 16 ? "0" : "") + n.toString(16).toUpperCase(); }
 
 /* RefreshTheme(), transcribed. This is the only colour arithmetic in either place.
-   `mono` mirrors ApplyTheme in dos/markit.pas — `if IsMono then DimInk := dimMono
-   else DimInk := dim` — so aDim is the ONE byte whose value depends on the display,
-   and any mono preview computed from `dim` shows the wrong dim ink. */
-/* The invisible-erase byte. RefreshTheme derives it as (bg << 4) | bg, which is
-   invisible on a COLOUR card because fg == bg. On MDA that trick does not exist:
-   a bright field only appears when foreground RGB is 000, so $77 is white on
-   BLACK -- a bright mono body would go black in every erased cell (everything
-   below the last line, the title row, the horizontal-scrollbar row).
-   The PROPOSED mono rule erases with the field itself: $70 where the body field is
-   bright, $00 (Non-Display) everywhere else. That is NOT in the app yet; the toggle
-   exists so the two can be compared side by side. */
-function monoEraseRule() {
-  const el = document.getElementById("monoerase");
-  return el && el.value === "proposed" ? "proposed" : "asbuilt";
-}
-function monoEraseByte(t, rule) {
-  const bg = t.body[1] & 15;
-  /* The table invariant keeps every bg nibble 0..7, so `bg === 7` is exactly
-     "the body field is bright" and bit 7 never enters here. */
-  if (rule !== "proposed") return ((bg << 4) | bg) & 255;
-  return bg === 7 ? 0x70 : 0x00;
-}
-
-function derived(t, mono, erase) {
-  const dimInk = (mono && t.dimMono) ? t.dimMono : t.dim;
-  const rule = mono ? (erase === undefined ? monoEraseRule() : erase) : "asbuilt";
+   The mono swap (ApplyTheme uses dimMono in place of dim on a mono display) is
+   invisible here because the lab previews colour only; the export still carries
+   both bytes so a round-tripped row cannot lose its dimMono. */
+function derived(t) {
   const d = {};
   d.aBody   = (t.body[1]   << 4) | t.body[0];
   d.iBody   = (t.body[0]   << 4) | t.body[1];
-  d.bBody   = mono ? monoEraseByte(t, rule) : ((t.body[1] << 4) | t.body[1]);
+  d.bBody   = (t.body[1] << 4) | t.body[1];
   d.aChrome = (t.chrome[1] << 4) | t.chrome[0];
   d.iChrome = (t.chrome[0] << 4) | t.chrome[1];
   d.aDialog = (t.dialog[1] << 4) | t.dialog[0];
   d.iDialog = (t.dialog[0] << 4) | t.dialog[1];
   d.aStatus = (t.status[1] << 4) | t.status[0];
-  d.aDim    = (dimInk[1]   << 4) | dimInk[0];
+  d.aDim    = (t.dim[1]   << 4) | t.dim[0];
   return d;
+}
+
+/* Every byte the app would emit for this row, including the mono dim byte that
+   derived() does not compose: the table invariants (never bit 7, never fg RGB 001)
+   bind both dim roles, so the checks test the union, exactly as the old lab did. */
+function emittedBytes(t) {
+  const d = derived(t);
+  const bytes = Object.entries(d).map(([k, v]) => ({ k: k, v: v }));
+  bytes.push({ k: "aDimMono", v: ((t.dimMono[1] << 4) | t.dimMono[0]) & 255 });
+  return bytes;
 }
 
 /* --------------------------------------------------------------- screen buffer */
@@ -602,8 +448,8 @@ function menuBarCol(i) {
   return col;
 }
 
-function drawScreen(t, state, showSel, mono) {
-  const d = derived(t, mono);
+function drawScreen(t, state, showSel) {
+  const d = derived(t);
   const s = Screen();
 
   /* body: the whole screen starts as an invisible body field */
@@ -612,7 +458,7 @@ function drawScreen(t, state, showSel, mono) {
   /* --- menu bar (row 1) --- */
   s.fill(0, MENU_ROW, COLS - 1, MENU_ROW, 32, d.aChrome);
   MENUS.forEach((m, i) => {
-    const col = m.right ? COLS - m.title.length - 3 : menuBarCol(i) + 1;
+    const col = m.right ? COLS - m.title.length - 2 : menuBarCol(i) + 1;
     const armed = (state === "menubar") ||
                   (state === "menufile" && i === 0) ||
                   (state === "menuedit" && i === 1) ||
@@ -645,34 +491,35 @@ function drawScreen(t, state, showSel, mono) {
     }
   }
 
-  /* --- vertical scrollbar, column 80 --- */
-  const total = DOC.length, visH = EDIT_BOTTOM - EDIT_TOP + 1;
-  const thumbLen = Math.max(1, Math.round(visH * Math.min(1, visH / total)));
-  const thumbTop = 0;
-  s.put(VSCROLL_COL, EDIT_TOP, 0x1e, d.aBody);
-  s.put(VSCROLL_COL, EDIT_BOTTOM, 0x1f, d.aBody);
-  for (let r = EDIT_TOP + 1; r <= EDIT_BOTTOM - 1; r++) {
-    const i = r - (EDIT_TOP + 1);
-    s.put(VSCROLL_COL, r, (i >= thumbTop && i < thumbTop + thumbLen) ? 0xdb : 0xb2, d.aBody);
-  }
+  /* --- vertical scrollbar, column 80 (DrawVScrollBar, transcribed) ---
+     Thin arrows top and bottom, $B0 light-shading track, and a ONE-CELL thumb:
+     a SPACE with the inverse attribute, punched out of the dither. The thumb
+     marks position, not extent, so it never grows. */
+  const total = DOC.length, visH = EDIT_BOTTOM - EDIT_TOP + 1, trackH = visH - 2;
+  let thumbTop = 0;
+  if (total > visH) thumbTop = Math.round(0);   /* preview is scrolled to the top */
+  s.put(VSCROLL_COL, EDIT_TOP, 0x18, d.aBody);
+  s.put(VSCROLL_COL, EDIT_BOTTOM, 0x19, d.aBody);
+  for (let r = EDIT_TOP + 1; r <= EDIT_BOTTOM - 1; r++) s.put(VSCROLL_COL, r, 0xb0, d.aBody);
+  if (trackH > 0) s.put(VSCROLL_COL, EDIT_TOP + 1 + thumbTop, 32, d.iBody);
 
-  /* --- horizontal scrollbar row (row 24) --- */
+  /* --- horizontal scrollbar row (row 24) (DrawHScrollBar, transcribed) ---
+     End bars at both ends, thin arrows one cell inside them, track between,
+     one-cell inverse thumb. */
   s.fill(0, HSCROLL_ROW, COLS - 1, HSCROLL_ROW, 32, d.bBody);
   s.put(FRAME_LCOL, HSCROLL_ROW, 0xb3, d.aBody);
   s.put(VSCROLL_COL, HSCROLL_ROW, 0xb3, d.aBody);
-  s.put(1, HSCROLL_ROW, 0x11, d.aBody);
-  s.put(FRAME_RCOL, HSCROLL_ROW, 0x10, d.aBody);
-  const trackW = FRAME_RCOL - 2;
-  const hThumb = Math.max(1, Math.round(trackW * 0.55));
-  for (let c = 2; c <= FRAME_RCOL - 1; c++)
-    s.put(c, HSCROLL_ROW, (c - 2 < hThumb) ? 0xdb : 0xb2, d.aBody);
+  s.put(2, HSCROLL_ROW, 0x1b, d.aBody);
+  s.put(FRAME_RCOL, HSCROLL_ROW, 0x1a, d.aBody);
+  for (let c = 3; c <= FRAME_RCOL - 1; c++) s.put(c, HSCROLL_ROW, 0xb0, d.aBody);
+  s.put(3, HSCROLL_ROW, 32, d.iBody);           /* thumb at home position */
 
   /* --- status row (row 25) --- */
   const pos = " 18: 4";
   s.fill(0, STATUS_ROW, COLS - 1, STATUS_ROW, 32, d.aStatus);
   if (state === "menufile" || state === "menuedit") {
     const which = state === "menufile" ? 0 : 1;
-    const item = state === "menufile" ? 1 : 2;
+    const item = state === "menufile" ? 1 : 3;   /* Open... / Cut */
     s.text(1, STATUS_ROW, MENU_DESC[which][item], d.aStatus);
   } else if (state === "menubar") {
     s.text(1, STATUS_ROW, "F1=Help  Enter=Display Menu  Esc=Cancel  Arrow=Next Item", d.aStatus);
@@ -682,8 +529,8 @@ function drawScreen(t, state, showSel, mono) {
   s.text(COLS - pos.length, STATUS_ROW, pos, d.aStatus);
 
   /* --- overlays --- */
-  if (state === "menufile") drawPopdown(s, d, 0, 1);
-  if (state === "menuedit") drawPopdown(s, d, 1, 2);
+  if (state === "menufile") drawPopdown(s, d, 0, 1, showSel);
+  if (state === "menuedit") drawPopdown(s, d, 1, 3, showSel);
 
   if (state === "dialog") {
     s.fill(24, 9, 54, 13, 32, d.aDialog);
@@ -695,7 +542,7 @@ function drawScreen(t, state, showSel, mono) {
   }
 
   if (state === "display") {
-    const BL = 20, BR = 59, BT = 6, BB = 18;
+    const BL = 20, BR = 59;
     /* The list the app would actually show on CGA: every library row whose
        onKinds includes cga, plus the theme under edit if it qualifies. Driven
        off the data so it cannot drift from the table again. */
@@ -705,6 +552,12 @@ function drawScreen(t, state, showSel, mono) {
     let selIdx = onCga.findIndex(t => t.name === theme.name);
     if (selIdx < 0) selIdx = 0;
     const names = onCga.map(t => t.name);
+    /* ShowDisplayDialog: the box is sized from the list (OUTSIDE_LIST = 10 rows
+       of frame, title, label, gaps and buttons) and centred. No help line --
+       Up/Down, Tab and Esc are standard and restating them costs a row. */
+    const boxH = names.length + 10;
+    const BT = Math.floor((ROWS - boxH) / 2);
+    const BB = BT + boxH - 1;
     const listBot = BT + 4 + names.length + 1;
     s.fill(BL, BT, BR, BB, 32, d.aDialog);
     s.box(BL, BT, BR, BB, d.aDialog);
@@ -713,7 +566,6 @@ function drawScreen(t, state, showSel, mono) {
     s.box(BL + 2, BT + 4, BR - 2, listBot, d.iDialog);
     names.forEach((n, i) =>
       s.text(BL + 4, BT + 5 + i, n, i === selIdx ? d.iDialog : d.aDialog));
-    s.text(BL + 3, BB - 3, "Up/Dn preview  Tab moves  Esc cancels", d.aDialog);
     s.button(BL + 6, BB - 2, "OK", false, d.aDialog, d.iDialog);
     s.button(BL + 23, BB - 2, "Cancel", false, d.aDialog, d.iDialog);
   }
@@ -742,7 +594,7 @@ function drawScreen(t, state, showSel, mono) {
   return s;
 }
 
-function drawPopdown(s, d, which, cursor) {
+function drawPopdown(s, d, which, cursor, showSel) {
   const m = MENUS[which];
   const l = m.right ? COLS - m.w : menuBarCol(which);
   const t = MENU_ROW + 1;
@@ -750,8 +602,16 @@ function drawPopdown(s, d, which, cursor) {
   s.fill(l, t, l + m.w - 1, t + h - 1, 32, d.aDialog);
   s.box(l, t, l + m.w - 1, t + h - 1, d.aDialog);
   m.items.forEach((it, i) => {
-    /* a disabled item still highlights; only an UNselected disabled item dims */
-    const disabled = (which === 1) && (i >= 2);
+    /* A divider is a rule across the interior: no label, no chord, never inverse. */
+    if (it === null) {
+      for (let c = l + 1; c <= l + m.w - 2; c++) s.put(c, t + 1 + i, 0xc4, d.aDialog);
+      return;
+    }
+    /* MenuIsEnabled, mirrored for the static preview: Redo has nothing to redo,
+       Cut/Copy need the selection, Paste has an empty mock clipboard.
+       A disabled item still highlights; only an UNselected disabled item dims. */
+    const disabled = (which === 1) &&
+      (i === 1 || i === 5 || ((i === 3 || i === 4) && !showSel));
     let a = d.aDialog;
     if (i === cursor) a = d.iDialog; else if (disabled) a = d.aDim;
     s.text(l + 2, t + 1 + i, it[0], a);
@@ -763,122 +623,62 @@ function drawPopdown(s, d, which, cursor) {
 }
 
 /* ------------------------------------------------------------------- rendering */
-/* The two views share one attribute plane and disagree only about what a byte
-   LOOKS like, which is exactly the question a theme designer needs to ask. */
-function viewOpts() {
-  return {
-    kind: document.getElementById("viewkind").value,
-    phosphor: document.getElementById("phosphor").value,
-    blinkMode: document.getElementById("blinkmode").value
-  };
-}
-
 /* Bit 7 is BLINK by default; with blink disabled it becomes BACKGROUND
-   INTENSITY, the only way a background can be one of the intense eight.
-   In mono the same byte goes through the MDA decoder instead. */
-function cellColors(attr, blinkMode, kind, phosphor) {
-  if (kind === "mono") {
-    const m = mdaDecode(attr, phosphor);
-    return { fg: m.fg, bg: m.bg, blink: m.blink, underline: m.underline, blank: m.blank,
-             mono: m, fgIdx: attr & 15, bgIdx: (attr >> 4) & 15 };
-  }
+   INTENSITY, the only way a background can be one of the intense eight. */
+function cellColors(attr, blinkMode) {
   const blinkBit = (attr & 0x80) !== 0;
   const bgRgb = (attr >> 4) & 7;
   const fg = attr & 15;
   const bgIdx = blinkMode === "bright" ? (bgRgb | 8) : bgRgb;
   return { fg: PAL[fg].hex, bg: PAL[bgIdx].hex, bgIdx: bgIdx, fgIdx: fg,
-           blink: blinkBit && (blinkMode === "blink"), underline: false, blank: false };
+           blink: blinkBit && (blinkMode === "blink") };
 }
+
+function blinkMode() { return document.getElementById("blinkmode").value; }
 
 function renderScreen() {
   const state = document.getElementById("state").value;
   const showSel = document.getElementById("showsel").value === "1";
-  const view = viewOpts();
-  renderTubeCaption(view);
-  const s = drawScreen(theme, state, showSel, view.kind === "mono");
+  const bm = blinkMode();
+  const s = drawScreen(theme, state, showSel);
   const el = document.getElementById("screen");
   const frag = document.createDocumentFragment();
   for (let r = 0; r < ROWS; r++) {
     for (let c = 0; c < COLS; c++) {
       const k = r * COLS + c;
-      const col = cellColors(s.at[k], view.blinkMode, view.kind, view.phosphor);
+      const col = cellColors(s.at[k], bm);
       const div = document.createElement("div");
-      let cls = "c" + (col.blink ? " blink" : "");
-      if (col.underline) cls += " und";
-      div.className = cls;
+      div.className = "c" + (col.blink ? " blink" : "");
       div.style.background = col.bg;
       div.style.color = col.fg;
       const code = s.ch[k];
-      /* Non-Display draws nothing at all: no glyph, no field. That is a real MDA
-         appearance, not a rendering failure, so it must be visible as such. */
-      div.textContent = (code === 32 || col.blank) ? ""
+      div.textContent = code === 32 ? ""
         : (G[code] !== undefined ? G[code] : String.fromCharCode(code));
       div.dataset.a = hex2(s.at[k]);
       div.dataset.pos = (r + 1) + "," + (c + 1);
-      if (col.mono) div.title = hex2(s.at[k]) + " \u2192 " + col.mono.name;
       frag.appendChild(div);
     }
   }
   el.replaceChildren(frag);
 }
 
-function surfaceOfAttr(attr, d) {
-  for (const [k, v] of Object.entries(d)) if (v === attr) return k;
-  return null;
-}
-
-/* The bezel caption used to be static HTML saying "mode 3 - CGA 16-colour RGBI",
-   which stayed there in the MDA view: the tube was right and the label was wrong,
-   and that reads as the MONO RENDERING being broken. It now states what is actually
-   on the tube, including which erase rule produced it. */
-function renderTubeCaption(view) {
-  const el = document.getElementById("tubecap");
-  if (!el) return;
-  if (view.kind !== "mono") {
-    el.textContent = "80\u00d725 \u00b7 mode 3 \u00b7 CGA 16-colour RGBI";
-    return;
-  }
-  const d = derived(theme, true);
-  const rule = monoEraseRule();
-  el.textContent = "80\u00d725 \u00b7 mode 7 \u00b7 MDA monochrome \u00b7 decoded, not desaturated " +
-    "\u00b7 " + (view.phosphor === "green" ? "green phosphor" : "gray phosphor") +
-    " \u00b7 3 levels measured on the VM: black / mid / bright" +
-    " \u00b7 erase " + hex2(d.bBody) + (rule === "proposed" ? " (proposed rule)" : " (as built)");
-}
-
 function renderDerived() {
-  /* The table is the app's output for THIS view, so on MDA its aDim row is the
-     dimMono byte — the same swap ApplyTheme does at run time. */
-  const view = viewOpts();
-  const d = derived(theme, view.kind === "mono");
-  const dMono = derived(theme, true);
-  const rows = Object.entries(d).map(([k, v]) => {
-    const c = cellColors(v, view.blinkMode, view.kind, view.phosphor);
+  const bm = blinkMode();
+  const rows = Object.entries(derived(theme)).map(([k, v]) => {
+    const c = cellColors(v, bm);
     const fg = v & 15, bg = (v >> 4) & 7;
-    /* Contrast is measured on whatever this view is showing, so the number means
-       what the eye is being shown. */
     const cr = contrast(c.fg, c.bg);
     const crCell = (k[0] === "b")
       ? '<td class="muted">invisible</td>'
       : '<td class="' + (cr < 3 ? "warn" : "muted") + '">' + cr.toFixed(2) + ":1</td>";
-    /* The mono decode is shown in BOTH views: the commonest mono mistake is
-       making a theme that looks fine in colour and collapses on MDA. It decodes
-       the MONO derivation, so the aDim row shows dimMono -- the byte mono gets --
-       even while the user is looking at the colour view. */
-    const m = mdaDecode(dMono[k], view.phosphor);
-    const mCell = (k[0] === "b")
-      ? '<td class="muted">non-display</td>'
-      : '<td><span class="chip" style="background:' + m.bg + ";color:" + m.fg + '">Aa</span> '
-        + '<span class="muted">' + m.name + "</span></td>";
     return "<tr><td><code>" + k + "</code></td>" +
            '<td class="hex">' + hex2(v) + "</td>" +
            '<td class="hex">fg ' + fg + " / bg " + bg + "</td>" +
            '<td><span class="chip" style="background:' + c.bg + ";color:" + c.fg + '">Aa</span></td>' +
-           crCell + mCell + "</tr>";
+           crCell + "</tr>";
   }).join("");
   document.getElementById("derived").innerHTML =
-    "<tr><th>byte</th><th>value</th><th>nibbles</th><th>on screen</th><th>contrast</th>"
-    + "<th>on MDA</th></tr>" + rows;
+    "<tr><th>byte</th><th>value</th><th>nibbles</th><th>on screen</th><th>contrast</th></tr>" + rows;
 }
 
 /* WCAG contrast ratio, as a legibility hint only -- CGA has no gamma-correct path. */
@@ -892,122 +692,31 @@ function contrast(a, b) {
   return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05);
 }
 
-/* Mono legality, decided by DECODING every byte the theme emits rather than by a
-   nibble heuristic. The old rule ("every nibble is 0, 1 or 7") was an
-   approximation and got two things wrong:
-     * it tested the whole byte against $01, but hardware underlines on
-       fg RGB == 001 whatever the background, so $11/$21/$71/$79... underline too;
-     * it rejected nibbles that are merely DEGENERATE on mono (fg 2 renders as
-       plain white) as if they were broken. Collapsing to white is legal, it just
-       loses the distinction -- which is a warning, not a fault.
-   Returns { legal, notes: [{level, text}] }. */
-function monoReport(t, erase) {
-  /* A mono verdict must be taken on the bytes mono actually gets, and mono's dim
-     role is dimMono, not dim. */
-  const rule = erase === undefined ? monoEraseRule() : erase;
-  const d = derived(t, true, rule);
-  const notes = [];
-  let legal = true;
-  const blinkers = [], underlines = [], invisible = [], collapsed = [], eraseDraws = [], eraseGaps = [];
-
-  for (const [k, v] of Object.entries(d)) {
-    const m = mdaDecode(v, "gray");
-    const isErase = k[0] === "b";
-    if (v & 0x80) blinkers.push(k + "=" + hex2(v));
-    if ((v & 7) === 1 && !isErase) underlines.push(k + "=" + hex2(v));
-    /* bX is SUPPOSED to draw nothing, so non-display is correct there and a
-       visible decode is the fault -- the inverse of the rule for text bytes. */
-    if (isErase) {
-      /* An erase byte must be unable to draw ink. On colour that means fg == bg;
-         on mono it means foreground RGB 000 -- the field may be lit, because every
-         bBody write is a space (FillRect / ClearShadow) and a space on a lit field
-         is only the field. Then its field must MATCH the body's, or it leaves a
-         patch of the wrong luminance. */
-      const fg3 = v & 7, field = (v >> 4) & 7;
-      if (fg3 !== 0) eraseDraws.push(k + "=" + hex2(v) + " (" + m.name + ")");
-      else if (((t.body[1] & 15) === 7) !== (field === 7))
-        eraseGaps.push(k + "=" + hex2(v) + " (" + m.name + ")");
-      continue;
-    }
-    if (m.blank) invisible.push(k + "=" + hex2(v));
-    if (m.collapsed) collapsed.push(k + "=" + hex2(v));
-  }
-
-  /* Only surfaces that actually touch each other can lose a boundary. Comparing
-     every pair would flag Dark's body ink against its inverse chrome ink, which
-     never sit next to one another -- a false alarm, and the CGA check already
-     uses this same curated set. */
-  const pairs = [["aBody", "aChrome", "body text and chrome"], ["aBody", "aDialog", "body text and dialog"],
-                 ["aChrome", "aDialog", "chrome and dialog"], ["aStatus", "aChrome", "status and chrome"],
-                 ["aDialog", "aDim", "dialog and dim"]];
-  const appearance = k => {
-    const m = mdaDecode(d[k], "gray");
-    return m.fgL + "/" + m.bgL + "/" + (m.underline ? "u" : "n");
-  };
-  const flat = pairs.filter(p => appearance(p[0]) === appearance(p[1])).map(p => p[2]);
-
-  if (blinkers.length) { legal = false;
-    notes.push({ level: "bad", text: "sets bit 7 (" + blinkers.join(", ") + "): on MDA that is blink, and the table invariant is that no theme ever sets it." }); }
-  if (underlines.length) { legal = false;
-    notes.push({ level: "bad", text: "underlines on MDA (" + underlines.join(", ") + "). Any byte whose foreground RGB is 001 draws an underline on mono whatever the background -- not only $01 -- and shows as a coloured glyph on CGA instead." }); }
-  if (invisible.length) { legal = false;
-    notes.push({ level: "bad", text: "decodes to Non-Display (" + invisible.join(", ") + "): foreground RGB 000 on a black field draws no glyph at all, so that text is invisible on mono." }); }
-  if (eraseDraws.length) { legal = false;
-    notes.push({ level: "bad", text: "the invisible-erase byte " + eraseDraws.join(", ") + " has a non-zero foreground RGB, so on MDA it DRAWS. Erasing on mono needs foreground RGB 000: $00 on a black field, $70 on a bright one. As it stands every erased cell -- everything below the last line, the title row, the horizontal-scrollbar row -- shows ink instead of the field." }); }
-  if (eraseGaps.length) { legal = false;
-    notes.push({ level: "bad", text: "the erase byte " + eraseGaps.join(", ") + " has a different field from the body, so every cell it erases is the wrong luminance: a bright body gets black holes, a black body gets bright patches." }); }
-  if (flat.length)
-    notes.push({ level: "warn", text: "on MDA there is no separation between " + flat.join("; ") + " -- the bytes differ but decode to the same appearance, so that boundary disappears on mono." });
-  if (collapsed.length)
-    notes.push({ level: "warn", text: "collapse to plain white on MDA (" + collapsed.join(", ") + "): legal, but the colour choice is simply gone -- only foreground RGB 000/001/111 do anything distinct on mono." });
-
-  /* A bright body is a legitimate thing to want -- it is what MS-DOS Edit does on
-     MDA -- so when a theme fails ONLY because of the erase byte, say exactly that
-     and point at the toggle rather than leaving a bare "not mono-legal". Warnings
-     (surfaces collapsing onto one appearance) do not disqualify the claim: mono has five reachable
-     ink/field appearances for five surfaces, so some sharing is inherent. */
-  const bads = notes.filter(n => n.level === "bad");
-  if (bads.length && bads.every(n => /erase byte/.test(n.text)) &&
-      ((t.body[1] & 15) === 7) && rule !== "proposed")
-    notes.push({ level: "warn", text:
-      "The erase byte is the ONLY thing wrong here: a bright $70 body works fine on MDA, " +
-      "and the byte the app derives today ($77) is what turns it black. Switch \u201cMono erase " +
-      "byte\u201d above to the proposed rule to see it render as paper -- then approve the app " +
-      "change if you want it on the VM." });
-
-  return { legal, notes };
-}
-
-function monoLegal(t) { return monoReport(t).legal; }
-
 function renderChecks() {
-  /* Colour checks read the colour derivation and the mono report reads the mono one,
-     because aDim is the byte that differs (dim vs dimMono). The two table INVARIANTS
-     -- never bit 7, never foreground RGB 001 -- bind both dim roles, so they are
-     checked against the union of the two derivations: a dimMono that blinks or
-     underlines is a broken row even when dim itself is clean. */
-  const d = derived(theme, false);
-  const dMono = derived(theme, true);
-  const bytesOf = k => hex2(d[k]) + (dMono[k] === d[k] ? "" : "/" + hex2(dMono[k]));
-  const offending = test => Object.keys(d).filter(k => test(d[k]) || test(dMono[k]));
+  /* The two table INVARIANTS -- never bit 7, never foreground RGB 001 -- bind
+     every emitted byte INCLUDING dimMono, the mono dim role this lab carries but
+     cannot preview: a dimMono that blinks or underlines is a broken row even when
+     nothing visible here shows it. */
+  const emitted = emittedBytes(theme);
   const out = [];
+  const d = derived(theme);
   const names = Object.keys(d);
-  const blinkers = offending(b => b & 0x80);
+  const blinkers = emitted.filter(b => b.v & 0x80).map(b => b.k + "=" + hex2(b.v));
   if (blinkers.length)
-    out.push('<li class="bad"><strong>Blink:</strong> ' + blinkers.map(k => k + "=" + bytesOf(k)).join(", ") +
+    out.push('<li class="bad"><strong>Blink:</strong> ' + blinkers.join(", ") +
       " has bit 7 set. On CGA/EGA/VGA that blinks instead of giving a colour, and the table " +
       "invariant is that no theme ever sets it.</li>");
   else out.push('<li class="ok"><strong>No blink.</strong> Every background nibble is 0&ndash;7.</li>');
 
-  /* Underline is a property of the foreground RGB triple, not of the byte $01:
-     on MDA any fg RGB 001 underlines whatever the background is, and on CGA the
-     same byte is a coloured glyph. That is the divergence the invariant exists
-     to prevent, so the check is on (byte & 7) === 1, not on byte === $01. */
-  const ones = offending(b => (b & 7) === 1);
+  /* The underline invariant exists because mono renders fg RGB 001 as an underline
+     where colour renders a plain glyph -- the divergence IBM warned about. The lab
+     previews colour only, but the row still ships to mono machines, so the rule
+     binds here too. */
+  const ones = emitted.filter(b => (b.v & 7) === 1).map(b => b.k + "=" + hex2(b.v));
   if (ones.length)
-    out.push('<li class="bad"><strong>Underlines on MDA</strong> (' + ones.map(k => k + "=" + bytesOf(k)).join(", ") +
-      "): foreground RGB 001. On mono that draws an underline whatever the background; on CGA it is a coloured glyph &mdash; " +
-      "the divergence IBM warned about. No theme may emit it.</li>");
+    out.push('<li class="bad"><strong>Underline byte</strong> (' + ones.join(", ") +
+      "): foreground RGB 001. On mono that draws an underline whatever the background; on CGA it is a coloured glyph. " +
+      "No theme may emit it.</li>");
   else out.push('<li class="ok"><strong>No underline byte</strong> &mdash; no emitted byte has foreground RGB 001.</li>');
 
   const invis = names.filter(k => ((d[k] >> 4) & 7) === (d[k] & 7) && k[0] === "a");
@@ -1023,151 +732,32 @@ function renderChecks() {
     out.push('<li class="warn"><strong>No separation</strong> between ' + flat.join("; ") +
       ". Same ink on both means that boundary disappears on screen.</li>");
 
-  const view = viewOpts();
+  const bm = blinkMode();
   const low = names.filter(k => k[0] === "a" &&
-    contrast(cellColors(d[k], view.blinkMode, view.kind, view.phosphor).fg,
-             cellColors(d[k], view.blinkMode, view.kind, view.phosphor).bg) < 2);
+    contrast(cellColors(d[k], bm).fg, cellColors(d[k], bm).bg) < 2);
   if (low.length)
     out.push('<li class="warn"><strong>Low contrast</strong> on ' + low.join(", ") +
-      " (under 2:1) " + (view.kind === "mono" ? "on MDA" : "in colour") +
-      ". Readable on a bright CRT, often not on a real one.</li>");
-
-  /* Mono: the precise report, not the old nibble guess. State which erase rule the
-     verdict was taken under, or "mono-legal" means two different things depending on
-     a dropdown the reader may not have noticed. */
-  const rule = monoEraseRule();
-  if (view.kind === "mono")
-    out.push(rule === "proposed"
-      ? '<li class="warn"><strong>Mono erase: PROPOSED rule</strong> (<code>$70</code> on a bright field, '
-        + '<code>$00</code> elsewhere). <strong>This is not what the app does today</strong> &mdash; it derives '
-        + '<code>(bg &lt;&lt; 4) | bg</code>. The verdict below assumes the app change is made.</li>'
-      : '<li class="muted"><strong>Mono erase: as built</strong> &mdash; <code>bBody = (bg &lt;&lt; 4) | bg</code>, '
-        + 'the byte <code>RefreshTheme</code> derives today. Switch the dropdown to see the proposed rule.</li>');
-  const rep = monoReport(theme, rule);
-  if (rep.legal && !rep.notes.length)
-    out.push('<li class="ok"><strong>Mono-legal and distinct</strong> &mdash; every byte decodes to a '
-      + 'documented MDA appearance and no two surfaces collapse onto each other. The three levels are '
-      + 'measured on the project\'s mono VM, so this verdict is taken on what that target paints.</li>');
-  else if (rep.legal)
-    out.push('<li class="ok"><strong>Mono-legal</strong> &mdash; nothing broken, but see the warnings below.</li>');
-  else
-    out.push('<li class="bad"><strong>Not mono-legal</strong> &mdash; leave <strong>MDA</strong> unticked. CGA/EGA/VGA are unaffected.</li>');
-  for (const n of rep.notes)
-    out.push('<li class="' + n.level + '"><strong>On MDA:</strong> ' + n.text + "</li>");
+      " (under 2:1). Readable on a bright CRT, often not on a real one.</li>");
 
   document.getElementById("checks").innerHTML = out.join("");
-  document.getElementById("monoHint").textContent = rep.legal ? "mono-legal?" : "colour-only";
 }
 
 /* ------------------------------------------------------------------- pickers */
-/* The reference card is a different document per view: 16 colours on CGA, a
-   decoding table on MDA, because mono has no palette to list. */
-function renderPaletteRef() {
-  const view = viewOpts();
-  const pr = document.getElementById("palref");
-  document.getElementById("phosphorlab").style.display = view.kind === "mono" ? "" : "none";
-  document.getElementById("monoeaselab").style.display = view.kind === "mono" ? "" : "none";
-
-  if (view.kind !== "mono") {
-    document.getElementById("paltitle").textContent = "CGA palette reference";
-    document.getElementById("palhelp").innerHTML =
-      "Non-intense 0&ndash;7 and intense 8&ndash;15 are the same eight hues; bit 3 is the intensity " +
-      "line, not another colour. 6/14 is the odd one: brown, then yellow.";
-    pr.innerHTML = "<tr><th>nibble</th><th>colour</th><th>hex</th><th>name</th></tr>" +
-      PAL.map(p => "<tr><td class=\"hex\">" + p.i + "</td>" +
-        '<td><span class="chip" style="background:' + p.hex + ';color:' +
-        (darkPal(p.i) ? "#fff" : "#000") + '">Aa</span></td>' +
-        '<td class="hex">' + p.hex + "</td><td>" + p.name + "</td></tr>").join("");
-    return;
-  }
-
-  /* Every reachable mono appearance, produced by decoding rather than typed out,
-     so the table cannot drift from the decoder above it. */
-  /* $77 is here on purpose: it is what the app derives for the erase byte of a
-     bright body, and mono renders it white on BLACK -- the field only lights when
-     foreground RGB is 000. Seeing it in the table is how that trap gets learned. */
-  const codes = [0x00, 0x01, 0x07, 0x08, 0x09, 0x0f, 0x70, 0x71, 0x77, 0x78, 0x79, 0x7f, 0xf0, 0xf8];
-  const seen = new Map();
-  const rows = [];
-  for (const c of codes) {
-    const m = mdaDecode(c, view.phosphor);
-    const key = m.name + m.fgL + m.bgL;
-    if (seen.has(key)) {
-      /* Do NOT skip it: $F0/$F8 collapsing onto $70/$78 IS the finding. A table that
-         quietly drops them hides the one fact that kills the blink-disable plan. */
-      rows.push('<tr><td class="hex">$' + c.toString(16).toUpperCase().padStart(2, "0") + "</td>" +
-        '<td><span class="chip" style="background:' + m.bg + ";color:" + m.fg + '">Aa</span></td>' +
-        "<td>\u2261 " + hex2(seen.get(key)) + " \u2014 bit 7 only blinks, it brightens nothing</td>" +
-        "<td class=\"muted\">" + m.fgLevel + " on " + m.bgLevel + "</td></tr>");
-      continue;
-    }
-    seen.set(key, c);
-    rows.push('<tr><td class="hex">$' + c.toString(16).toUpperCase().padStart(2, "0") + "</td>" +
-      '<td><span class="chip" style="background:' + m.bg + ";color:" + m.fg + '">Aa</span></td>' +
-      "<td>" + m.name + "</td><td class=\"muted\">" + m.fgLevel + " on " + m.bgLevel + "</td></tr>");
-  }
-  document.getElementById("paltitle").textContent = "MDA decoding reference";
-  document.getElementById("palhelp").innerHTML =
-    "Mono has no palette. An attribute byte decodes to one of these appearances, and most of the " +
-    "256 codes collapse onto the same one: only <strong>five</strong> foreground/background level pairs " +
-    "are reachable at all, on <strong>three</strong> measured levels &mdash; black, mid " +
-    "<code>rgb(11,188,43)</code> and bright <code>rgb(57,255,96)</code>. The four IBM documents are " +
-    "Non-Display, Underline, white-on-black and Reverse Video &mdash; so <strong>reverse is a value " +
-    "($70), not a bit</strong>. IBM's claim that the other 240 codes give white-on-white is false on " +
-    "hardware: they give ink on black, and underline fires whenever the foreground RGB is 001 whatever " +
-    "the field. <strong>Measured, and it corrects the write-ups:</strong> the lit field has ONE level " +
-    "($70 and $F0 are pixel-identical), the intensity bit gives a real <em>bright ink</em> on a black " +
-    "field ($0F, 44% above $07), and $78 is mid ink on the field &mdash; there is no 1/3 level. Bit 7 " +
-    "blinks and brightens nothing, so it is never worth emitting.";
-  pr.innerHTML = "<tr><th>attr</th><th>on screen</th><th>appearance</th><th>levels</th></tr>" + rows.join("");
-}
-
 /* Text colour for a swatch label: white on the dark half of the palette. */
 function darkPal(i) { return i === 0 || i === 1 || i === 4 || i === 5 || i === 8; }
 
-/* A nibble is a FIELD, not an attribute: on mono it has no appearance of its own
-   until it is composed with the nibble on the other side of the byte. So in the MDA
-   view every swatch previews the byte this choice would actually emit -- composed
-   with the other field of the same surface -- and what THAT decodes to. Decoding a
-   bare nibble as if it were an attribute byte is the mistake this avoids: nibble 8
-   read as $08 is Non-Display, but the app is really emitting $78, which is dim. */
-function monoNibble(nib, ctx) {
-  if (!ctx || !ctx.mono) return null;
-  const attr = ctx.field === "fg"
-    ? (((ctx.other & 15) << 4) | (nib & 15))
-    : (((nib & 15) << 4) | (ctx.other & 15));
-  return { attr: attr & 255, m: mdaDecode(attr & 255, ctx.phosphor) };
-}
-/* Two nibbles are the same CHOICE on mono when their cells cannot be told apart. */
-function monoLook(m) { return m.bg + "|" + m.fg + "|" + (m.underline ? "u" : "n"); }
-
-function swatchGrid(container, labelText, value, onChange, allowBlink, ctx) {
+function swatchGrid(container, labelText, value, onChange, allowBlink) {
   const lab = document.createElement("div");
   lab.className = "lab";
   lab.textContent = labelText;
   const grid = document.createElement("div");
   grid.className = "pal";
-  const sel = monoNibble(value, ctx);
   PAL.forEach(p => {
     const b = document.createElement("button");
     let cls = "sw" + (p.i === value ? " on" : "") + (allowBlink && p.i >= 8 ? " blinkable" : "");
-    const mn = monoNibble(p.i, ctx);
-    let title = p.i + " " + p.name + " " + p.hex + (allowBlink && p.i >= 8 ? "   bit 7 = BLINK" : "");
-    if (mn) {
-      const m = mn.m;
-      cls += (m.underline ? " und" : "") +
-             (p.i === value || !sel ? "" : (monoLook(m) === monoLook(sel.m) ? " equiv" : "")) +
-             (m.blank || m.bg === m.fg ? " flat" : "");
-      title = p.i + " \u2192 " + hex2(mn.attr) + " on MDA: " + m.name + "  (" +
-              m.fgLevel + " ink on " + m.bgLevel + " field)";
-      /* backgroundColor, not the `background` shorthand: the shorthand resets
-         background-image, which would wipe the .flat hatch this class draws. */
-      b.style.backgroundColor = m.bg;
-      b.style.color = m.fg;
-    } else {
-      b.style.backgroundColor = p.hex;
-      b.style.color = darkPal(p.i) ? "#fff" : "#000";
-    }
+    const title = p.i + " " + p.name + " " + p.hex + (allowBlink && p.i >= 8 ? "   bit 7 = BLINK" : "");
+    b.style.backgroundColor = p.hex;
+    b.style.color = darkPal(p.i) ? "#fff" : "#000";
     b.className = cls;
     b.textContent = p.i;
     b.title = title;
@@ -1179,15 +769,6 @@ function swatchGrid(container, labelText, value, onChange, allowBlink, ctx) {
 }
 
 function renderSurfaces() {
-  const view = viewOpts();
-  const mono = view.kind === "mono";
-  const phosphor = view.phosphor;
-  /* Mono labels in mono's own terms -- on MDA bit 3 is the intensity line and only
-     foreground RGB 000 / 001 / 111 do anything distinct at all. */
-  const fgLab = mono ? "foreground   (MDA: 0 no glyph \u00b7 1 underline \u00b7 7 ink; 8/9/15 intense)"
-                     : "foreground   (bit 3 = intensity)";
-  const bgLab = mono ? "background   (MDA: 0 black field \u00b7 7 bright field \u00b7 bit 7 = blink)"
-                     : "background   (8-15 set bit 7 = blink)";
   const host = document.getElementById("surfaces");
   host.replaceChildren();
   SURFACES.forEach(su => {
@@ -1196,12 +777,10 @@ function renderSurfaces() {
     const h = document.createElement("h3"); h.textContent = su.label;
     const sub = document.createElement("div"); sub.className = "sub"; sub.textContent = su.sub;
     card.appendChild(h); card.appendChild(sub);
-    swatchGrid(card, fgLab, theme[su.key][0],
-               v => { theme[su.key][0] = v; refresh(); }, false,
-               { mono, phosphor, field: "fg", other: theme[su.key][1] });
-    swatchGrid(card, bgLab, theme[su.key][1],
-               v => { theme[su.key][1] = v; refresh(); }, true,
-               { mono, phosphor, field: "bg", other: theme[su.key][0] });
+    swatchGrid(card, "foreground   (bit 3 = intensity)", theme[su.key][0],
+               v => { theme[su.key][0] = v; refresh(); }, false);
+    swatchGrid(card, "background   (8-15 set bit 7 = blink)", theme[su.key][1],
+               v => { theme[su.key][1] = v; refresh(); }, true);
     const row = document.createElement("div"); row.className = "row"; row.style.marginTop = "8px";
     const sw = document.createElement("button"); sw.textContent = "swap fg / bg";
     sw.onclick = () => { const a = theme[su.key]; theme[su.key] = [a[1], a[0]]; refresh(); };
@@ -1214,45 +793,6 @@ function renderSurfaces() {
     card.appendChild(row);
     host.appendChild(card);
   });
-
-  const mf = document.getElementById("dmf"), mb = document.getElementById("dmb");
-  fillSelect(mf, theme.dimMono[0], { mono, phosphor, field: "fg", other: theme.dimMono[1] });
-  fillSelect(mb, theme.dimMono[1], { mono, phosphor, field: "bg", other: theme.dimMono[0] });
-  renderDimChip(view);
-  mf.onchange = () => { document.getElementById("dmsame").checked = false; theme.dimMono[0] = +mf.value; refresh(); };
-  mb.onchange = () => { document.getElementById("dmsame").checked = false; theme.dimMono[1] = +mb.value; refresh(); };
-  document.getElementById("dmsame").onchange = e => {
-    if (e.target.checked) { theme.dimMono = theme.dim.slice(); renderSurfaces(); refresh(); }
-  };
-}
-
-/* The mono dim byte, live, next to the controls that set it. This is the one role
-   whose byte differs between the colour row and the mono row, so it is shown where
-   it is chosen -- "dim" is a relationship between two luminance levels, and the only
-   honest way to show it is the composed cell. */
-function renderDimChip(view) {
-  const chip = document.getElementById("dmchip"), cap = document.getElementById("dmchipname");
-  if (!chip || !cap) return;
-  const attr = (((theme.dimMono[1] & 15) << 4) | (theme.dimMono[0] & 15)) & 255;
-  const m = mdaDecode(attr, view.phosphor);
-  chip.style.background = m.bg; chip.style.color = m.fg;
-  chip.textContent = m.blank ? "  " : "Aa";
-  cap.textContent = hex2(attr) + " on MDA: " + m.name + "  (" + m.fgLevel + " ink on " +
-                    m.bgLevel + " field)" +
-                    (view.kind === "mono" ? "" : "   \u00b7 used on MDA only");
-}
-
-function fillSelect(sel, value, ctx) {
-  if (!sel.options.length)
-    PAL.forEach(p => { const o = document.createElement("option"); o.value = p.i;
-      o.textContent = p.i + " \u00b7 " + p.name; sel.appendChild(o); });
-  sel.value = value;
-  /* The swatch behind the picker shows this nibble as the view shows it: on CGA its
-     palette colour, on MDA the decode of the byte it forms with the other field. */
-  const mn = monoNibble(value, ctx);
-  sel.style.background = mn ? mn.m.bg : PAL[value].hex;
-  sel.style.color = mn ? mn.m.fg : (darkPal(value) ? "#fff" : "#000");
-  sel.title = mn ? hex2(mn.attr) + " on MDA: " + mn.m.name : "";
 }
 
 /* -------------------------------------------------------------------- export */
@@ -1274,20 +814,11 @@ function colorSummary(t) {
     .map(p => "  " + p[0].padEnd(7) + " fg " + p[1][0] + "  bg " + p[1][1]);
   const ks = kindsOf(t);
   const where = ks.length ? ks.map(x => x.label).join(" + ") : "NOWHERE (hidden on every display)";
-  /* What each emitted byte decodes to on MDA, so a pasted summary already says
-     whether the theme can survive mono instead of leaving that to be asked. */
   const d = derived(t);
-  const monoKeys = ["aBody", "iBody", "aChrome", "aDialog", "aStatus", "aDim"];
-  const dm = derived(t, true);          /* mono gets dimMono, so the summary must too */
-  const mono = monoKeys.map(k => "  " + k.padEnd(8) + hex2(dm[k]) + " -> " + mdaDecode(dm[k], "gray").name);
-  const rep = monoReport(t);
   return t.name + "  -- shows on " + where + "\n" +
          rows.join("\n") + "\n" +
          "  derived aBody " + hex2(d.aBody) + "  aChrome " + hex2(d.aChrome) +
-         "  aDialog " + hex2(d.aDialog) + "  aStatus " + hex2(d.aStatus) + "\n" +
-         "  on MDA: " + (rep.legal ? "LEGAL" : "NOT mono-legal") + "\n" +
-         mono.join("\n") +
-         (rep.notes.length ? "\n" + rep.notes.map(n => "  [" + n.level + "] " + n.text).join("\n") : "");
+         "  aDialog " + hex2(d.aDialog) + "  aStatus " + hex2(d.aStatus);
 }
 
 function exportText(t, kind) {
@@ -1374,15 +905,9 @@ function renderLibrary() {
     nm.innerHTML = "<strong>" + t.name + "</strong> " +
       '<span class="tag">' + (ks.length ? "on " + ks.map(x => x.label).join("+") : "hidden everywhere") + "</span>";
     const strip = document.createElement("div"); strip.className = "strip";
-    const view = viewOpts();
     ["body", "chrome", "dialog", "status"].forEach(k => {
       const d = document.createElement("div");
-      /* In mono the strip shows the decoded appearance of the surface's normal
-         byte, which is the only honest mono preview of a swatch. */
-      const c = view.kind === "mono"
-        ? cellColors(derived(t, true)["a" + k[0].toUpperCase() + k.slice(1)], "blink", "mono", view.phosphor)
-        : { bg: PAL[t[k][1]].hex, fg: PAL[t[k][0]].hex };
-      d.style.background = c.bg; d.style.color = c.fg;
+      d.style.background = PAL[t[k][1]].hex; d.style.color = PAL[t[k][0]].hex;
       d.title = k + " " + t[k].join("/"); d.textContent = "Aa";
       d.style.fontSize = "10px"; d.style.textAlign = "center";
       strip.appendChild(d);
@@ -1391,8 +916,7 @@ function renderLibrary() {
     const btns = document.createElement("div");
     const load = document.createElement("button"); load.textContent = "Load";
     load.onclick = () => {
-      theme = clone(t); document.getElementById("tname").value = t.name;
-      setKindBoxes(t.kinds); refresh();
+      applyTheme(t);
       window.scrollTo({ top: 0, behavior: "smooth" });
     };
     const cp = document.createElement("button"); cp.textContent = "Copy colours";
@@ -1441,10 +965,6 @@ function setKindBoxes(kinds) {
 function refresh() {
   theme.name = (document.getElementById("tname").value || "Untitled").slice(0, 10);
   theme.kinds = readKindBoxes();
-  /* While "dimMono = dim" is ticked the two must not drift: editing the colour dim
-     with the box ticked used to leave a stale override behind that the label
-     claimed was equal, and that stale byte is exactly what mono would render. */
-  if (document.getElementById("dmsame").checked) theme.dimMono = theme.dim.slice();
   renderSurfaces(); renderScreen(); renderDerived(); renderChecks();
   document.getElementById("export").value = exportText(theme, fmt);
   document.querySelectorAll(".tabs button").forEach(b =>
@@ -1454,39 +974,16 @@ function refresh() {
 function loadTheme(n) { applyTheme(BUILTIN[n]); }
 
 /* One path for putting a theme on the bench, whether it came from the shipped table
-   or from a preset that is not in it. */
+   or from the library. dimMono rides along untouched -- the lab does not edit it. */
 function applyTheme(t) {
   theme = clone(t);
   document.getElementById("tname").value = theme.name;
   setKindBoxes(theme.kinds);
-  document.getElementById("dmsame").checked =
-    theme.dimMono[0] === theme.dim[0] && theme.dimMono[1] === theme.dim[1];
   refresh();
 }
 
 function randomTheme() {
   const r = n => Math.floor(Math.random() * n);
-  const mono = document.getElementById("viewkind").value === "mono";
-  if (mono) {
-    /* Pick from the appearances mono can actually show, so the result is a theme
-       worth looking at rather than random nibbles that collapse to white. */
-    const fgOpts = [0, 7, 8, 15];          /* field ink, white, dim ink, intense white */
-    const bgOpts = [0, 7];                 /* black field, bright field */
-    const pick = a => a[r(a.length)];
-    const base = [pick(fgOpts), pick(bgOpts)];
-    theme.body = base;
-    theme.chrome = [pick(fgOpts), pick(bgOpts)];
-    theme.dialog = [pick(fgOpts), pick(bgOpts)];
-    theme.status = [pick(fgOpts), pick(bgOpts)];
-    theme.dim = [8, 7];
-    theme.dimMono = [8, 7];
-    theme.name = "Mono" + String(r(100)).padStart(2, "0");
-    document.getElementById("tname").value = theme.name;
-    theme.kinds = monoLegal(theme) ? ["mono", "cga", "ega", "vga"] : ["cga", "ega", "vga"];
-    setKindBoxes(theme.kinds);
-    refresh();
-    return;
-  }
   const fg = () => r(16), bg = () => r(8);
   const base = [fg(), bg()];
   theme.body = base;
@@ -1497,9 +994,10 @@ function randomTheme() {
   theme.dimMono = theme.dim.slice();
   theme.name = "Cga" + String(r(100)).padStart(2, "0");
   document.getElementById("tname").value = theme.name;
-  /* Pick the display set the random palette can actually survive: a random
-     combo is almost never mono-decodable, so ask monoLegal rather than guessing. */
-  theme.kinds = monoLegal(theme) ? ["mono", "cga", "ega", "vga"] : ["cga", "ega", "vga"];
+  /* Colour-only: a random combo is a colour design, and mono legality is no
+     longer something this lab can judge -- tick mono by hand only for a row you
+     have checked on the mono VM. */
+  theme.kinds = ["cga", "ega", "vga"];
   setKindBoxes(theme.kinds);
   refresh();
 }
@@ -1507,13 +1005,6 @@ function randomTheme() {
 function init() {
   ["state", "showsel", "blinkmode"].forEach(id =>
     document.getElementById(id).addEventListener("change", () => { renderScreen(); renderDerived(); }));
-  /* Switching view is a whole-window change: the tube, the derived table, the
-     checks and the reference card all mean something different on mono. */
-  ["viewkind", "phosphor", "monoerase"].forEach(id =>
-    document.getElementById(id).addEventListener("change", () => {
-      renderScreen(); renderDerived(); renderChecks(); renderSurfaces();
-      renderPaletteRef(); renderLibrary();
-    }));
   document.getElementById("scale").addEventListener("input", e => {
     const cw = +e.target.value;
     document.documentElement.style.setProperty("--cw", cw + "px");
@@ -1534,7 +1025,6 @@ function init() {
     b.addEventListener("click", () => { fmt = b.dataset.fmt; refresh(); }));
   document.querySelectorAll("[data-load]").forEach(b =>
     b.addEventListener("click", () => loadTheme(b.dataset.load)));
-  document.getElementById("paper").addEventListener("click", () => applyTheme(PRESET_PAPER));
   document.getElementById("screen").addEventListener("mousemove", e => {
     const c = e.target.closest(".c");
     document.getElementById("attrReadout").textContent = c
@@ -1545,6 +1035,16 @@ function init() {
   renderPaletteRef();
   renderLibrary(); refresh();
 }
+
+function renderPaletteRef() {
+  document.getElementById("palref").innerHTML =
+    "<tr><th>nibble</th><th>colour</th><th>hex</th><th>name</th></tr>" +
+    PAL.map(p => "<tr><td class=\"hex\">" + p.i + "</td>" +
+      '<td><span class="chip" style="background:' + p.hex + ';color:' +
+      (darkPal(p.i) ? "#fff" : "#000") + '">Aa</span></td>' +
+      '<td class="hex">' + p.hex + "</td><td>" + p.name + "</td></tr>").join("");
+}
+
 document.addEventListener("DOMContentLoaded", init);
 </script>
 </body>
