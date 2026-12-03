@@ -49,9 +49,10 @@ const
     pick list includes 6, so the maths is a modulo, never an AND against stop-1. }
   TAB_STOP_DEFAULT = 8;
 
-  { AT_BG is constant; AT_TEXT/AT_INV/AT_DIM are set by InitVideo per adapter
-    class. Blink bit 7 stays CLEAR in every attribute (MDA/VGA would blink). }
-  AT_BG   = $00;  { black on black, empty dark cell (both modes) }
+  { Attribute bytes are no longer constants. Each is derived from a per-surface
+    ink pair by RefreshTheme (see TSurface), so a theme can colour the editor
+    body, the chrome, dialogs and the status bar independently. No derivation
+    ever sets bit 7, so no theme can make CGA/EGA/VGA blink. }
 
   { CP437 glyphs }
   G_NW  = $DA; G_NE = $BF; G_SE = $D9; G_SW = $C0;
@@ -75,6 +76,45 @@ type
     Attr: Byte;
   end;
 
+  { Measured adapter taxonomy -- see DetectVideoKind for what is measured and
+    what is still provisional. Replaces nothing yet: IsMono still picks the
+    buffer. This is the key the theming engine will select a theme with. }
+  TVideoKind = (vkMono, vkCga, vkEga, vkVga);
+
+  { A surface is a region a theme can colour independently. These four are the
+    ones that have to be separable: the document text, the chrome around it, the
+    dialogs, and the status bar. }
+  TSurface = (sfBody, sfChrome, sfDialog, sfStatus);
+
+  { fg and bg are attribute NIBBLES (bits 2-0 and 6-4), not whole bytes: bit 3 is
+    foreground intensity, which is a colour on the colour adapters and NOT a
+    colour on mono, and bit 7 is never produced. }
+  TInk = record
+    fg: Byte;
+    bg: Byte;
+  end;
+
+  { One theme. A theme is the whole colour answer for one adapter class: the
+    user picks a NAME and every surface follows, so no combination of surfaces
+    can be selected that was never designed together.
+
+    needsColor themes are never offered on a mono display. They must be listed
+    AFTER every mono-legal one so the mono-available set is always the prefix
+    0..ThemeCount-1 and the list cursor can never land on an unlistable entry.
+
+    dim is the ink for a disabled item; dimMono is its mono variant. Mono needs
+    a separate one because mono can only dim INSIDE a bright field: $78 is
+    reverse video + foreground intensity, the only below-normal level MDA has,
+    and it is meaningless where the theme's field is already dark -- there $08
+    would be non-display, i.e. invisible text, so dimMono degrades to normal. }
+  TTheme = record
+    Name: string[10];
+    needsColor: Boolean;
+    ink: array[TSurface] of TInk;
+    dim: TInk;
+    dimMono: TInk;
+  end;
+
 var
   VColor: array[0..CELLS*2-1] of Byte absolute $B800:$0000;
   VMono:  array[0..CELLS*2-1] of Byte absolute $B000:$0000;
@@ -83,6 +123,7 @@ var
   VColorW: array[0..CELLS-1] of Word absolute $B800:$0000;
   VMonoW:  array[0..CELLS-1] of Word absolute $B000:$0000;
   IsMono: Boolean;
+  VideoKind: TVideoKind;   { measured class, set by InitVideo; drives theming }
   OrigMode: Byte;   { video mode to restore on exit }
   Shadow:  array[0..CELLS-1] of TCell;  { what we want on screen }
   RealBuf: array[0..CELLS-1] of TCell;  { what is actually in video memory }
@@ -92,8 +133,17 @@ var
   FullRedraw: Boolean;  { True => next FlushVideo repaints every cell }
   ParamForceMono, ParamForceColor: Boolean;  { /M /C command-line overrides }
 
-  { runtime attributes, set by InitVideo per adapter class (see there) }
-  AT_TEXT, AT_INV, AT_DIM: Byte;
+  { The theme. SetDefaultTheme (and later the picker) writes Ink; RefreshTheme is
+    the ONLY writer of the derived bytes; the drawing code only reads them.
+    That split is what keeps a theme atomic instead of a dozen globals that can
+    drift apart. }
+  Ink: array[TSurface] of TInk;
+  DimInk: TInk;
+  aBody,   iBody,   bBody  : Byte;  { document text, its selection, its erase }
+  aChrome, iChrome         : Byte;  { menu bar / frame / scrollbars + inverse }
+  aDialog, iDialog, aDim   : Byte;  { dialogs, popups, browser; dim = disabled }
+  aStatus                  : Byte;  { its own surface, by user decision }
+  ThemeIndex: Integer = 0;          { index into TThemes, set by ApplyTheme }
 
   { TLines (undotape) so a patch applies to the very same thing the tape tests drive. }
   Lines:   TLines;
@@ -222,15 +272,15 @@ const
   MenuDefs: array[0..3] of TMenuDef = (
     (Title: 'File';    Start: 0;  Count: 6; Width: 18; RightAlign: False; ShowKeys: False),
     (Title: 'Edit';    Start: 6;  Count: 5; Width: 18; RightAlign: False; ShowKeys: True),
-    (Title: 'Options'; Start: 11; Count: 1; Width: 20; RightAlign: False; ShowKeys: False),
-    (Title: 'Help';    Start: 12; Count: 2; Width: 18; RightAlign: True;  ShowKeys: False));
+    (Title: 'Options'; Start: 11; Count: 2; Width: 20; RightAlign: False; ShowKeys: False),
+    (Title: 'Help';    Start: 13; Count: 2; Width: 18; RightAlign: True;  ShowKeys: False));
 
-  MenuTxt: array[0..13] of string =
+  MenuTxt: array[0..14] of string =
     ('New', 'Open...', 'Save', 'Save As...', 'Export HTML...', 'Exit',
      'Undo', 'Redo', 'Cut', 'Copy', 'Paste',
-     'Tabs',
+     'Tabs', 'Display',
      'Help', 'About...');
-  MenuDescs: array[0..13] of string =
+  MenuDescs: array[0..14] of string =
     ('Removes currently loaded file from memory',
      'Opens an existing file',
      'Saves the current file',
@@ -243,18 +293,19 @@ const
      'Copies the selection to the clipboard',
      'Inserts the clipboard at the cursor',
      'Sets the tab stop used to display and insert tabs',
+     'Chooses the color theme applied to the whole display',
      'Shows the help screen',
      'About this program');
   { Hotkeys are scoped to their own menu, so File's 'X' (Exit) and Edit's 'X' (Cut)
     coexist -- only the menu LETTERS are global. }
-  MenuHot: array[0..13] of Char =
-    ('N','O','S','A','E','X', 'U','R','X','C','V', 'T', 'H','A');
+  MenuHot: array[0..14] of Char =
+    ('N','O','S','A','E','X', 'U','R','X','C','V', 'T','D', 'H','A');
   { What the popdown's shortcut column shows: the letter of the control chord the app
     actually binds, caret-prefixed. #0 = no chord, so the menu accelerator letter shows.
     The chord letters differ from the accelerators (Undo is Ctrl+Z, not the 'U' that opens
     it), so printing MenuHot here would advertise a key that does nothing. }
-  MenuChord: array[0..13] of Char =
-    (#0,#0,#0,#0,#0,#0, 'Z','Y','X','C','V', #0,#0,#0);
+  MenuChord: array[0..14] of Char =
+    (#0,#0,#0,#0,#0,#0, 'Z','Y','X','C','V', #0,#0, #0,#0);
   { FreeDOS Edit's list: raw tabs, then four widths. Name and value in one string so
     the flyout is one PutStr per row. 0 means no expansion: the tab draws as one cell
     holding the CP437 tab glyph, exactly as FreeDOS Edit shows it. }
@@ -431,46 +482,288 @@ begin
   Result := (reg.AH and $08) <> 0;
 end;
 
-{ The one definition of the video buffer + three attribute bytes, so mono/color paths cannot drift.
-  AT_DIM is dim ON AN AT_INV FIELD -- the only surface it is ever drawn on -- so it is $78 (bright
-  background + foreground intensity) on BOTH paths: a documented dim on mono (dark-on-bright) and
-  dark-gray-on-gray on colour. It is NOT valid on the black page background, where mono cannot dim
-  at all. $78 is documented and hardware-confirmed but unmeasured in our VM: ATTRSWATCH, rules.md. }
+{ ---- adapter taxonomy: three discriminators that actually work on target ----
+  (per-machine table: docs/harness-86box.md). INT 11h discriminates NOTHING on
+  these four machines -- AH=$44 on all of them -- so EgaPlusAdapter and
+  MonoAdapter are kept only as the last-resort tie-breaker below. }
+
+{ BDA 0040:0063 = CRTC control-port address of the adapter the BIOS drives TEXT
+  to: $3B4 mono, $3D4 colour. It reports the ATTACHED DISPLAY, which is what
+  mono-vs-colour actually means; a ROM signature does not tell you that, and
+  this is also the field that resolves an MDA+CGA combo card correctly.
+  Two BYTE reads through Mem[seg:ofs]: the colon form is the measured-good
+  absolute idiom and byte context leaves Mem[] no type to infer. NOT because a
+  typed pointer would be wrong here -- it is not. fpc-dos known-bad 5 once claimed
+  a typed pointer is NEAR in the LARGE model, and this comment repeated it; the
+  claim was disproved by disassembly on 2026-12-03 (a typed pointer is 4 bytes and
+  every form emits a FAR access through ES, byte-identical to Mem[seg:ofs]).
+  Either idiom is correct here; this one is kept for consistency with the other
+  BDA reads, not out of distrust of Ptr(). }
+function BdaCrtcPort: Word;
+var lo, hi: Byte;
+begin
+  lo := Mem[$0040:$0063];
+  hi := Mem[$0040:$0064];
+  Result := Word(lo) or (Word(hi) shl 8);
+end;
+
+{ INT 10h AX=1A00: VGA answers (AL=$1A, BX=display code <> 0); MDA/CGA/EGA have
+  an IRET stub there and echo AX back unchanged, leaving AL=$00. Measured on all
+  four machines. It returns a display CODE, never a mode (pc-video-adapters
+  known-bad 1) -- which is exactly why it is usable here and not as a mode. }
+function VgaClass: Boolean;
+var reg: Registers;
+begin
+  FillChar(reg, SizeOf(reg), 0);
+  reg.AX := $1A00;
+  Intr($10, reg);
+  Result := (reg.AL = $1A) and (reg.BX <> 0);
+end;
+
+{ Mono/colour from 40:63, VGA-class from AX=1A00, then F000:AA55 splits EGA from
+  CGA. PROVISIONAL PART: that signature has never been measured on target and
+  has no T1 source (pc-video-adapters known-bad 9), so vkCga vs vkEga is the one
+  unproven edge; vkMono / colour / vkVga are measured. fallbackMono inherits
+  whatever the existing probe chain decided when 40:63 holds neither known port.
+  Deliberately does NOT touch IsMono yet -- classification only. }
+function DetectVideoKind(fallbackMono: Boolean): TVideoKind;
+var port: Word; mono: Boolean;
+begin
+  port := BdaCrtcPort;
+  if port = $3B4 then mono := True
+  else if port = $3D4 then mono := False
+  else mono := fallbackMono;
+  if mono then Result := vkMono
+  else if VgaClass then Result := vkVga
+  else if EgaVgaRom then Result := vkEga
+  else Result := vkCga;
+end;
+
+function VideoKindName: String;
+begin
+  case VideoKind of
+    vkMono: Result := 'MDA';
+    vkCga:  Result := 'CGA';
+    vkEga:  Result := 'EGA';
+  else      Result := 'VGA';
+  end;
+end;
+
+{ ---- theme: the only place an attribute byte is ever produced --------------
+  aX = normal text/fill on that surface.  iX = its inverse (selection, focused
+  button, frame glyphs, armed menu caption).  bX = an invisible cell on it.
+  bBody replaces the old AT_BG constant and is DERIVED on purpose: a hard $00
+  left black holes wherever the background was not black. }
+procedure RefreshTheme;
+begin
+  aBody   := Byte((Ink[sfBody].bg   shl 4) or Ink[sfBody].fg);
+  iBody   := Byte((Ink[sfBody].fg   shl 4) or Ink[sfBody].bg);
+  bBody   := Byte((Ink[sfBody].bg   shl 4) or Ink[sfBody].bg);
+  aChrome := Byte((Ink[sfChrome].bg shl 4) or Ink[sfChrome].fg);
+  iChrome := Byte((Ink[sfChrome].fg shl 4) or Ink[sfChrome].bg);
+  aDialog := Byte((Ink[sfDialog].bg shl 4) or Ink[sfDialog].fg);
+  iDialog := Byte((Ink[sfDialog].fg shl 4) or Ink[sfDialog].bg);
+  aStatus := Byte((Ink[sfStatus].bg shl 4) or Ink[sfStatus].fg);
+  aDim    := Byte((DimInk.bg        shl 4) or DimInk.fg);
+end;
+
+{ MarkAllDirty lives with the document code, far below; ApplyTheme needs it to
+  repaint the text rows, whose OLD attribute bytes live in Shadow. }
+procedure MarkAllDirty; forward;
+
+{ ---- the theme table -------------------------------------------------------
+  Surface order is TSurface's: body, chrome, dialog, status.
+
+  Two rules every row here must obey, both from the attribute layout the four
+  adapters share (pc-video-adapters):
+  * every bg nibble stays 0..7, so bit 7 is never set and NOTHING BLINKS on
+    CGA/EGA/VGA -- no blink-disable is needed anywhere in the program;
+  * no theme may ever EMIT attribute $01: it is underline on MDA and blue on
+    CGA, the divergence IBM warned about. (bg nibble $01 is a different thing --
+    a blue FIELD, as in Blue below -- and is fine.)
+
+  needsColor rows come LAST, always: ThemeCount takes a prefix of the table, so
+  a needsColor entry before a mono-legal one would silently delete the entries
+  after it from every mono display. }
+const
+  TThemes: array[0..2] of TTheme = (
+    { Dark is today's screen: the all-adapters white-on-black decision, so its
+      values are exactly what the old per-adapter constants were on EVERY
+      adapter -- which is why the old mono and colour branches of
+      SetTextPalette held identical values and are gone. }
+    (Name: 'Dark'; needsColor: False;
+     ink: ((fg:$07; bg:$00), (fg:$00; bg:$07), (fg:$00; bg:$07), (fg:$00; bg:$07));
+     dim: (fg:$08; bg:$07); dimMono: (fg:$08; bg:$07)),
+    { Light is Dark inverted: $70 and $07 swap, and both are documented MDA
+      decodings (reverse video, and white-on-black), so it is mono-legal. Its
+      dialogs are DARK-fielded, where mono cannot dim -- $08 there is fg 000 =
+      non-display = invisible text -- so dimMono degrades to normal text while
+      colour gets the real dark-gray-on-black dim. }
+    (Name: 'Light'; needsColor: False;
+     ink: ((fg:$00; bg:$07), (fg:$07; bg:$00), (fg:$07; bg:$00), (fg:$07; bg:$00));
+     dim: (fg:$08; bg:$00); dimMono: (fg:$07; bg:$00)),
+    { Blue: the first colour-only theme, and the reason needsColor exists. A
+      blue page is not a mono theme -- on MDA a bg nibble of $01 is not reverse
+      video, so the whole screen would decode as ordinary white-on-black and the
+      theme would look broken rather than different. }
+    (Name: 'Blue'; needsColor: True;
+     ink: ((fg:$07; bg:$01), (fg:$00; bg:$07), (fg:$00; bg:$07), (fg:$00; bg:$03));
+     dim: (fg:$08; bg:$07); dimMono: (fg:$08; bg:$07)));
+
+{ Themes this display can actually show. needsColor entries are last by
+  construction, so the mono-available set is the prefix 0..ThemeCount-1 and the
+  picker's cursor can never reach one it should not. }
+function ThemeCount: Integer;
+var i: Integer;
+begin
+  Result := 0;
+  for i := 0 to High(TThemes) do
+    if TThemes[i].needsColor and IsMono then Exit
+    else Inc(Result);
+end;
+
+function ThemeName(i: Integer): string;
+begin
+  if (i >= 0) and (i <= High(TThemes)) then ThemeName := TThemes[i].Name
+  else ThemeName := '?';
+end;
+
+{ The only writer of Ink/DimInk, and the only way a theme changes at run time.
+  An out-of-range index is a bug, not a user input, but a theme is a whole screen
+  of colour so it degrades to Dark rather than reading past the table.
+
+  Every attribute byte in the program changes at once, which makes BOTH the
+  Shadow mirror and RealBuf stale: FullRedraw pushes the new Shadow, and
+  MarkAllDirty is what puts the new attributes INTO Shadow for the text rows
+  (ChromeStaticOk covers the chrome layers). Without MarkAllDirty the document
+  keeps its old colours and only the frame changes. }
+procedure ApplyTheme(i: Integer);
+begin
+  if (i < 0) or (i >= ThemeCount) then i := 0;
+  ThemeIndex := i;
+  Ink[sfBody]   := TThemes[i].ink[sfBody];
+  Ink[sfChrome] := TThemes[i].ink[sfChrome];
+  Ink[sfDialog] := TThemes[i].ink[sfDialog];
+  Ink[sfStatus] := TThemes[i].ink[sfStatus];
+  { Dim is dim ON A FIELD -- the only surface it is ever drawn on (a disabled
+    menu item). $78 is reverse video + foreground intensity, a documented dim on
+    mono (dark-on-bright) and dark-gray-on-gray on colour, and it is only valid
+    where the field is bright; on a dark field mono has nothing below normal, so
+    dimMono degrades to normal text. Documented and hardware-confirmed but still
+    unmeasured on our mono VM: ATTRSWATCH, rules.md. }
+  if IsMono then DimInk := TThemes[i].dimMono else DimInk := TThemes[i].dim;
+  RefreshTheme;
+  FullRedraw := True;
+  ChromeStaticOk := False;
+  MarkAllDirty;
+end;
+
+{ Video-buffer class and theme are set together, by InitVideo, so the mono/colour
+  path and the theme cannot drift apart. }
 procedure SetTextPalette(mono: Boolean);
 begin
   IsMono := mono;
-  if mono then
+  { IsMono FIRST: ThemeCount and the dim/dimMono choice both read it, so on a
+    mono display this already lands on the mono-legal prefix of the table. }
+  ApplyTheme(0);   { Dark: the default on every adapter }
+end;
+
+{ Teletype through the BIOS (INT 10h AH=0Eh), which reaches the screen through
+  the BIOS whatever video buffer we can actually see -- the only way to report a
+  video buffer that is not there. }
+procedure BiosPrint(const s: String);
+var reg: Registers; i: Integer;
+begin
+  for i := 1 to Length(s) do
   begin
-    AT_TEXT := $07;  { IBM-documented: white character, black background }
-    AT_INV  := $70;  { IBM-documented: reverse video, blink bit CLEAR }
-    AT_DIM  := $78;  { reverse video + foreground intensity: dark on bright }
-  end
-  else
-  begin
-    AT_TEXT := $07;  { white on black }
-    AT_INV  := $70;  { black on white }
-    AT_DIM  := $78;  { dark gray foreground on the light-gray field }
+    FillChar(reg, SizeOf(reg), 0);
+    reg.AH := $0E; reg.AL := Ord(s[i]); reg.BH := 0;
+    Intr($10, reg);
   end;
+end;
+
+{ Real-hardware guard, run once: is the segment we are about to paint actually
+  the buffer the CRT scans? EGA can relocate its 32K text buffer to B0000 or
+  B8000, and a misdetected combo card points us at RAM nothing reads -- either
+  way the app would draw perfectly into invisible memory. Write one cell, read
+  it back; an unmapped buffer reads back garbage. Uses the absolute arrays (the
+  proven fast path), so FlushRows is untouched and pays nothing.
+  EIGHT attempts on purpose: reading video RAM while the CRTC fetches can return
+  garbage (CGA snow), so one failed read-back proves nothing -- only eight
+  consecutive ones do. A false negative here would refuse to start on real CGA,
+  which is worse than the bug it guards. }
+function BufferVisible(mono: Boolean): Boolean;
+const Probe = $07DB;   { G_THUMB on $07: char in the low byte, attr in the high }
+var saved, w: Word; i: Integer;
+begin
+  Result := False;
+  for i := 1 to 8 do
+  begin
+    if mono then
+    begin
+      saved := VMonoW[0];  VMonoW[0] := Probe;  w := VMonoW[0];  VMonoW[0] := saved;
+    end
+    else
+    begin
+      saved := VColorW[0]; VColorW[0] := Probe; w := VColorW[0]; VColorW[0] := saved;
+    end;
+    if w = Probe then begin Result := True; Break; end;
+  end;
+end;
+
+{ If the chosen buffer is invisible but the other one is not, the BIOS and the
+  display disagree with our detection: follow the buffer that is really there,
+  mode and all. If NEITHER is visible there is no screen to draw on, so say so
+  through the BIOS and leave instead of running blind. }
+procedure VerifyBuffer;
+begin
+  if BufferVisible(IsMono) then Exit;
+  if BufferVisible(not IsMono) then
+  begin
+    SetVideoMode(3);
+    if GetVideoMode = 3 then SetTextPalette(False)
+    else begin SetVideoMode(7); SetTextPalette(True); end;
+    Exit;
+  end;
+  BiosPrint(#13#10'MarkIt: no video buffer found at B000 or B800.'#13#10);
+  BiosPrint('Try MARKIT /M or MARKIT /C.'#13#10);
+  Halt(1);
 end;
 
 procedure InitVideo;
 var useColor: Boolean;
 begin
-  { Mode 7 mono at $B000 on MDA/Hercules and EGA+; CGA-class has no mode 7 or
-    $B000, so it gets color mode 3. /M and /C force either one. }
+  { Mode 7 mono at $B000 when a mono display is attached, color mode 3 at $B800
+    when a colour one is. CGA-class has no mode 7 and no $B000 at all, so it can
+    only ever take the color branch. /M and /C force either one. }
   OrigMode := GetVideoMode;
-  { Live CRTC probes outrank INT 11h because XT-class BIOSes misreport the
-    equipment word (86Box genxt/CGA returns AX=$006D): only $3DA proves CGA. }
-  if EgaPlusAdapter then
-    useColor := False
-  else if EgaVgaRom then
-    useColor := False
-  else if CgaPortPresent then
-    useColor := True
-  else if MdaPortPresent then
-    useColor := False
+  { The DISPLAY decides mono vs colour, not the card. BDA 40:63 names the
+    adapter the BIOS drives TEXT to ($3B4 mono, $3D4 colour) and measured
+    correct on all four target machines. The old chain asked "is this
+    EGA-or-VGA?" and answered "then mono mode 7", which is display-blind: an
+    EGA or VGA nearly always has a colour monitor on it, and that preference
+    left the colour path unreachable on 2 of the 4 machines. /M and /C still
+    override everything.
+    The probe chain survives only as the fallback for a BIOS that leaves 40:63
+    at neither known port -- note EgaVgaRom there is still display-blind, so it
+    is a last resort, not the primary test. Live CRTC probes outrank INT 11h in
+    that fallback because XT-class BIOSes misreport the equipment word (86Box
+    genxt/CGA returns AX=$006D): only $3DA proves CGA. }
+  case BdaCrtcPort of
+    $3B4: useColor := False;
+    $3D4: useColor := True;
   else
-    useColor := not MonoAdapter;
+    if EgaPlusAdapter then
+      useColor := False
+    else if EgaVgaRom then
+      useColor := False
+    else if CgaPortPresent then
+      useColor := True
+    else if MdaPortPresent then
+      useColor := False
+    else
+      useColor := not MonoAdapter;
+  end;
   if ParamForceColor then useColor := True
   else if ParamForceMono then useColor := False;
   if useColor then
@@ -503,8 +796,12 @@ begin
       SetTextPalette(True);
     end;
   end;
-  ClearShadow($00);
+  ClearShadow(bBody);
   FlushVideo;
+  { Hardware truth-check after the mode is set (it can change the class), then
+    the measured kind for the theme engine and for About. }
+  VerifyBuffer;
+  VideoKind := DetectVideoKind(IsMono);
 end;
 
 procedure PutCell(c, r: Integer; ch: Byte; attr: Byte);
@@ -2765,7 +3062,7 @@ var
   armed: Boolean;
   cap: string;
 begin
-  FillRect(1, MENU_ROW, COLS, MENU_ROW, 32, AT_INV);
+  FillRect(1, MENU_ROW, COLS, MENU_ROW, 32, aChrome);
   armed := InMenu or InMenuBar;
   for i := 0 to MenuCountMenus - 1 do
   begin
@@ -2775,8 +3072,8 @@ begin
     cap := cap + ' ';
     col := MenuBarCol(i);
     if col + Length(cap) - 1 > COLS then col := COLS - Length(cap) + 1;
-    if armed and (MenuSel = i) then PutStr(col, MENU_ROW, cap, AT_TEXT)
-    else PutStr(col, MENU_ROW, cap, AT_INV);
+    if armed and (MenuSel = i) then PutStr(col, MENU_ROW, cap, iChrome)
+    else PutStr(col, MENU_ROW, cap, aChrome);
   end;
 end;
 
@@ -2789,18 +3086,18 @@ begin
     notch. The line runs all the way to the scrollbar column and the NE corner sits ON
     it -- there is no vertical below it, so the border joins the scrollbar directly.
     The up arrow therefore moves DOWN to the first text row (DrawVScrollBar). }
-  FillRect(1, TITLE_ROW, COLS, TITLE_ROW, 32, AT_BG);
-  PutCell(1, TITLE_ROW, G_NW, AT_TEXT);
-  for c := 2 to FRAME_RCOL do PutCell(c, TITLE_ROW, G_H, AT_TEXT);
-  PutCell(VSCROLL_COL, TITLE_ROW, G_NE, AT_TEXT);
+  FillRect(1, TITLE_ROW, COLS, TITLE_ROW, 32, bBody);
+  PutCell(1, TITLE_ROW, G_NW, aBody);
+  for c := 2 to FRAME_RCOL do PutCell(c, TITLE_ROW, G_H, aBody);
+  PutCell(VSCROLL_COL, TITLE_ROW, G_NE, aBody);
   if CurFile = '' then
     title := 'Untitled'
   else
     title := ExtractFileName(CurFile);
   boxW := Length(title) + 2;
   left := (COLS - boxW) div 2 + 1;
-  FillRect(left, TITLE_ROW, left+boxW-1, TITLE_ROW, 32, AT_INV);
-  PutStr(left+1, TITLE_ROW, title, AT_INV);
+  FillRect(left, TITLE_ROW, left+boxW-1, TITLE_ROW, 32, aChrome);
+  PutStr(left+1, TITLE_ROW, title, aChrome);
 end;
 
 procedure DrawFrame;
@@ -2811,7 +3108,7 @@ begin
     h-scrollbar row owns its own end bars. G_SW/G_SE are consequently unused here --
     the frame is open on the right and bottom by design, not unfinished. }
   for r := EDIT_TOP to EDIT_BOTTOM do
-    PutCell(FRAME_LCOL, r, G_V, AT_TEXT);
+    PutCell(FRAME_LCOL, r, G_V, aBody);
 end;
 
 procedure DrawTextArea;
@@ -2838,7 +3135,7 @@ begin
     for cell := 0 to visW-1 do
     begin
       Shadow[base + cell].Ch   := 32;
-      Shadow[base + cell].Attr := AT_BG;
+      Shadow[base + cell].Attr := bBody;
     end;
     if j < Length(Lines) then
     begin
@@ -2852,8 +3149,8 @@ begin
       begin
         { b is 1-based, the span is 0-based: a cell belongs to the selection when its
           FIRST byte does, so a TAB shades every cell it expands into }
-        if (b - 1 >= selLo) and (b - 1 < selHi) then attr := AT_INV
-        else attr := AT_TEXT;
+        if (b - 1 >= selLo) and (b - 1 < selHi) then attr := iBody
+        else attr := aBody;
         ch := Ord(line[b]);
         if ch = 9 then
         begin
@@ -2903,7 +3200,7 @@ begin
     tail := Length(Lines) - VScroll;   { first viewport row past the last line }
     if tail < 0 then tail := 0;
     if tail < visH then
-      FillRect(EDIT_LEFT, EDIT_TOP + tail, EDIT_RIGHT, EDIT_BOTTOM, 32, AT_BG);
+      FillRect(EDIT_LEFT, EDIT_TOP + tail, EDIT_RIGHT, EDIT_BOTTOM, 32, bBody);
     TailDirty := False;
   end;
 end;
@@ -2930,15 +3227,15 @@ begin
     if thumbLen < 1 then thumbLen := 1;
     thumbTop := VScroll * (trackH - thumbLen) div (total - visH);
   end;
-  PutCell(VSCROLL_COL, EDIT_TOP, G_UP, AT_TEXT);
-  PutCell(VSCROLL_COL, EDIT_BOTTOM, G_DN, AT_TEXT);
+  PutCell(VSCROLL_COL, EDIT_TOP, G_UP, aBody);
+  PutCell(VSCROLL_COL, EDIT_BOTTOM, G_DN, aBody);
   for r := EDIT_TOP+1 to EDIT_BOTTOM-1 do
   begin
     i := r - (EDIT_TOP+1);
     if (i >= thumbTop) and (i < thumbTop+thumbLen) then
-      PutCell(VSCROLL_COL, r, G_THUMB, AT_TEXT)
+      PutCell(VSCROLL_COL, r, G_THUMB, aBody)
     else
-      PutCell(VSCROLL_COL, r, G_TRACK, AT_TEXT);
+      PutCell(VSCROLL_COL, r, G_TRACK, aBody);
   end;
 end;
 
@@ -2952,11 +3249,11 @@ begin
     scrollbar column -- EDIT's right bar is how the scrollbar column terminates), the
     arrows one cell inside them, and the track between. The row fills and draws its
     own end bars rather than relying on DrawFrame, so it does not depend on draw order. }
-  FillRect(1, HSCROLL_ROW, COLS, HSCROLL_ROW, 32, AT_BG);
-  PutCell(FRAME_LCOL,    HSCROLL_ROW, G_V,  AT_TEXT);
-  PutCell(VSCROLL_COL,   HSCROLL_ROW, G_V,  AT_TEXT);
-  PutCell(2,             HSCROLL_ROW, G_LF, AT_TEXT);
-  PutCell(FRAME_RCOL,    HSCROLL_ROW, G_RR, AT_TEXT);
+  FillRect(1, HSCROLL_ROW, COLS, HSCROLL_ROW, 32, bBody);
+  PutCell(FRAME_LCOL,    HSCROLL_ROW, G_V,  aBody);
+  PutCell(VSCROLL_COL,   HSCROLL_ROW, G_V,  aBody);
+  PutCell(2,             HSCROLL_ROW, G_LF, aBody);
+  PutCell(FRAME_RCOL,    HSCROLL_ROW, G_RR, aBody);
   visW   := EDIT_RIGHT - EDIT_LEFT + 1;
   trackW := FRAME_RCOL - 3;   { cols 3 .. FRAME_RCOL-1, inside the arrows }
   total := MaxLineLen;   { cached; was an O(document) scan every frame }
@@ -2972,9 +3269,9 @@ begin
   begin
     i := c - 3;
     if (i >= thumbLeft) and (i < thumbLeft+thumbLen) then
-      PutCell(c, HSCROLL_ROW, G_THUMB, AT_TEXT)
+      PutCell(c, HSCROLL_ROW, G_THUMB, aBody)
     else
-      PutCell(c, HSCROLL_ROW, G_TRACK, AT_TEXT);
+      PutCell(c, HSCROLL_ROW, G_TRACK, aBody);
   end;
 end;
 
@@ -3020,7 +3317,7 @@ var
   left, center, right, desc: string;
   c: Integer;
 begin
-  FillRect(1, STATUS_ROW, COLS, STATUS_ROW, 32, AT_INV);
+  FillRect(1, STATUS_ROW, COLS, STATUS_ROW, 32, aStatus);
   if InMenu then
   begin
     { EDIT behavior: the status line describes the highlighted item; a flyout
@@ -3030,9 +3327,9 @@ begin
       description, not StatusMsg, so a message set in ExecuteMenuItem is never drawn. }
     else if not MenuIsEnabled(MenuSel, MenuItem) then desc := 'Not available yet'
     else desc := MenuDescs[MenuDefs[MenuSel].Start + MenuItem];
-    PutStr(2, STATUS_ROW, desc, AT_INV);
+    PutStr(2, STATUS_ROW, desc, aStatus);
     right := FormatPos;
-    PutStr(COLS - Length(right) + 1, STATUS_ROW, right, AT_INV);
+    PutStr(COLS - Length(right) + 1, STATUS_ROW, right, aStatus);
     Exit;
   end;
   if InMenuBar then
@@ -3086,14 +3383,14 @@ begin
     end;
   end;
   right  := FormatPos;
-  PutStr(1, STATUS_ROW, left, AT_INV);
-  PutStr(COLS - Length(right) + 1, STATUS_ROW, right, AT_INV);
+  PutStr(1, STATUS_ROW, left, aStatus);
+  PutStr(COLS - Length(right) + 1, STATUS_ROW, right, aStatus);
   if center <> '' then
   begin
     if PerfOn then c := 1   { telemetry needs the whole row, left-aligned }
     else c := (COLS - Length(center)) div 2 + 1;
     if c < 1 then c := 1;
-    PutStr(c, STATUS_ROW, center, AT_INV);
+    PutStr(c, STATUS_ROW, center, aStatus);
   end;
 end;
 
@@ -3117,14 +3414,14 @@ begin
   h := High(TabPickNames) + 3;
   left := parentLeft + parentW;
   top := parentTop + MenuItem;   { box border one row above the parent item row }
-  FillRect(left, top, left+w-1, top+h-1, 32, AT_INV);
-  DrawBox(left, top, left+w-1, top+h-1, AT_INV);
+  FillRect(left, top, left+w-1, top+h-1, 32, aDialog);
+  DrawBox(left, top, left+w-1, top+h-1, aDialog);
   for i := 0 to High(TabPickNames) do
   begin
     if i = SubItem then
-      PutStr(left+2, top+1+i, TabPickNames[i], AT_TEXT)
+      PutStr(left+2, top+1+i, TabPickNames[i], iDialog)
     else
-      PutStr(left+2, top+1+i, TabPickNames[i], AT_INV);
+      PutStr(left+2, top+1+i, TabPickNames[i], aDialog);
   end;
 end;
 
@@ -3143,14 +3440,14 @@ begin
   end;
   top := MENU_ROW + 1;
   h := MenuDefs[MenuSel].Count + 2;
-  FillRect(left, top, left+w-1, top+h-1, 32, AT_INV);
-  DrawBox(left, top, left+w-1, top+h-1, AT_INV);
+  FillRect(left, top, left+w-1, top+h-1, 32, aDialog);
+  DrawBox(left, top, left+w-1, top+h-1, aDialog);
   for i := 0 to MenuDefs[MenuSel].Count - 1 do
   begin
     idx := MenuDefs[MenuSel].Start + i;
-    if i = MenuItem then attr := AT_TEXT
-    else if not MenuIsEnabled(MenuSel, i) then attr := AT_DIM
-    else attr := AT_INV;
+    if i = MenuItem then attr := iDialog
+    else if not MenuIsEnabled(MenuSel, i) then attr := aDim
+    else attr := aDialog;
     { A flyout item is a setting, not a command: its label carries the live " (N)" value. }
     if MenuHasFlyout(MenuSel, i) then lab := TabItemLabel else lab := MenuTxt[idx];
     PutStr(left+2, top+1+i, lab, attr);
@@ -3169,7 +3466,7 @@ begin
       end;
     end;
     if MenuHasFlyout(MenuSel, i) then
-      PutCell(left+w-2, top+1+i, G_RR, AT_TEXT);  { $10: verified right-pointing pointer }
+      PutCell(left+w-2, top+1+i, G_RR, iDialog);  { $10: verified right-pointing pointer }
   end;
   if SubOpen and (MenuSel = MENU_OPTIONS) then DrawTabFlyout(left, w, top);
 end;
@@ -3180,7 +3477,7 @@ var
   a: Byte;
 begin
   { One PutStr and two appends, not a 3-operand concat (helper stays linked). }
-  if active then a := AT_TEXT else a := AT_INV;
+  if active then a := iDialog else a := aDialog;
   s := '< ';
   s := s + cap;
   s := s + ' >';
@@ -3192,8 +3489,8 @@ var
   title, driveStr: string;
   i, c: Integer;
 begin
-  FillRect(6, 3, 74, 21, 32, AT_INV);
-  DrawBox(6, 3, 74, 21, AT_INV);
+  FillRect(6, 3, 74, 21, 32, aDialog);
+  DrawBox(6, 3, 74, 21, aDialog);
   if BrowserMode = 1 then
     title := 'Open'
   else if BrowserMode = 2 then
@@ -3201,32 +3498,32 @@ begin
   else
     title := 'Export HTML';
   c := (COLS - Length(title)) div 2 + 1;
-  PutStr(c, 4, title, AT_INV);
-  PutStr(10, 6, 'File Name:', AT_INV);
-  FillRect(22, 6, 68, 6, 32, AT_TEXT);
-  PutStr(23, 6, BName, AT_TEXT);
+  PutStr(c, 4, title, aDialog);
+  PutStr(10, 6, 'File Name:', aDialog);
+  FillRect(22, 6, 68, 6, 32, iDialog);
+  PutStr(23, 6, BName, iDialog);
   driveStr := Chr(65+BDrive) + ':';
   driveStr := driveStr + BPath;
-  PutStr(10, 8, driveStr, AT_INV);
-  PutStr(25, BROW_TOP-2, 'Files', AT_INV);
-  PutStr(55, BROW_TOP-2, 'Dirs/Drives', AT_INV);
-  DrawBox(10, BROW_TOP-1, 48, BROW_TOP+BROWS, AT_INV);
+  PutStr(10, 8, driveStr, aDialog);
+  PutStr(25, BROW_TOP-2, 'Files', aDialog);
+  PutStr(55, BROW_TOP-2, 'Dirs/Drives', aDialog);
+  DrawBox(10, BROW_TOP-1, 48, BROW_TOP+BROWS, aDialog);
   for i := 0 to BROWS - 1 do
     if BFileTop + i < Length(BFiles) then
     begin
       if (BFocus = 1) and (BFileTop + i = BFileSel) then
-        PutStr(11, BROW_TOP+i, BFiles[BFileTop+i], AT_TEXT)
+        PutStr(11, BROW_TOP+i, BFiles[BFileTop+i], iDialog)
       else
-        PutStr(11, BROW_TOP+i, BFiles[BFileTop+i], AT_INV);
+        PutStr(11, BROW_TOP+i, BFiles[BFileTop+i], aDialog);
     end;
-  DrawBox(52, BROW_TOP-1, 70, BROW_TOP+BROWS, AT_INV);
+  DrawBox(52, BROW_TOP-1, 70, BROW_TOP+BROWS, aDialog);
   for i := 0 to BROWS - 1 do
     if BDirTop + i < Length(BDirs) then
     begin
       if (BFocus = 2) and (BDirTop + i = BDirSel) then
-        PutStr(53, BROW_TOP+i, BDirs[BDirTop+i], AT_TEXT)
+        PutStr(53, BROW_TOP+i, BDirs[BDirTop+i], iDialog)
       else
-        PutStr(53, BROW_TOP+i, BDirs[BDirTop+i], AT_INV);
+        PutStr(53, BROW_TOP+i, BDirs[BDirTop+i], aDialog);
     end;
   DrawButton(14, BROW_TOP+BROWS+1, 'OK',     BFocus = 3);
   DrawButton(34, BROW_TOP+BROWS+1, 'Cancel', BFocus = 4);
@@ -3251,11 +3548,11 @@ const
     '  Backspace   delete left',
     '  Del         delete right');
 begin
-  FillRect(12, 4, 68, 20, 32, AT_INV);
-  DrawBox(12, 4, 68, 20, AT_INV);
+  FillRect(12, 4, 68, 20, 32, aDialog);
+  DrawBox(12, 4, 68, 20, aDialog);
   for r := 0 to High(txt) do
-    PutStr(16, 6+r, txt[r], AT_INV);
-  PutStr(30, 19, '< Press any key >', AT_TEXT);
+    PutStr(16, 6+r, txt[r], aDialog);
+  PutStr(30, 19, '< Press any key >', iDialog);
 end;
 
 procedure DrawAbout;
@@ -3272,16 +3569,19 @@ const
     'Apache 2.0 models on Apple Silicon Macs');
 begin
   { 57 columns: the credit lines need 39 and the old 41-column box had room for 36. }
-  FillRect(12, 8, 68, 18, 32, AT_INV);
-  DrawBox(12, 8, 68, 18, AT_INV);
+  FillRect(12, 8, 68, 18, 32, aDialog);
+  DrawBox(12, 8, 68, 18, aDialog);
   for r := 0 to High(txt) do
-    PutStr(15, 10+r, txt[r], AT_INV);
+    PutStr(15, 10+r, txt[r], aDialog);
   { Int16ToStr, not Str(): this was the program's only Str() call and Str() pulls
     the RTL value-to-string machinery. Two appends, never a `+` chain. }
   vs := APP_VERSION + ' build ';
   vs := vs + Int16ToStr(APP_BUILD);
-  PutStr(15, 11, vs, AT_INV);
-  PutStr(32, 17, '< Press any key >', AT_TEXT);
+  { The adapter kind on the version line: the only way to read the measured
+    class off a VM screenshot, which is how the four machines get verified. }
+  vs := vs + '  [' + VideoKindName + ']';
+  PutStr(15, 11, vs, aDialog);
+  PutStr(32, 17, '< Press any key >', iDialog);
 end;
 
 procedure RenderAll;
@@ -3482,6 +3782,9 @@ end;
 procedure HandleEsc; forward;
 procedure ExecuteMenuItem; forward;
 function GuardUnsaved: Boolean; forward;
+{ Options > Display: a window of its own, defined with the other dialogs but run
+  from ExecuteMenuItem, which sits above it. }
+procedure ShowDisplayDialog; forward;
 
   { Alt+letter arrives as char + Alt bit (AT-class) or null + scan code (PC/XT,
     DOSBox); bare Alt is (0,$0F) on AT only, so F10 is the XT fallback. }
@@ -3596,6 +3899,14 @@ begin
       4: DoPaste;
     end;
   end
+  else if MenuSel = MENU_OPTIONS then
+  begin
+    { Item 0 (Tabs) is the flyout and was handled above; Display is a command
+      that opens its own window. }
+    case MenuItem of
+      1: ShowDisplayDialog;
+    end;
+  end
   else if MenuSel = MENU_HELP then
   begin
     case MenuItem of
@@ -3603,7 +3914,103 @@ begin
       1: InAbout := True;
     end;
   end;
-  { MENU_OPTIONS: its only item is the Tabs flyout, handled above. }
+end;
+
+{ Options > Display: the theme picker, in a window of its own.
+
+  Not a flyout. Tabs is a number and a flyout of five numbers is enough; a theme
+  recolours the entire screen, so it needs a window that can show that and a
+  Cancel that means something. Moving the list cursor APPLIES the theme live --
+  the editor behind the window is the preview, and it is the only honest preview
+  of a theme there is, because it is the real chrome over the real text.
+
+  So the contract is the browser's, not the flyout's: focus walks list / OK /
+  Cancel on Tab, Up/Down move the theme cursor while the list holds focus, and
+  Esc or Cancel puts back the theme the window was opened with.
+
+  Each repaint is a genuine full 4000-cell push: changing a theme changes every
+  attribute byte on screen, so there is nothing for the row diff to skip. That is
+  one keypress, not a per-frame cost, and it is what the work costs. }
+procedure ShowDisplayDialog;
+const
+  DF_LIST = 0; DF_OK = 1; DF_CANCEL = 2;
+  BL = 21; BR = 60; BT = 7; BB = 19;
+var
+  n, sel, focus, i, listBot, orig: Integer;
+  res: Char;
+  lab: string;
+  attr: Byte;
+begin
+  n := ThemeCount;
+  sel := ThemeIndex;
+  { Saved BEFORE the first preview: ApplyTheme overwrites ThemeIndex on every
+    cursor move, so ThemeIndex is the theme being PREVIEWED by the time the user
+    leaves, and reading it to restore would keep the very thing Cancel must undo. }
+  orig := ThemeIndex;
+  focus := DF_LIST;
+  listBot := BT + 4 + n + 1;
+  res := #0;
+  repeat
+    ApplyTheme(sel);          { live preview }
+    RenderAll;                { whole screen in the previewed theme }
+    FillRect(BL, BT, BR, BB, 32, aDialog);
+    DrawBox(BL, BT, BR, BB, aDialog);
+    lab := 'Display';
+    PutStr((BL + BR - Length(lab)) div 2, BT + 1, lab, aDialog);
+    PutStr(BL + 3, BT + 2, 'Theme:', aDialog);
+    { The frame is the focus indicator: the active control's frame is inverse,
+      so where the keys will go is readable without a second cursor. }
+    if focus = DF_LIST then attr := iDialog else attr := aDialog;
+    DrawBox(BL + 2, BT + 4, BR - 2, listBot, attr);
+    for i := 0 to n - 1 do
+    begin
+      { The row under the cursor is inverse whatever has focus: it is the theme
+        currently on the screen, which is the fact the user is reading. }
+      if i = sel then attr := iDialog else attr := aDialog;
+      PutStr(BL + 4, BT + 5 + i, TThemes[i].Name, attr);
+    end;
+    PutStr(BL + 3, BB - 3, 'Up/Dn preview  Tab moves  Esc cancels', aDialog);
+    DrawButton(BL + 6,  BB - 2, 'OK',     focus = DF_OK);
+    DrawButton(BL + 23, BB - 2, 'Cancel', focus = DF_CANCEL);
+    FlushVideo;
+    SetCursor(1, STATUS_ROW);
+
+    NextKey;
+    if IsExtKey then
+    begin
+      case KeyScan of
+        $48: if (focus = DF_LIST) then begin Dec(sel); if sel < 0 then sel := n-1; end;
+        $50: if (focus = DF_LIST) then begin Inc(sel); if sel >= n then sel := 0; end;
+        $0F:                                    { Shift+Tab: extended, scan $0F }
+             begin if focus > DF_LIST then Dec(focus) else focus := DF_CANCEL; end;
+        $4B: if focus = DF_LIST then
+               begin Dec(sel); if sel < 0 then sel := n-1; end
+             else if focus = DF_OK then focus := DF_CANCEL else focus := DF_OK;
+        $4D: if focus = DF_LIST then
+               begin Inc(sel); if sel >= n then sel := 0; end
+             else if focus = DF_OK then focus := DF_CANCEL else focus := DF_OK;
+      end;
+    end
+    else
+      case KeyCh of
+        #27: res := 'C';
+        #9:  if (KeyFlags and $03) <> 0 then
+               begin if focus > DF_LIST then Dec(focus) else focus := DF_CANCEL; end
+             else
+               begin if focus < DF_CANCEL then Inc(focus) else focus := DF_LIST; end;
+        #13: if focus = DF_CANCEL then res := 'C' else res := 'O';
+      end;
+  until res <> #0;
+
+  { Cancel restores the theme the window was OPENED with (orig, not ThemeIndex).
+    Either way the window's own pixels must go, and the dirty flags were already
+    consumed by the preview RenderAll inside the loop, so they have to be set
+    again: ApplyTheme does that for the Cancel path, and MarkAllDirty covers the
+    OK path, where the theme is already the one on screen and only the window
+    needs erasing. }
+  if res = 'C' then ApplyTheme(orig) else MarkAllDirty;
+  StatusMsg := 'Display: ' + ThemeName(ThemeIndex);
+  RenderAll;
 end;
 
 { Focusable buttons: Tab/Shift+Tab/arrows walk, Enter takes, Esc cancels, Y/N/C work.
@@ -3617,9 +4024,9 @@ var sel: Byte;
 begin
   sel := defSel;
   repeat
-    FillRect(25, 10, 55, 14, 32, AT_INV);
-    DrawBox(25, 10, 55, 14, AT_INV);
-    PutStr(28, 11, q, AT_INV);
+    FillRect(25, 10, 55, 14, 32, aDialog);
+    DrawBox(25, 10, 55, 14, aDialog);
+    PutStr(28, 11, q, aDialog);
     DrawButton(27, 13, 'Yes',    sel = 0);
     DrawButton(36, 13, 'No',     sel = 1);
     DrawButton(44, 13, 'Cancel', sel = 2);

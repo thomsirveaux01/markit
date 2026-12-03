@@ -90,8 +90,9 @@
 - **Memory model: LARGE — LOCKED** (SMALL overflows the 64 KB code limit); never "simplify" back without
   re-measuring.
 - **Display:** adapter-aware, hardware-truth first — detect at runtime, verify after setting, restore on
-  exit; `/M` `/C` force either path. **All adapters white-on-black** (user, 2026-11-29); alternate palettes
-  belong to the Options menu, which offers only `Tabs` so far.
+  exit; `/M` `/C` force either path. **The default is white-on-black on every adapter** (user, 2026-11-29),
+  which `Dark` preserves exactly; alternates are named **themes** under `Options > Display`, not a per-role
+  colour picker (user, 2026-12-03). Options holds `Tabs` and `Display`.
 - **Interrupt hooking: exactly ONE — the INT 1Bh break guard** (`CtrlBreakHook`,
   [dos/markit.pas:838](<dos/markit.pas:838>)): `SetVideoMode(OrigMode)`, then chain by restoring the saved
   vector with `SetIntVec` and re-issuing `Intr()` (a real `INT`), never a hand-rolled far call. Nothing else
@@ -195,8 +196,10 @@ separately.
 * **`Ctrl+Ins` is unbound and the mechanism is still open.** Measured twice on two boots: it is delivered
   (the BIOS ring head advances) and does **nothing** — it reaches neither branch of the scan `$52` case.
   `keydump` reads the record as correct (`AL=$00`, `sc=$52`) but the post-`Intr()` `0040:17` sample goes
-  `84`→`02` — Ctrl gone, a shift bit present — so the flag byte cannot be trusted for this combination.
-  **Do not re-derive it from the flag byte; re-measure.** **Line-mode copy** (Ctrl+Ins copying the current
+  `84`→`02` — Ctrl gone, a shift bit present. **That is a correct read, not a broken one:** the `Ptr()^` and
+  `Mem[seg:ofs]` absolute-read idioms are proven by disassembly to emit the same far access through `ES`, so
+  the hardware really does drop Ctrl from the flag byte by the time `Intr()` returns. **Derive nothing from
+  the flag byte after `Intr()` — use the scan code.** **Line-mode copy** (Ctrl+Ins copying the current
   line, as EDIT.COM / FreeDOS EDIT do) is unbuilt for the same reason; character-wise copy with no selection
   refuses with `Nothing selected`.
 * **An `Esc` right after a disabled menu item is swallowed** — once "Not available yet" has been shown, the
@@ -241,14 +244,21 @@ FAT/dir access records while reading. Previous images are backed up locally in `
 * **Re-confirm on a real BIOS** — currently container-measured only: the injected key encodings, the drive
   list, `Ctrl-C` / `Ctrl-Break` behaviour, and INT 21h/36h against a present-but-empty A:.
 
-**Video detection — settled by measurement (four machines; per-machine table in `docs/harness-86box.md`):**
-INT 11h `AX` = `446D` on CGA/EGA/VGA and `447D` on MDA, and the video field (AL bits 4–3) reads `11b` on all
-four, so **the equipment word discriminates nothing here** — both code tests are dead on target (`AH=$44`:
-`(AH and $30)=$30` false, `(AH and $08)` false → always False). What does discriminate: **BDA `40:63`**
-(`$3B4` mono vs `$3D4` colour) and **INT 10h AX=1A00 answered with `BX≠0`** ⇒ VGA-class (echoed as an IRET
-stub on mono/CGA/EGA). **The measurement still missing:** the `IBM RUNTIME CONFIG` @ `F000:AA55` signature
-`EgaVgaRom` depends on — `HWPROBE` never tests it. `/M` `/C` stay the escape hatch; **do not rewrite either
-test before that measurement exists.**
+**Video detection — the DISPLAY decides, not the card (changed 2026-12-03; built, NOT deployed):**
+`InitVideo` picks mono/colour from **BDA `40:63`** (`$3B4` mono, `$3D4` colour — measured correct on all four
+machines), so a colour EGA or VGA now gets **mode 3** instead of being forced into mono mode 7. The old chain
+asked "is this EGA-or-VGA?" and answered "then mono", which is display-blind — the `F000:AA55` signature is
+present on EGA *and* VGA whatever monitor is attached — and it left the colour path unreachable on 2 of the 4
+machines. That chain survives only as the fallback when `40:63` holds neither known port. INT 11h still
+discriminates nothing (`AX=446D` on CGA/EGA/VGA, `447D` on MDA, `AH=$44` on all four, video field `11b` on all
+four), so `EgaPlusAdapter`/`MonoAdapter` are fallback-only.
+**`VideoKind`** (`vkMono/vkCga/vkEga/vkVga`) = `40:63` for the display, **`AX=1A00` answered with `BX≠0`** ⇒
+VGA-class (mono/CGA/EGA echo it as an IRET stub), then `F000:AA55` to split EGA from CGA. **`F000:AA55` is
+still unmeasured on target**, so `vkCga` vs `vkEga` is the one provisional edge; mono / colour / VGA-class are
+measured. The kind prints on the About version line so a VM screenshot can confirm it. `/M` `/C` override
+everything. **`VerifyBuffer`** write-reads one cell at startup (**8** attempts — CGA snow makes a single failed
+read-back meaningless) and follows whichever buffer is really there, because EGA can relocate its text buffer
+and a misdetected combo card otherwise paints perfectly into RAM nothing scans.
 
 ### T21 — full-feature pre-deploy checklist (blocked only on VM control)
 The four cycle-accurate 86Box VMs (MDA/CGA/EGA/VGA; DOS 3.30 ×2, DOS 6.22 ×2) are the accepted stand-in for
@@ -268,9 +278,55 @@ the native reference · HTML export byte-compared · mode set and restore · the
 * **MARKIT-vs-`EDIT.COM` snappiness** — not measured. `EDIT.COM` runs in the `dos622-test` container (MS-DOS
   6.22) and typed keys reach it reliably there; the keystroke-rate comparison itself still needs a VM.
 
+### Theming — BUILT 2026-12-03, not deployed
+  Four surfaces `sfBody / sfChrome / sfDialog / sfStatus` + `DimInk`, each an `fg`/`bg` **nibble** pair in
+  `Ink[]`; **`RefreshTheme` is the only code in the program that produces an attribute byte** (`aX` normal,
+  `iX` inverse = selection / focus / frame glyphs / armed caption, `bX` invisible erase). Draw code reads the
+  derived bytes and must never compute one. `bX` is *derived*, which is what removes the `AT_BG=$00`
+  black-hole class of bug (any non-black background left black patches wherever a cell was erased).
+* **`TTheme` table + `Options > Display`, applied live.** A theme is the whole colour answer for one adapter
+  class — the user picks a NAME and every surface follows, so no combination can be chosen that was never
+  designed together. **`Options > Display` is a window, not a flyout** (user's call): Tabs is a number, a
+  theme recolours the screen. Focus walks list → OK → Cancel on Tab, ←/→ walk too, **Up/Down move the theme
+  cursor and apply it immediately** — the editor behind the window is the preview, which is the only honest
+  preview of a theme — and **Esc/Cancel restores the theme the window was opened with** (a saved `orig`, not
+  `ThemeIndex`, which the preview has already overwritten).
+* **Three themes: `Dark` (= the old hard-coded screen), `Light` (Dark inverted), `Blue` (colour-only).**
+  Mono gets Dark + Light only — **no "gray"** (user): MDA has four attribute decodings and only two distinct
+  luminances are measured on our target.
+* **`needsColor` gates the colour-only themes, and those rows MUST be last** — `ThemeCount` takes a *prefix*
+  of the table, so a `needsColor` row before a mono-legal one silently deletes every entry after it from
+  every mono display. Verified on target: `/M` lists Dark + Light and Blue is gone.
+* **Every theme carries `dim` AND `dimMono`.** Mono can only dim *inside a bright field* (`$78` = reverse
+  video + fg intensity is the only below-normal level MDA has); on a theme whose dialog field is dark, `$08`
+  there is fg `000` = **non-display = invisible text**, so `dimMono` degrades to normal. Measured: mono Light
+  with the Edit menu open contains **no `$08` byte anywhere**.
+* **Table invariants, both from the attribute layout the four adapters share:** every `bg` nibble stays 0–7 so
+  **bit 7 is never set and nothing blinks** on CGA/EGA/VGA (no blink-disable needed anywhere), and no theme
+  may ever *emit* attribute `$01` (underline on MDA, blue on CGA — the divergence IBM warned about).
+  Measured across Dark/Light/Blue in colour and Dark/Light in mono: no bit-7 byte, no `$01`.
+* **`ApplyTheme` is the only writer of `Ink`/`DimInk`** and must force `FullRedraw` + `ChromeStaticOk := False`
+  **+ `MarkAllDirty`** — a theme change rewrites every attribute byte, so the Shadow mirror is stale too, and
+  without `MarkAllDirty` the document keeps its old colours and only the frame changes.
+* **Verified on target** (container, `/C` and `/M`): the default screen is **byte-identical to deployed build
+  24** across the whole 4000-byte video page (chars *and* attributes) — re-proved against a build made from
+  `HEAD`, which reproduced 171,822 B exactly; Light recolours 1,991 of 2,000 cells; Blue renders blue page /
+  white chrome / cyan status; Esc restores Dark leaving only the status message changed; mono uses only
+  `$00/$07/$70` (Dark) and `$77/$07/$70` (Light). Gates green: **652/652**, corpus **IDENTICAL** to golden,
+  `undo_test` 109/109, `ls_test` 61/61, `punct_test` OK, comparison warnings 0.
+* **Cost:** 174,800 B EXE / DGROUP `0x9A34` = 39,476 B (26,060 B headroom). **+1,572 B EXE, +260 B DGROUP**
+  over the P1 build.
+* **Still open:** `VideoKind` is measured but **the table is not yet keyed by it** — one set serves all four
+  adapters, which is correct only while every theme is CGA-legal. Per-`VideoKind` sets (and the EGA/VGA
+  palette-redefinition work) are unstarted. **`Blue` is the agent's own design, not the user's** — shown here
+  for approval or replacement. Theme is **not persisted** (no `.ini`).
+  **Do not assume EGA/VGA give more text colours.** In 80×25 text every adapter shows 16 at once; CGA's 16 are
+  fixed RGBI, EGA picks its 16 from 64 hardware colours (`[OA2]` "16 of 64 colors", attribute controller at
+  `3C0h`) and VGA's palette is redefinable too — so an EGA-vs-VGA split buys a *redefinable* palette and
+  43/50-row text, never more simultaneous colours. WYSIWYG view, find/replace and `Save options` still wait on
+  the `.ini`.
+
 ### Deferred — needs a fresh decision before any work
-* **Options menu remainder** — colour schemes, WYSIWYG view, find/replace, and `Save options` (waits on the
-  `.ini`). `Tabs` is the only setting in the menu today.
 * **Scrollbars on/off option** (user intent, not yet ordered as work). EDIT shows the right-hand vertical
   border **only when the scrollbars are switched off**; with them on the text runs into the scrollbar column
   and there is no right border at all. Our frame matches EDIT's scrollbar-ON case, so this is the missing

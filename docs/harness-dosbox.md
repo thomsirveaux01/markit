@@ -303,7 +303,7 @@ the next session does not re-burn itself; the evidence is at the end.
 ## Building
 **Full DOS build (LARGE model):**
 ```
-cd /root/tui   # markit.pas + cmark.pas + cmarkutil.pas + entities.inc + casefold.inc + punctsym.inc
+cd /root/tui   # markit.pas + cmark.pas + cmarkutil.pas + undotape.pas + entities.inc + casefold.inc + punctsym.inc
 rm -f cmark.ppu cmark.a cmarkutil.ppu cmarkutil.a markit.a markit-large.exe
 /root/fpc-dos/bin/ppcross8086 -Tmsdos -WmLarge -CX -XX -O2 -Os -Xm \
   -Fu/root/fpc-dos/lib/fpc/3.2.2/units/msdos/8086-large/rtl \
@@ -311,6 +311,18 @@ rm -f cmark.ppu cmark.a cmarkutil.ppu cmarkutil.a markit.a markit-large.exe
   -Fu/root/tui -o/root/tui/markit-large.exe /root/tui/markit.pas
 echo "COMPILE_EXIT=${PIPESTATUS[0]}"   # MUST verify 0 — `tail` in a pipe hides the real exit code
 ```
+- **To answer a codegen question without a VM:** compile a small probe with the app's own flags plus
+  `-a -s` — `-a` keeps the generated assembler, `-s` stops before assembling/linking (which also dodges
+  `Util wlib not found`: a lone probe unit needs `wlib` to build its `.a` and it is not installed, though the
+  full markit link works). The `.s` files land in `<outdir>/<unit>.sl/`. Reading that disassembly settled
+  `fpc-dos` known-bad 5 on 2026-12-03 with no guest run and no screenshot.
+- **Proving a rendering refactor is pixel-identical, without a screenshot:** run both binaries on the guest
+  with `/C` (so the mono/colour choice is pinned and the two are comparable), and pull the video page with
+  `GET /api/v1/memory/0xB800/0/4000` — the reply is the raw interleaved page, so `raw[0::2]` is characters and
+  **`raw[1::2]` is the attribute plane**. `cmp` the two dumps. This is strictly better than a screenshot: it
+  compares attributes exactly, needs no vision call, and works while the app runs. `/root/vread.py` is the
+  text-only version of the same call. Stage both builds in a fresh guest dir (`mmd` + `mcopy -o`, `mrmdir`
+  after) and never into an image DOSBox has open.
 - **`-WmLarge` LOCKED** (small model overflows the 64 KB code limit); `-CX -XX` smartlink required.
 - **Stack comes from the SOURCE:** `{$M $2000,$0}` in `dos/markit.pas` (8 KB) — the recipe needs no `-Cs`
   and a build cannot silently revert to the RTL's 16 KB default. Verify
