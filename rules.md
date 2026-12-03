@@ -199,6 +199,9 @@ separately.
   **Do not re-derive it from the flag byte; re-measure.** **Line-mode copy** (Ctrl+Ins copying the current
   line, as EDIT.COM / FreeDOS EDIT do) is unbuilt for the same reason; character-wise copy with no selection
   refuses with `Nothing selected`.
+* **An `Esc` right after a disabled menu item is swallowed** — once "Not available yet" has been shown, the
+  first `Esc` does nothing and a second is needed to back out. Reported from a hand session; not yet
+  reproduced or root-caused.
 * **Export onto the document's own `.md` is untested on target** — `OwnNameOk` is deliberately `False` there,
   so it must prompt. Single-branch read of `PathIsExistingFile`.
 * **Reconcile with the GFM engine work** — a separate agent is adding GFM support in another checkout; its
