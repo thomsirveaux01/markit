@@ -222,16 +222,15 @@ check that an image is closed before anything writes it.
 
 **On the test floppies right now:** `mktest-A.DSK` carries the **current WIP** (`MARKIT.EXE` **174,832 B**,
 `APP_BUILD` still **24** — tell a WIP build from the deployed one by its size and by `Options > Display`,
-which build 24 lacks) plus **`EGAID.EXE`** (video-adapter probe, one screen, no writes) and a `README.TXT`
-hand-check sheet that is **regenerated at every staging** — a stale README on this disk has already misled a
-hand-test session. `B`/`C`/`D` carry **build 22** (`MARKIT.EXE`
-155,708 B, md5 `093b439d…` identical on all three) — boot and test without restaging. **Refreshing A: needs
-the user's word**, approved per build and never standing. `SEL.MD` (264 B, line 1 starts with a TAB) is on A:
-for selection work. **A guest test run can truncate a file on the disk** (`SAMPLE.MD` was found at 0 bytes);
-check the sizes back before handing a disk over. **Compare the
-files, never the image hash** — a DOS-mounted image drifts from its mtools-written md5 because DOS updates
-FAT/dir access records while reading. Previous images are backed up locally in `~/markit-floppy-backup/`
-(never in Dropbox).
+which build 24 lacks) plus **`EGAID.EXE`** (31,576 B — video-adapter probe, one screen, reads only) and a
+`README.TXT` hand-check sheet that is **regenerated at every staging** — a stale README on this disk has
+already misled a hand-test session. `B`/`C`/`D` carry **build 22** (`MARKIT.EXE` 155,708 B, md5 `093b439d…`
+identical on all three) — boot and test without restaging. **Refreshing A: needs the user's word**, approved
+per build and never standing. `SEL.MD` (264 B, line 1 starts with a TAB) is on A: for selection work. **A guest
+test run can truncate a file on the disk** (`SAMPLE.MD` was found at 0 bytes); check the sizes back before
+handing a disk over. **Compare the files, never the image hash** — a DOS-mounted image drifts from its
+mtools-written md5 because DOS updates FAT/dir access records while reading. Previous images are backed up
+locally in `~/markit-floppy-backup/` (never in Dropbox).
 
 **Open VM work:**
 * **T21 pre-deploy checklist** — the section below.

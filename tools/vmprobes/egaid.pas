@@ -152,18 +152,22 @@ begin
   Write('  CX='); HexByte(reg.CH); HexByte(reg.CL);
   if egaOk then WriteLn('   => EGA/VGA INFO')
   else WriteLn('   => sentinels SURVIVED, no EGA BIOS');
+  { Two lines, not one: one line carrying both decodings measured 89 columns
+    and wrapped on the 80-column screen. } 
   if egaOk then
   begin
-    Write('     BH mem blocks '); HexByte(reg.BH);
-    Write(' (0=64K 1=128K 2=192K 3=256K)   BL disp '); HexByte(reg.BL);
-    WriteLn(' (4=EGA colour 5=EGA mono)');
+    Write('     BH mem 64K blocks '); HexByte(reg.BH);
+    WriteLn('  (0=64K 1=128K 2=192K 3=256K)');
+    Write('     BL display code '); HexByte(reg.BL);
+    WriteLn('  (4=EGA colour 5=EGA mono)');
   end;
 
-  { 5. the test currently in the app, and where its string really is }
+  { 5. the test currently in the app, and where its string really is. The hex
+    dump is its own line for the same reason: 45 + 48 columns would wrap. }
   Write('F000:AA55 "IBM RUNTIME CONFIG"? ');
-  if FarIs($F000, $AA55, 'IBM RUNTIME CONFIG') then Write('YES   ')
-  else Write('NO    ');
-  Write('bytes: ');
+  if FarIs($F000, $AA55, 'IBM RUNTIME CONFIG') then WriteLn('YES')
+  else WriteLn('NO');
+  Write('  bytes: ');
   for i := 0 to 15 do begin HexByte(Mem[$F000:$AA55 + i]); Write(' '); end;
   WriteLn;
   Write('  ascii: ');
