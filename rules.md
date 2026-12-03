@@ -359,12 +359,9 @@ the native reference · HTML export byte-compared · mode set and restore · the
 
 ### Parked — ready, no work without an order
 * **Clipboard remainder (T33) — PARKED 2026-12-02 by user order.** (a) `CLIPBOARD.TXT` disk interop, which
-  needs a decision about where to write it; (b) mouse-drag selection, which is **blocked on input, not on a
-  driver**: DOS mouse drivers install fine in the container (Microsoft 9.01 on COM1, CuteMouse 1.9 on PS/2,
-  both answering INT 33h) but **no injected pointer motion ever reaches the guest** — see the Mouse section
-  of `docs/harness-dosbox.md` for the full negative matrix before anyone re-opens this. Mouse-drag selection
-  therefore needs a real VM, not the container. Line-mode copy and the `Ctrl+Ins` binding are the open
-  items above.
+  needs a decision about where to write it. (b) mouse-drag selection is **not blocked**: it is in scope of
+  the mouse work now in progress and is container-testable (*Harnesses & validation*). Line-mode copy and
+  the `Ctrl+Ins` binding are the open items above.
 * **MARKIT-vs-`EDIT.COM` snappiness** — not measured. `EDIT.COM` runs in the `dos622-test` container (MS-DOS
   6.22) and typed keys reach it reliably there; the keystroke-rate comparison itself still needs a VM.
 ### Theming — deployed in build 25 (2026-12-03)
@@ -708,16 +705,23 @@ DNS but no outbound HTTPS** (`curl` → `000`), so `apt` cannot be used: downloa
   guest-written file: DOSBox flushes guest writes only on a graceful exit (**SIGTERM, never SIGKILL first**).
 - **Never "fix" display attributes to look right in DOSBox** — it does not reproduce adapter rendering and
   doing that has broken real hardware. Display ground truth = a real 86Box VM.
-- **The container is NOT a mouse-capable target.** A DOS mouse driver installs and answers INT 33h, but
-  injected pointer motion (REST API or XTEST, relative or absolute) never reaches it, and the built-in
-  DOS driver is auto-disabled on a real-MS-DOS boot. **Mouse work is VM-only.** Settings, the driver
-  matrix and the anti-staleness probe are in the Mouse section of `docs/harness-dosbox.md`.
-- **⚠ `INT 33h AX=0000` is Reset Mouse System — it zeroes the counters and recentres the cursor.** A probe
-  that calls it on the way in **resets the thing it is about to measure** and can never see motion;
-  `AX=000C` also writes (it sets the position). Read-only mouse probing uses `AX=0003/0007/0008/0026`
-  only — `tools/vmprobes/mchk7.pas`. This trap manufactured a false "the mouse works" reading before it
-  was caught. **Never accept a changed mutable field as evidence of motion unless the probe provably did
-  not write it.**
+- **The container is a mouse + wheel testbed** `[MEAS 2026-12-03]`: pointer motion, clicks and wheel
+  deltas reach a guest driver over **both** XTEST and REST `/input/sequence`, measured A/B against a
+  no-injection control in one boot (injected `moved=Y x=104..632 y=24..192 presses=2/0 maxwhl=1` vs
+  control `moved=N x=104..104 y=24..24 presses=0/0`). Driver stack, REST schema and the `CTMOUSE /O` wheel
+  requirement: Mouse section of `docs/harness-dosbox.md`. **An 86Box VM is the opposite case — synthetic
+  pointer events never reach a guest there, even with capture active** `[MEAS 2026-12-03]`, while keystroke
+  injection into the same VM works fine — so on-target mouse behaviour is a **hand test**.
+- **⚠ INT 33h probes destroy what they measure.** `AX=0000` is a **reset** (zeroes counters, recentres,
+  restores the default cursor range); `AX=000C` sets the position; and **`AX=0007`/`AX=0008` are the
+  cursor-range WRITES, not reads** (RBIL `M-330007`/`08`, MS Mouse PR functions 7/8, CTMOUSE `hrange_07`/
+  `vrange_08`) — `tools/vmprobes/mchk7.pas` calls both with `CX=DX=0`, so it clamps the driver cursor to
+  `(0,0)` and can then never see motion, which is exactly the signature it then reports. **Use
+  `tools/vmprobes/mprobe.pas`** (`MPROBE [log] [N]`; `N` mode writes nothing at all). Read-only evidence:
+  `AX=0003` (position / buttons / wheel), `0005`/`0006` (press / release counts), `000B` (mickeys —
+  **unreliable**, reads 0 on MS 9.01 while the position moves), `0011` (wheel capability), `0026` (max
+  coords ⇒ cell size). **Never accept a changed mutable field as evidence of motion unless the probe
+  provably did not write it.**
 - **⚠ Our mono target renders `$07` and `$70` at DIFFERENT luminances — measure the pixels, do not read the
   IBM table.** Pixel-measured from a user capture of the mono VM (2026-12-02): a space at `$70` (menu bar,
   status bar, open-menu field) is `rgb(13,193,46)`; a glyph **or a solid `█`** at `$07` (body text, both

@@ -1,11 +1,17 @@
-{ mchk7.pas - PURELY READ-ONLY INT 33h probe. Nothing here writes driver state.
+{ mchk7.pas - DEFECTIVE, DO NOT RUN. Use mprobe.pas.
 
-  History of why: MCHK1-5 called AX=0000 (Reset Mouse System), which zeroes the
-  counters and recentres the cursor -- they reset what they measured. MCHK6
-  dropped AX=0000 but still called AX=000C, which SETS the cursor position. Both
-  destroy the thing being read. AX=0003 / 0007 / 0008 / 0026 are read-only; this
-  probe uses nothing else, so a position change between two runs can only have
-  come from motion.
+  It is NOT read-only: AX=0007 and AX=0008 (called here with CX=DX=0 under the
+  belief they read the cursor range) are the range WRITES -- DEFINE
+  horizontal/vertical cursor position range, per RBIL M-330007/08, the Microsoft
+  Mouse Programmer's Reference functions 7/8 and CTMOUSE's dispatch table
+  (hrange_07/vrange_08). So this probe clamps the driver cursor to (0,0) on every
+  run, can never observe motion, and reports exactly the "no motion" signature it
+  was written to rule out. Kept only so an old log can be recognised for what it
+  is: any motion result from mchk1-mchk7 is void.
+
+  MCHK1-5 also called AX=0000 (Reset Mouse System: zeroes the counters,
+  recentres, restores the default range) and MCHK6 called AX=000C, which SETS the
+  position. mprobe.pas writes nothing at all in N mode.
 
   TICK (BIOS clock, 0040:006C) is printed to prove the read is a fresh frame and
   not a stale screen.

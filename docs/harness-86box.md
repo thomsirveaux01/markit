@@ -111,6 +111,11 @@ immediately before a deploy**.
    element first — `let app = AXUIElementCreateApplication(pid)`, then
    `Unmanaged.passUnretained(app).toOpaque()`; inlining lets ARC release it and the next AX call traps in
    `_AXUIElementValidate`.
+   **Synthetic pointer events are a dead end too** `[MEAS 2026-12-03]`: a CGEvent move/click does reach
+   86Box's **Qt chrome** (the Media-menu floppy swap above is driven that way) but **never the emulated
+   mouse** — `MPROBE` on the DOS 6.22/VGA VM read `moved=N presses=0/0` in two runs, one with capture
+   confirmed active, while keystroke injection in the same session worked. **Mouse logic is developed in
+   the container** (`docs/harness-dosbox.md` §Mouse); on a VM the mouse is the **user's hand**.
 6. **Guest-side facts:** **`a:prog` does NOT change the default drive** — the letter applies to the program
    name only, so a relative file argument still resolves against C: (it produced a misleading
    `Runtime error 2`). Send `a:` Enter first, or pass a fully qualified path. Diagnostic programs live on

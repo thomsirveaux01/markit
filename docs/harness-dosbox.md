@@ -189,9 +189,55 @@ shutdown procedure is in `rules.md`.
 
 ## Mouse
 
-**Status: no injected pointer motion reaches a guest mouse driver in this headless setup.** Recorded so
-the next session does not re-burn itself; the evidence is at the end.
+**The container is a full mouse + wheel testbed.** Both injection paths deliver motion, button presses
+and wheel deltas to a guest driver, so mouse *logic* is developed and verified here; only adapter/
+feel questions need a VM.
 
+- **Measured A/B `[MEAS 2026-12-03]`, three `MPROBE` runs in one boot** (CTMOUSE 2.1b4 + `/O` over MS
+  Mouse 9.01): XTEST path, 48 relative moves + 2 clicks + 5 wheel steps →
+  `moved=Y x=104..632 y=24..192 presses=2/0 maxwhl=1`. REST path (below) →
+  `moved=Y x=104..632 y=24..192 presses=4/0 maxwhl=3`. **Control, no injection →
+  `moved=N x=104..104 y=24..24 presses=0/0 maxwhl=0`** (1644 samples). Press counts equal the number of
+  clicks sent, which is what makes it a measurement and not noise.
+- **Driver stack.** MS Mouse Driver 9.01 on COM1 answers INT 33h (`AX00` → `FFFF BX=2`,
+  `AX24 ver=09.01 type=02 irq=04`, `AX26 maxx=027F maxy=00C7` ⇒ **8×8 px cells** = `(max+1)/80`,
+  `(max+1)/25` — derive the cell size from `AX=0026`, never assume it). `CTMOUSE` 2.1b4 layers over it
+  (*Installed at PS/2 port (wheel present)*, `AX24 ver=07.05 type=04 irq=00`) and adds the wheel:
+  `AX=0011` → `AX=574D` (`'WM'`), `CX` bit 0 = wheel attached; `AX=0003` then returns `BH` = signed wheel
+  delta. `CTMOUSE /U` removes it and restores the driver underneath — no `AUTOEXEC.BAT` edit to A/B them.
+- **⚠ `CTMOUSE /O` is required for the wheel.** Plain `CTMOUSE` answers `AX=0011` with `CX=0` — no wheel
+  device — and wheel events produce nothing (`maxwhl=0`). With `/O`: `CX=1` and both injection paths
+  produce real deltas. `CTMOUSE` is GPL-2.0: the published `WHEELAPI.TXT` is the interface contract, no
+  code is copied (clean-room, same rule as FreeDOS EDIT).
+- **REST `/input/sequence` mouse events work** (`tools/container/rmouse.py` → `/root/rmouse.py`,
+  `move|click|wheel`). Schema is in `/openapi.json`: `{"events":[…]}` of
+  `{"type":"mouse_move","x_rel":N,"y_rel":N}` — **relative only, there is no absolute positioning** —
+  `{"type":"mouse_button","button":"left|right|middle","pressed":bool}` (**only those three names**; a
+  `wheelup` button name is a 400; wheel is `{"type":"mouse_wheel","delta":N}`), each optionally with `t`
+  (ms, scheduled on the PIC timer). A **409 Conflict** means a sequence is still in flight — space POSTs
+  out, do not treat it as "mouse unsupported".
+- **XTEST also works** — `libXtst` via Python `ctypes`, no installs:
+  `tools/container/xmouse.py` (`move dx dy n` / `abs x y` / `click btn n` / `keys "text"` / `query`) on
+  `DISPLAY=:99`. **X buttons 4/5 are wheel up/down.** Use it when the REST API is busy.
+- **⚠⚠ THE PROBE TRAP.** `INT 33h AX=0000` is **Reset Mouse System**: it zeroes the motion counters,
+  recentres the cursor **and restores the default cursor range**, so a probe that calls it can neither see
+  prior motion nor observe a range some earlier program set. `AX=000C` **writes** the position.
+  **`AX=0007` and `AX=0008` are WRITES too** — DEFINE horizontal/vertical cursor range (RBIL `M-330007`/
+  `08`; Microsoft Mouse Programmer's Reference functions 7/8; CTMOUSE's dispatch table `hrange_07`/
+  `vrange_08`). `tools/vmprobes/mchk7.pas` called both with `CX=DX=0`, believing they read the range: it
+  clamps the driver cursor to the single point `(0,0)` on every run and can never see motion. **Every
+  "no injected motion reaches the guest" reading ever taken with `mchk7` (or `mchk1`–`mchk6`) is void** —
+  that clamp is exactly the signature those runs reported. **`tools/vmprobes/mprobe.pas` is the
+  instrument**: `MPROBE [logfile] [N]`, and `N` mode writes *nothing* at all (no `AX=0000`, no `AX=0001`).
+  Read-only evidence = `AX=0003` (position / buttons / wheel), `AX=000B` (mickeys), `AX=0005`/`0006`
+  (press / release counts), `AX=0026` (max virtual coords), `AX=0011` (wheel capability — unassigned in
+  RBIL, so a driver that lacks it echoes `AX` back and is unharmed). **A change in a mutable field is not
+  evidence of motion unless the probe provably did not write it.**
+- **`AX=000B` mickeys are not dependable evidence of motion** — they read 0 on MS Mouse 9.01 while the
+  position was changing. Position and the press counters are the evidence.
+- **A driver that is installed and answering is NOT evidence a mouse works** — every driver here answered
+  `AX=0000` with `FFFF` long before any packet arrived. Check the BIOS tick (`0040:006C`) or a moving
+  sample count to separate "no motion" from "stale readback".
 - **Settings that matter.** `[serial] serial1 = mouse` enables the COM1 mouse; `[mouse] com_mouse_model`
   sets the serial model (`2button` = Microsoft); `[mouse] mouse_capture = onstart` captures at startup
   (`onclick` is the default and a headless Xvfb never clicks). **`dos_mouse_driver` is the deprecated
@@ -204,40 +250,15 @@ the next session does not re-burn itself; the evidence is at the end.
   `MOUSE (DOS): Built-in driver is simulating a 2 buttons model`, which means nothing. **A real DOS
   driver must be loaded** (`MOUSE.EXE`, or `CTMOUSE.EXE`, which auto-detects and installs at the PS/2
   port). `[MEAS 2026-12-03]`
-- **`/input/sequence` does accept mouse events** — `{"type":"mouse_move","x_rel":…,"y_rel":…}` (also
-  `x_abs`/`y_abs`), `{"type":"mouse_button","button":"left","pressed":true}`, `{"type":"mouse_wheel",
-  "delta":…}`. It answers `events_scheduled: N, status ok`, which **proves nothing** — the events are
-  accepted and go nowhere. **There is no mouse or capture REST endpoint** (checked `/openapi.json`).
-- **XTEST works and is the better injection path** — `libXtst` via Python `ctypes`, no installs:
-  `tools/container/xmouse.py` (`move dx dy n` / `abs x y` / `click btn n` / `keys "text"` / `query`) on
-  `DISPLAY=:99`. **Keyboard XTEST is proven** (`keys "echo-xyz"` rendered at the `C:\>` prompt), so X →
-  SDL → DOSBox event delivery is fine. `query` shows the pointer **clamped to the DOSBox window corner**
-  after motion, i.e. the emulator is receiving and consuming it.
-- **The negative result.** Motion never reaches the guest, across every combination tried:
-  Microsoft Mouse Driver 9.01 on COM1, CuteMouse 1.9 on PS/2, and the DOSBox built-in driver — crossed
-  with REST-API relative, REST-API absolute, XTEST relative, XTEST absolute and XTEST clicks. Also ruled
-  out one at a time, each by measurement: `mouse_raw_input` on/off, `ps2_mouse_model = standard`,
-  `mouse_capture = onstart / onclick / seamless`, `builtin_dos_mouse_driver = on / no-tsr / off`, giving
-  the DOSBox window explicit `XSetInputFocus` (it already had it), warping the pointer in from outside in
-  small steps to force an enter event, and releasing the grab with a middle-click then re-capturing.
-  **`[MEAS 2026-12-03]`**
-- **⚠⚠ THE PROBE TRAP — this is what makes the result trustworthy, and it produced a false "it works"
-  reading first.** `INT 33h AX=0000` is **Reset Mouse System**: it zeroes the motion counters and
-  recentres the cursor. Any probe that calls `AX=0000` on the way in **resets the thing it is about to
-  measure**, so it reads the post-reset default forever and can never see motion. `AX=000C` also
-  **writes** (it sets the cursor position). A probe that reports position and motion must use
-  **`AX=0003` / `0007` / `0008` / `0026` only** — those are read-only. `tools/vmprobes/mchk7.pas` is the
-  read-only probe and the only valid instrument; `mchk1`–`mchk6` are all defective. **A change in a
-  mutable field is not evidence of motion unless the probe provably did not write it** — the one apparent
-  "movement" seen so far (`320,96 → 0,0`) was `mchk6`'s own `AX=000C` moving the cursor. `[MEAS 2026-12-03]`
-- **Readback staleness is still a live hazard**, independent of the above: `mchk7` prints the BIOS tick
-  (`0040:006C`) inside its own output, so a moved tick is what separates "no motion" from "stale screen".
-  **A driver that is installed and answering is NOT evidence a mouse works** — every driver here answered
-  `AX=0000` with `FFFF` and still never saw a packet.
+- **Reading one line back out of a probe log without a shutdown:** `find "SUMMARY" C:\X.LOG` prints it to
+  CON (a few lines is under the CON failure limit) and `vread.py` reads it off screen — no graceful-shutdown
+  /`mtype` cycle. DOS FIND **requires the quotes**, and they do not survive nesting through
+  `container exec bash -c '…'`: use `/root/q.sh <string> <file>` (`tools/container/q.sh`), which quotes them
+  through `dostype.py` intact. Unquoted → `FIND: Syntax error`.
 - **⚠ Probe program names must be 8.3.** `MOUSECHK2` (9 chars) is silently **not run** by DOS 6.22, and
-  the failure looks exactly like "the probe printed nothing" — it cost a whole false "no movement"
-  reading. Also `mtype`/`sed` pipelines that build `AUTOEXEC.BAT` **must** `test -s` the file before
-  `mcopy`: a failed `sed` once wrote a **0-byte `AUTOEXEC.BAT`** to the guest image.
+  the failure looks exactly like "the probe printed nothing". Also `mtype`/`sed` pipelines that build
+  `AUTOEXEC.BAT` **must** `test -s` the file before `mcopy`: a failed `sed` once wrote a **0-byte
+  `AUTOEXEC.BAT`** to the guest image.
 
 ## Files and disk images
 - **No `container cp`.** Push: `container exec -i <c> bash -c "cat > /abs/path" < local` — **`-i` is
