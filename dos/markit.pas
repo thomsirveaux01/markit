@@ -80,6 +80,10 @@ type
     what is still provisional. Replaces nothing yet: IsMono still picks the
     buffer. This is the key the theming engine will select a theme with. }
   TVideoKind = (vkMono, vkCga, vkEga, vkVga);
+  { The adapter classes a theme may be shown on. A SET, not a needsColor flag:
+    the visible set is not a prefix of the table (Light is hidden on CGA but
+    shown on mono, Blue the other way round), so mono's set and CGA's set are
+    not nested and no ordering of one table could express both as a prefix. }
 
   { A surface is a region a theme can colour independently. These four are the
     ones that have to be separable: the document text, the chrome around it, the
@@ -98,9 +102,10 @@ type
     user picks a NAME and every surface follows, so no combination of surfaces
     can be selected that was never designed together.
 
-    needsColor themes are never offered on a mono display. They must be listed
-    AFTER every mono-legal one so the mono-available set is always the prefix
-    0..ThemeCount-1 and the list cursor can never land on an unlistable entry.
+    needsColor themes are never offered on a mono display; see onKinds, which
+    names the classes a theme may appear on. The listable set is whatever the
+    set says for the measured kind -- NOT a prefix of the table -- so anything
+    walking the list must go through ThemeIndexAt, never a raw table index.
 
     dim is the ink for a disabled item; dimMono is its mono variant. Mono needs
     a separate one because mono can only dim INSIDE a bright field: $78 is
@@ -109,7 +114,7 @@ type
     would be non-display, i.e. invisible text, so dimMono degrades to normal. }
   TTheme = record
     Name: string[10];
-    needsColor: Boolean;
+    onKinds: set of TVideoKind;
     ink: array[TSurface] of TInk;
     dim: TInk;
     dimMono: TInk;
@@ -595,13 +600,12 @@ procedure MarkAllDirty; forward;
     CGA, the divergence IBM warned about. (bg nibble $01 is a different thing --
     a blue FIELD, as in Blue below -- and is fine.)
 
-  needsColor rows come LAST, always: ThemeCount takes a prefix of the table, so
-  a needsColor entry before a mono-legal one would silently delete the entries
-  after it from every mono display. }
+  Each row names the classes it may appear on (onKinds), so TABLE ORDER IS FREE:
+  the listable set is computed by ThemeIndexAt, not taken as a prefix. A theme
+  hidden on this display leaves a gap in the table, never a hole in the list. }
 const
   { Table indices. Named because the DEFAULT differs per display class (see
-    DefaultThemeIndex) and because needsColor rows must stay LAST -- a theme
-    added after Blue must not silently displace it from the default slot. }
+    DefaultThemeIndex), which asks the table rather than trusting a position. }
   THEME_DARK  = 0;
   THEME_LIGHT = 1;
   THEME_BLUE  = 2;
@@ -611,35 +615,86 @@ const
       values are exactly what the old per-adapter constants were on EVERY
       adapter -- which is why the old mono and colour branches of
       SetTextPalette held identical values and are gone. }
-    (Name: 'Dark'; needsColor: False;
+    (Name: 'Dark'; onKinds: [vkMono, vkCga, vkEga, vkVga];
      ink: ((fg:$07; bg:$00), (fg:$00; bg:$07), (fg:$00; bg:$07), (fg:$00; bg:$07));
      dim: (fg:$08; bg:$07); dimMono: (fg:$08; bg:$07)),
     { Light is Dark inverted: $70 and $07 swap, and both are documented MDA
       decodings (reverse video, and white-on-black), so it is mono-legal. Its
       dialogs are DARK-fielded, where mono cannot dim -- $08 there is fg 000 =
       non-display = invisible text -- so dimMono degrades to normal text while
-      colour gets the real dark-gray-on-black dim. }
-    (Name: 'Light'; needsColor: False;
+      colour gets the real dark-gray-on-black dim.
+      Not offered on CGA (user, 2026-12-03): the white-field screen is the one
+      thing CGA is least able to show well, so CGA gets Dark and Blue. } 
+    (Name: 'Light'; onKinds: [vkMono, vkEga, vkVga];
      ink: ((fg:$00; bg:$07), (fg:$07; bg:$00), (fg:$07; bg:$00), (fg:$07; bg:$00));
      dim: (fg:$08; bg:$00); dimMono: (fg:$07; bg:$00)),
-    { Blue: the first colour-only theme, and the reason needsColor exists. A
-      blue page is not a mono theme -- on MDA a bg nibble of $01 is not reverse
-      video, so the whole screen would decode as ordinary white-on-black and the
-      theme would look broken rather than different. }
-    (Name: 'Blue'; needsColor: True;
+    { Blue: a blue page is not a mono theme -- on MDA a bg nibble of $01 is not
+      reverse video, so the whole screen would decode as ordinary
+      white-on-black and the theme would look broken rather than different. } 
+    (Name: 'Blue'; onKinds: [vkCga, vkEga, vkVga];
      ink: ((fg:$07; bg:$01), (fg:$00; bg:$07), (fg:$00; bg:$07), (fg:$00; bg:$03));
      dim: (fg:$08; bg:$07); dimMono: (fg:$08; bg:$07)));
 
-{ Themes this display can actually show. needsColor entries are last by
-  construction, so the mono-available set is the prefix 0..ThemeCount-1 and the
-  picker's cursor can never reach one it should not. }
+{ ---- the listable theme set: keyed by the MEASURED kind, not by mono/colour --
+  VideoKind must already be set before any of these is called (see InitVideo and
+  SetTextPalette): it defaults to vkMono, and gating on a stale vkMono would hide
+  the colour themes from a colour machine and clamp its default theme to Dark. }
+function ThemeVisible(i: Integer): Boolean;
+begin
+  Result := (i >= 0) and (i <= High(TThemes)) and (VideoKind in TThemes[i].onKinds);
+end;
+
+{ How many themes this display can show. NOT a table bound -- indices are sparse
+  once any theme is hidden, so never compare a theme index against this. }
 function ThemeCount: Integer;
 var i: Integer;
 begin
   Result := 0;
   for i := 0 to High(TThemes) do
-    if TThemes[i].needsColor and IsMono then Exit
-    else Inc(Result);
+    if ThemeVisible(i) then Inc(Result);
+end;
+
+{ List position -> table index, or -1. The list is dense, the table is not. }
+function ThemeIndexAt(slot: Integer): Integer;
+var i, k: Integer;
+begin
+  Result := -1;
+  k := 0;
+  for i := 0 to High(TThemes) do
+    if ThemeVisible(i) then
+    begin
+      if k = slot then Exit(i);
+      Inc(k);
+    end;
+end;
+
+{ Table index -> list position, or -1 if this theme is not listable here. }
+function ThemeSlotOf(idx: Integer): Integer;
+var i, k: Integer;
+begin
+  Result := -1;
+  k := 0;
+  for i := 0 to High(TThemes) do
+    if ThemeVisible(i) then
+    begin
+      if i = idx then Exit(k);
+      Inc(k);
+    end;
+end;
+
+{ Move the picker cursor by one LIST row. Wraps. delta is +/-1. }
+function ThemeStep(idx, delta: Integer): Integer;
+var n, p: Integer;
+begin
+  n := ThemeCount;
+  if n = 0 then Exit(0);
+  p := ThemeSlotOf(idx);
+  if p < 0 then p := 0;
+  Inc(p, delta);
+  if p < 0 then p := n - 1
+  else if p >= n then p := 0;
+  Result := ThemeIndexAt(p);
+  if Result < 0 then Result := idx;
 end;
 
 function ThemeName(i: Integer): string;
@@ -657,9 +712,27 @@ end;
   MarkAllDirty is what puts the new attributes INTO Shadow for the text rows
   (ChromeStaticOk covers the chrome layers). Without MarkAllDirty the document
   keeps its old colours and only the frame changes. }
+{ The theme a display gets before the user chooses one (user, 2026-12-03):
+  Blue on a colour display -- the one theme that actually spends the colour the
+  hardware has instead of drawing a grey screen on a colour card -- and Dark on
+  mono, the classic screen. Declared BEFORE ApplyTheme because ApplyTheme falls
+  back to it. Asks the table whether Blue is listable here rather than testing
+  IsMono, so the rule cannot drift from the onKinds sets; on mono Blue is not
+  listable and this returns Dark. Dark is onKinds-complete, so the fallback can
+  never land on a hidden theme. }
+function DefaultThemeIndex: Integer;
+begin
+  if ThemeVisible(THEME_BLUE) then DefaultThemeIndex := THEME_BLUE
+  else DefaultThemeIndex := THEME_DARK;
+end;
+
+{ Video-buffer class and theme are set together, by InitVideo, so the mono/colour
+  path and the theme cannot drift apart. }
 procedure ApplyTheme(i: Integer);
 begin
-  if (i < 0) or (i >= ThemeCount) then i := 0;
+  { A theme hidden on this display is as unusable as an out-of-range index, and
+    ThemeCount is a COUNT, not a bound, so visibility is the only correct test. }
+  if not ThemeVisible(i) then i := DefaultThemeIndex;
   ThemeIndex := i;
   Ink[sfBody]   := TThemes[i].ink[sfBody];
   Ink[sfChrome] := TThemes[i].ink[sfChrome];
@@ -678,27 +751,18 @@ begin
   MarkAllDirty;
 end;
 
-{ Video-buffer class and theme are set together, by InitVideo, so the mono/colour
-  path and the theme cannot drift apart. }
-{ The theme a display gets before the user chooses one (user, 2026-12-03).
-  Dark on mono -- it is the classic screen and Light is the only alternative.
-  Blue on a colour display, which is the one theme that actually spends the
-  colour the hardware has instead of drawing a grey screen on a colour card.
-  Reads IsMono, so it must be called after IsMono is set. On mono ThemeCount is
-  2 and Blue is not in it, so asking for Blue there would clamp to Dark anyway;
-  this never asks. }
-function DefaultThemeIndex: Integer;
-begin
-  if IsMono then DefaultThemeIndex := THEME_DARK
-  else DefaultThemeIndex := THEME_BLUE;
-end;
-
 procedure SetTextPalette(mono: Boolean);
 begin
   IsMono := mono;
-  { IsMono FIRST: ThemeCount, the dim/dimMono choice and DefaultThemeIndex all
-    read it, so on a mono display this already lands on the mono-legal prefix of
-    the table. }
+  { Theme visibility is keyed by VideoKind, so VideoKind must be meaningful
+    BEFORE the first ApplyTheme -- and this runs part-way through InitVideo,
+    well before the measured kind is assigned. VideoKind defaults to vkMono, so
+    without this a colour machine would gate on vkMono, lose the colour themes
+    and have its default clamped to Dark. Set it from the mode actually chosen
+    here; InitVideo refines it from the measurement afterwards. }
+  if mono then VideoKind := vkMono
+  else if VideoKind = vkMono then VideoKind := vkCga;
+  { IsMono FIRST: the dim/dimMono choice and DefaultThemeIndex all read it. }
   ApplyTheme(DefaultThemeIndex);
 end;
 
@@ -838,6 +902,10 @@ begin
     the measured kind for the theme engine and for About. }
   VerifyBuffer;
   VideoKind := DetectVideoKind(IsMono);
+  { Refining the kind changes which themes are listable (CGA has no Light,
+    mono has no Blue). Keep the theme on screen if this kind may still show it,
+    otherwise fall back to this kind's default. }
+  if not ThemeVisible(ThemeIndex) then ApplyTheme(DefaultThemeIndex);
 end;
 
 procedure PutCell(c, r: Integer; ch: Byte; attr: Byte);
@@ -3972,7 +4040,7 @@ const
   DF_LIST = 0; DF_OK = 1; DF_CANCEL = 2;
   BL = 21; BR = 60; BT = 7; BB = 19;
 var
-  n, sel, focus, i, listBot, orig: Integer;
+  n, sel, focus, i, idx, listBot, orig: Integer;
   res: Char;
   lab: string;
   attr: Byte;
@@ -4000,10 +4068,13 @@ begin
     DrawBox(BL + 2, BT + 4, BR - 2, listBot, attr);
     for i := 0 to n - 1 do
     begin
+      { The list is dense but the table is not (a theme hidden on this display
+        leaves a gap), so row i names ThemeIndexAt(i), never TThemes[i]. }
+      idx := ThemeIndexAt(i);
       { The row under the cursor is inverse whatever has focus: it is the theme
         currently on the screen, which is the fact the user is reading. }
-      if i = sel then attr := iDialog else attr := aDialog;
-      PutStr(BL + 4, BT + 5 + i, TThemes[i].Name, attr);
+      if idx = sel then attr := iDialog else attr := aDialog;
+      PutStr(BL + 4, BT + 5 + i, TThemes[idx].Name, attr);
     end;
     PutStr(BL + 3, BB - 3, 'Up/Dn preview  Tab moves  Esc cancels', aDialog);
     DrawButton(BL + 6,  BB - 2, 'OK',     focus = DF_OK);
@@ -4015,15 +4086,13 @@ begin
     if IsExtKey then
     begin
       case KeyScan of
-        $48: if (focus = DF_LIST) then begin Dec(sel); if sel < 0 then sel := n-1; end;
-        $50: if (focus = DF_LIST) then begin Inc(sel); if sel >= n then sel := 0; end;
+        $48: if (focus = DF_LIST) then sel := ThemeStep(sel, -1);
+        $50: if (focus = DF_LIST) then sel := ThemeStep(sel,  1);
         $0F:                                    { Shift+Tab: extended, scan $0F }
              begin if focus > DF_LIST then Dec(focus) else focus := DF_CANCEL; end;
-        $4B: if focus = DF_LIST then
-               begin Dec(sel); if sel < 0 then sel := n-1; end
+        $4B: if focus = DF_LIST then sel := ThemeStep(sel, -1)
              else if focus = DF_OK then focus := DF_CANCEL else focus := DF_OK;
-        $4D: if focus = DF_LIST then
-               begin Inc(sel); if sel >= n then sel := 0; end
+        $4D: if focus = DF_LIST then sel := ThemeStep(sel,  1)
              else if focus = DF_OK then focus := DF_CANCEL else focus := DF_OK;
       end;
     end

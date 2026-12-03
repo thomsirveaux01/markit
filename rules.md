@@ -314,14 +314,36 @@ the native reference · HTML export byte-compared · mode set and restore · the
   cursor and apply it immediately** — the editor behind the window is the preview, which is the only honest
   preview of a theme — and **Esc/Cancel restores the theme the window was opened with** (a saved `orig`, not
   `ThemeIndex`, which the preview has already overwritten).
-* **Three themes: `Dark` (= the old hard-coded screen), `Light` (Dark inverted), `Blue` (colour-only).**
+* **Three themes: `Dark` (= the old hard-coded screen), `Light` (Dark inverted), `Blue` (blue field).**
   Mono gets Dark + Light only — **no "gray"** (user): MDA has four attribute decodings and only two distinct
-  luminances are measured on our target. **`DefaultThemeIndex` picks the default by display class** — Dark on
-  mono, Blue on colour (user, 2026-12-03) — and is the only caller that may name a theme index; `IsMono` must
-  already be set when it is read.
-* **`needsColor` gates the colour-only themes, and those rows MUST be last** — `ThemeCount` takes a *prefix*
-  of the table, so a `needsColor` row before a mono-legal one silently deletes every entry after it from
-  every mono display. Verified on target: `/M` lists Dark + Light and Blue is gone.
+  luminances are measured on our target. **CGA gets Dark + Blue only — `Light` is not offered on CGA**
+  (user, 2026-12-03). EGA/VGA get all three.
+  **`DefaultThemeIndex` picks the default by display class** — Dark on mono, Blue on colour (user,
+  2026-12-03) — and is the only caller that may name a theme index. It asks the table whether `Blue` is
+  listable rather than testing `IsMono`, so the default cannot drift from the sets; `Dark` is on every class,
+  so the fallback can never land on a hidden theme.
+* **Theme visibility is a per-row `onKinds: set of TVideoKind` keyed by the measured `VideoKind` — NOT a
+  `needsColor` flag and NOT a prefix of the table.** The visible sets are mono `{Dark, Light}`, CGA
+  `{Dark, Blue}`, EGA/VGA `{Dark, Light, Blue}`; mono's and CGA's are **not nested** (each holds a row the
+  other excludes), so **no ordering of one table could ever express them as a prefix** — that is why the
+  boolean + "needsColor rows last" mechanism was replaced rather than extended. Consequences:
+  **`ThemeCount` is a COUNT, not a table bound** (never compare a theme index against it); the table is sparse
+  and the list dense, so anything walking the list goes through **`ThemeIndexAt`/`ThemeSlotOf`/`ThemeStep`**,
+  never a raw index; `ApplyTheme` validates with `ThemeVisible`, not a range check. **Table order is now
+  free.**
+* **⚠ `VideoKind` must be set before the first `ApplyTheme`.** `SetTextPalette` applies a theme part-way
+  through `InitVideo`, long before the measured kind is assigned, and `VideoKind` defaults to `vkMono` —
+  gating on that stale value would hide the colour themes from a colour machine and clamp its default to
+  `Dark`. `SetTextPalette` therefore sets a provisional kind from the mode actually chosen (`vkCga` for a
+  colour path), and `InitVideo` refines it after `VerifyBuffer`, re-applying the default only if the theme on
+  screen became unlistable. A latent hazard of the same shape existed under the old `IsMono` gate.
+* **Verified on target across all three display classes** (container, using `[dosbox] machine=` — see
+  `docs/harness-dosbox.md`; the section fix makes the container a three-class testbed for the first time):
+  **mono/`hercules` lists Dark + Light with Blue gone; `machine=cga` lists Dark + Blue with Light gone** and
+  the list box auto-sizes to two rows; default (`svga_s3`) lists all three. CGA's default is **Blue, not
+  clamped to Dark** — attribute plane `$11` body blank / `$17` ink / `$70` chrome / `$30` status, no bit-7
+  byte and no `$01`. Cursor stepping on CGA cycles `$00`↔`$11` (Dark↔Blue) and wraps over the gap without
+  ever landing on hidden `Light`.
 * **Every theme carries `dim` AND `dimMono`.** Mono can only dim *inside a bright field* (`$78` = reverse
   video + fg intensity is the only below-normal level MDA has); on a theme whose dialog field is dark, `$08`
   there is fg `000` = **non-display = invisible text**, so `dimMono` degrades to normal. Measured: mono Light
@@ -340,10 +362,10 @@ the native reference · HTML export byte-compared · mode set and restore · the
   `/M` opens **Dark** (`$00/$07/$70` only); no bit-7 byte and no `$01` in either. Light recolours 1,991 of
   2,000 cells; Esc restores the theme the window was opened with. Gates green: **652/652**, corpus
   **IDENTICAL** to golden, `undo_test` 109/109, `ls_test` 61/61, `punct_test` OK, comparison warnings 0.
-* **Cost:** 174,832 B EXE / DGROUP `0x9A34` = 39,476 B (26,060 B headroom), against the deployed 171,822 B /
+* **Cost:** 175,230 B EXE / DGROUP `0x9A22` = 39,458 B (26,082 B headroom), against the deployed 171,822 B /
   39,016 B.
-* **Still open:** `VideoKind` is measured but **the table is not yet keyed by it** — one set serves all four
-  adapters, which is correct only while every theme is CGA-legal. Per-`VideoKind` sets (and the EGA/VGA
+* **Still open:** the table is keyed by `VideoKind` **for visibility only** — every theme's *ink values* are
+  still one CGA-legal set shared by all four classes, so per-`VideoKind` palettes (and the EGA/VGA
   palette-redefinition work) are unstarted. **`Blue`'s palette was the agent's design**; the user has since
   made it the colour default, so it stands unless replaced. Theme is **not persisted** (no `.ini`).
   **Do not assume EGA/VGA give more text colours.** In 80×25 text every adapter shows 16 at once; CGA's 16 are
@@ -356,9 +378,12 @@ the native reference · HTML export byte-compared · mode set and restore · the
   **paste-ready `TThemes` rows**, so nothing designed there needs translating on the way in. Its colour
   arithmetic is `RefreshTheme` transcribed, and that is **verified**: its attribute plane matches the plane
   measured off the running app for Dark (`$00x78 $07x2` on blank rows, `$70` chrome, `$70` status) and Blue
-  (`$11x78 $17x2`, `$70` chrome, `$30` status). It puts `needsColor` rows last on a whole-table export and
-  flags blink / `$01` / invisible text / missing separation itself — but a flag is not a VM, and mono legality
-  stays a hint until the MDA machine agrees.
+  (`$11x78 $17x2`, `$70` chrome, `$30` status). It flags blink / `$01` / invisible text / missing separation
+  itself — but a flag is not a VM, and mono legality stays a hint until the MDA machine agrees.
+  **⚠ Its exported row format is the OLD `needsColor:` shape and no longer compiles against `TTheme`** (now
+  `onKinds: set of TVideoKind`, and table order is free so the "needsColor last" sort is obsolete). Exported
+  rows need `onKinds: [vkMono, vkCga, vkEga, vkVga]`-style sets instead; **unfixed** — the lab is a design
+  aid, not a build input, so it is not caught by any gate.
 
 ### Deferred — needs a fresh decision before any work
 * **Scrollbars on/off option** (user intent, not yet ordered as work). EDIT shows the right-hand vertical
