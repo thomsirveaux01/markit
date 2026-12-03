@@ -300,9 +300,6 @@ the native reference · HTML export byte-compared · mode set and restore · the
   items above.
 * **MARKIT-vs-`EDIT.COM` snappiness** — not measured. `EDIT.COM` runs in the `dos622-test` container (MS-DOS
   6.22) and typed keys reach it reliably there; the keystroke-rate comparison itself still needs a VM.
-* **Mono `Light` theme "looks bad" on the MDA VM** (user, 2026-12-03) — **parked by the user, no work without
-  an order.** The palette is mono-legal and emits no `$08`; "bad" has not been decomposed into *what* looks
-  wrong, so the first step when it is unblocked is a screenshot read, not a code change.
 
 ### Theming — BUILT 2026-12-03, not deployed
   Four surfaces `sfBody / sfChrome / sfDialog / sfStatus` + `DimInk`, each an `fg`/`bg` **nibble** pair in
@@ -317,44 +314,45 @@ the native reference · HTML export byte-compared · mode set and restore · the
   cursor and apply it immediately** — the editor behind the window is the preview, which is the only honest
   preview of a theme — and **Esc/Cancel restores the theme the window was opened with** (a saved `orig`, not
   `ThemeIndex`, which the preview has already overwritten).
-* **Three themes: `Dark` (= the old hard-coded screen), `Light` (Dark inverted), `Blue` (blue field).**
-  Mono gets Dark + Light only — **no "gray"** (user): MDA has four attribute decodings and only two distinct
-  luminances are measured on our target. **CGA gets Dark + Blue only — `Light` is not offered on CGA**
-  (user, 2026-12-03). EGA/VGA get all three.
+* **Two themes: `Dark` (= the old hard-coded screen) and `Blue` (blue field).** Mono gets Dark only —
+  **no "gray"** (user): MDA has four attribute decodings and only two distinct luminances are measured on our
+  target. Blue is colour-only: on MDA a bg nibble of `$01` is not reverse video, so a "blue page" would decode
+  as ordinary white-on-black and look broken rather than different.
   **`DefaultThemeIndex` picks the default by display class** — Dark on mono, Blue on colour (user,
   2026-12-03) — and is the only caller that may name a theme index. It asks the table whether `Blue` is
   listable rather than testing `IsMono`, so the default cannot drift from the sets; `Dark` is on every class,
   so the fallback can never land on a hidden theme.
 * **Theme visibility is a per-row `onKinds: set of TVideoKind` keyed by the measured `VideoKind` — NOT a
-  `needsColor` flag and NOT a prefix of the table.** The visible sets are mono `{Dark, Light}`, CGA
-  `{Dark, Blue}`, EGA/VGA `{Dark, Light, Blue}`; mono's and CGA's are **not nested** (each holds a row the
-  other excludes), so **no ordering of one table could ever express them as a prefix** — that is why the
-  boolean + "needsColor rows last" mechanism was replaced rather than extended. Consequences:
+  prefix of the table.** The visible sets are mono `{Dark}` and CGA/EGA/VGA `{Dark, Blue}`. Today's two rows
+  happen to nest, but a set is kept deliberately: the next theme need not be either "everywhere" or
+  "colour-only" (EGA+VGA-only, or mono+VGA, are both expressible) and a prefix mechanism would force it to be.
+  Consequences:
   **`ThemeCount` is a COUNT, not a table bound** (never compare a theme index against it); the table is sparse
   and the list dense, so anything walking the list goes through **`ThemeIndexAt`/`ThemeSlotOf`/`ThemeStep`**,
-  never a raw index; `ApplyTheme` validates with `ThemeVisible`, not a range check. **Table order is now
-  free.**
+  never a raw index; `ApplyTheme` validates with `ThemeVisible`, not a range check. **Table order is free.**
+  `High(TThemes)` is the only valid table bound, and no consumer may hardcode an index.
 * **⚠ `VideoKind` must be set before the first `ApplyTheme`.** `SetTextPalette` applies a theme part-way
   through `InitVideo`, long before the measured kind is assigned, and `VideoKind` defaults to `vkMono` —
   gating on that stale value would hide the colour themes from a colour machine and clamp its default to
   `Dark`. `SetTextPalette` therefore sets a provisional kind from the mode actually chosen (`vkCga` for a
   colour path), and `InitVideo` refines it after `VerifyBuffer`, re-applying the default only if the theme on
   screen became unlistable. A latent hazard of the same shape existed under the old `IsMono` gate.
-* **Verified on target across all three display classes** (container, using `[dosbox] machine=` — see
+* **Verified on target across the display classes** (container, using `[dosbox] machine=` — see
   `docs/harness-dosbox.md`; the section fix makes the container a three-class testbed for the first time):
-  **mono/`hercules` lists Dark + Light with Blue gone; `machine=cga` lists Dark + Blue with Light gone** and
-  the list box auto-sizes to two rows; default (`svga_s3`) lists all three. CGA's default is **Blue, not
-  clamped to Dark** — attribute plane `$11` body blank / `$17` ink / `$70` chrome / `$30` status, no bit-7
-  byte and no `$01`. Cursor stepping on CGA cycles `$00`↔`$11` (Dark↔Blue) and wraps over the gap without
-  ever landing on hidden `Light`.
+  **`machine=hercules` lists `Dark` only — a ONE-entry list — and `machine=cga` lists `Dark`, `Blue`.** The
+  list box sizes itself to the entries either way (measured: box rows 10–12 with the single entry on row 11 in
+  mono; rows 10–13 for two entries on CGA), and five Up/Down presses on the one-entry mono list stay on `Dark`
+  — no blank row, no wrap, no hang. CGA's About reads `[CGA]` and its default is **Blue, not clamped to Dark**
+  — attribute plane measured: body entirely `$11`, no bit-7 byte and no `$01` anywhere in the 4000-byte page.
+  Default (`svga_s3`) lists both themes.
 * **Every theme carries `dim` AND `dimMono`.** Mono can only dim *inside a bright field* (`$78` = reverse
   video + fg intensity is the only below-normal level MDA has); on a theme whose dialog field is dark, `$08`
-  there is fg `000` = **non-display = invisible text**, so `dimMono` degrades to normal. Measured: mono Light
-  with the Edit menu open contains **no `$08` byte anywhere**.
+  there is fg `000` = **non-display = invisible text**, so `dimMono` exists to degrade to normal rather than to
+  invisible. A theme with a dark dialog field must never ship a `dimMono` written for a bright one.
 * **Table invariants, both from the attribute layout the four adapters share:** every `bg` nibble stays 0–7 so
   **bit 7 is never set and nothing blinks** on CGA/EGA/VGA (no blink-disable needed anywhere), and no theme
   may ever *emit* attribute `$01` (underline on MDA, blue on CGA — the divergence IBM warned about).
-  Measured across Dark/Light/Blue in colour and Dark/Light in mono: no bit-7 byte, no `$01`.
+  Re-measured on the current two-theme table: no bit-7 byte and no `$01` anywhere in the CGA page.
 * **`ApplyTheme` is the only writer of `Ink`/`DimInk`** and must force `FullRedraw` + `ChromeStaticOk := False`
   **+ `MarkAllDirty`** — a theme change rewrites every attribute byte, so the Shadow mirror is stale too, and
   without `MarkAllDirty` the document keeps its old colours and only the frame changes.
@@ -362,11 +360,12 @@ the native reference · HTML export byte-compared · mode set and restore · the
   **byte-identically** across the whole 4000-byte video page (chars *and* attributes) — re-proved against a
   build from `HEAD`, which reproduced 171,822 B exactly. With the per-class default in place, `/C` opens
   **Blue** (attribute plane measured: `$17` body ink, `$11` blank body cells, `$70` chrome, `$30` status) and
-  `/M` opens **Dark** (`$00/$07/$70` only); no bit-7 byte and no `$01` in either. Light recolours 1,991 of
-  2,000 cells; Esc restores the theme the window was opened with. Gates green: **652/652**, corpus
+  `/M` opens **Dark** (`$00/$07/$70` only); no bit-7 byte and no `$01` in either. Esc restores the theme the
+  window was opened with. Gates green: **652/652**, corpus
   **IDENTICAL** to golden, `undo_test` 109/109, `ls_test` 61/61, `punct_test` OK, comparison warnings 0.
-* **Cost:** 175,230 B EXE / DGROUP `0x9A22` = 39,458 B (26,082 B headroom), against the deployed 171,822 B /
-  39,016 B.
+* **Cost:** 175,206 B EXE / DGROUP `0x9A0A` = 39,434 B (26,106 B headroom), against the deployed 171,822 B /
+  39,016 B. The build is byte-reproducible: two fresh directories produced md5 `65ed4416033678ec145ebd40659bf6b1`
+  identically.
 * **Still open:** the table is keyed by `VideoKind` **for visibility only** — every theme's *ink values* are
   still one CGA-legal set shared by all four classes, so per-`VideoKind` palettes (and the EGA/VGA
   palette-redefinition work) are unstarted. **`Blue`'s palette was the agent's design**; the user has since
@@ -384,10 +383,12 @@ the native reference · HTML export byte-compared · mode set and restore · the
   (`$11x78 $17x2`, `$70` chrome, `$30` status). It flags blink / `$01` / invisible text / missing separation
   itself — but a flag is not a VM, and mono legality stays a hint until the MDA machine agrees.
   Its export matches the live `TTheme`: each row carries `onKinds: [vkMono, …]` and table order is free (no
-  sort). **Verified byte-faithful to the three real rows in `dos/markit.pas`.** "Copy colours to clipboard"
-  emits a plain-text four-surface nibble summary for pasting into chat; the library stores `onKinds` under
-  `markit-theme-lab-v2` and migrates v1 `needsColor` rows on read. Still a design aid, not a build input, so
-  no gate covers it — the export check is a scratchpad harness, not CI.
+  sort). **Verified byte-faithful to the real rows in `dos/markit.pas`** — the check derives the row list, the
+  order and the array bound from the Pascal source rather than naming themes, so a row added or retired on one
+  side only fails it. "Copy colours to clipboard" emits a plain-text four-surface nibble summary for pasting
+  into chat; the library stores `onKinds` under `markit-theme-lab-v2` and migrates v1 `needsColor` rows on
+  read. Still a design aid, not a build input, so no gate covers it — the export check is a scratchpad
+  harness, not CI.
 
 ### Deferred — needs a fresh decision before any work
 * **Scrollbars on/off option** (user intent, not yet ordered as work). EDIT shows the right-hand vertical

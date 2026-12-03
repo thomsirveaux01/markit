@@ -193,7 +193,6 @@
       </div>
       <div class="row">
         <button data-load="Dark">Load Dark</button>
-        <button data-load="Light">Load Light</button>
         <button data-load="Blue">Load Blue</button>
         <button id="rand">Random CGA</button>
         <button id="save">Save to library</button>
@@ -364,12 +363,13 @@ const KINDS = [
 ];
 const ALL_KINDS = KINDS.map(x => x.k);
 
-/* Mirrors TThemes in dos/markit.pas. Light is NOT offered on CGA (user order,
-   2026-12-03) and Blue is not mono-legal, so the two exclusion patterns are the
-   reason visibility is a set per row rather than one colour/mono flag. */
+/* Mirrors TThemes in dos/markit.pas. Light was retired on 2026-12-03 (user
+   order: not wanted on any display) and is deliberately NOT provided here, so
+   nothing new can be designed against a row the app no longer ships.
+   Visibility stays a set per row because the next theme need not be either
+   "everywhere" or "colour-only". */
 const BUILTIN = {
   Dark:  { name: "Dark",  kinds: ["mono","cga","ega","vga"], body: [7, 0], chrome: [0, 7], dialog: [0, 7], status: [0, 7], dim: [8, 7], dimMono: [8, 7] },
-  Light: { name: "Light", kinds: ["mono","ega","vga"],        body: [0, 7], chrome: [7, 0], dialog: [7, 0], status: [7, 0], dim: [8, 0], dimMono: [7, 0] },
   Blue:  { name: "Blue",  kinds: ["cga","ega","vga"],         body: [7, 1], chrome: [0, 7], dialog: [0, 7], status: [0, 3], dim: [8, 7], dimMono: [8, 7] }
 };
 
@@ -514,7 +514,15 @@ function drawScreen(t, state, showSel) {
 
   if (state === "display") {
     const BL = 20, BR = 59, BT = 6, BB = 18;
-    const names = ["Dark", "Light", "Blue"], selIdx = 2;
+    /* The list the app would actually show on CGA: every library row whose
+       onKinds includes cga, plus the theme under edit if it qualifies. Driven
+       off the data so it cannot drift from the table again. */
+    const onCga = library().filter(t => (t.kinds || []).indexOf("cga") >= 0);
+    if ((theme.kinds || []).indexOf("cga") >= 0 &&
+        !onCga.some(t => t.name === theme.name)) onCga.push(clone(theme));
+    let selIdx = onCga.findIndex(t => t.name === theme.name);
+    if (selIdx < 0) selIdx = 0;
+    const names = onCga.map(t => t.name);
     const listBot = BT + 4 + names.length + 1;
     s.fill(BL, BT, BR, BB, 32, d.aDialog);
     s.box(BL, BT, BR, BB, d.aDialog);

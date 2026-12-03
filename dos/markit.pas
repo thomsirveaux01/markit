@@ -80,10 +80,11 @@ type
     what is still provisional. Replaces nothing yet: IsMono still picks the
     buffer. This is the key the theming engine will select a theme with. }
   TVideoKind = (vkMono, vkCga, vkEga, vkVga);
-  { The adapter classes a theme may be shown on. A SET, not a needsColor flag:
-    the visible set is not a prefix of the table (Light is hidden on CGA but
-    shown on mono, Blue the other way round), so mono's set and CGA's set are
-    not nested and no ordering of one table could express both as a prefix. }
+  { The adapter classes a theme may be shown on. A SET rather than a boolean or a
+    table split, because the shipped rows are not one mono set plus one colour
+    set: a future theme may be legal on EGA+VGA only, or mono+VGA. The two rows
+    out today happen to nest (Dark everywhere, Blue colour-only), but the
+    mechanism must not be what forces the next theme into a prefix. }
 
   { A surface is a region a theme can colour independently. These four are the
     ones that have to be separable: the document text, the chrome around it, the
@@ -102,10 +103,10 @@ type
     user picks a NAME and every surface follows, so no combination of surfaces
     can be selected that was never designed together.
 
-    needsColor themes are never offered on a mono display; see onKinds, which
-    names the classes a theme may appear on. The listable set is whatever the
-    set says for the measured kind -- NOT a prefix of the table -- so anything
-    walking the list must go through ThemeIndexAt, never a raw table index.
+    onKinds names the adapter classes this theme may appear on. The listable set
+    is whatever that set says for the measured kind -- NOT a prefix of the table
+    -- so anything walking the list must go through ThemeIndexAt, never a raw
+    table index.
 
     dim is the ink for a disabled item; dimMono is its mono variant. Mono needs
     a separate one because mono can only dim INSIDE a bright field: $78 is
@@ -607,10 +608,9 @@ const
   { Table indices. Named because the DEFAULT differs per display class (see
     DefaultThemeIndex), which asks the table rather than trusting a position. }
   THEME_DARK  = 0;
-  THEME_LIGHT = 1;
-  THEME_BLUE  = 2;
+  THEME_BLUE  = 1;
 
-  TThemes: array[0..2] of TTheme = (
+  TThemes: array[0..1] of TTheme = (
     { Dark is today's screen: the all-adapters white-on-black decision, so its
       values are exactly what the old per-adapter constants were on EVERY
       adapter -- which is why the old mono and colour branches of
@@ -618,16 +618,6 @@ const
     (Name: 'Dark'; onKinds: [vkMono, vkCga, vkEga, vkVga];
      ink: ((fg:$07; bg:$00), (fg:$00; bg:$07), (fg:$00; bg:$07), (fg:$00; bg:$07));
      dim: (fg:$08; bg:$07); dimMono: (fg:$08; bg:$07)),
-    { Light is Dark inverted: $70 and $07 swap, and both are documented MDA
-      decodings (reverse video, and white-on-black), so it is mono-legal. Its
-      dialogs are DARK-fielded, where mono cannot dim -- $08 there is fg 000 =
-      non-display = invisible text -- so dimMono degrades to normal text while
-      colour gets the real dark-gray-on-black dim.
-      Not offered on CGA (user, 2026-12-03): the white-field screen is the one
-      thing CGA is least able to show well, so CGA gets Dark and Blue. } 
-    (Name: 'Light'; onKinds: [vkMono, vkEga, vkVga];
-     ink: ((fg:$00; bg:$07), (fg:$07; bg:$00), (fg:$07; bg:$00), (fg:$07; bg:$00));
-     dim: (fg:$08; bg:$00); dimMono: (fg:$07; bg:$00)),
     { Blue: a blue page is not a mono theme -- on MDA a bg nibble of $01 is not
       reverse video, so the whole screen would decode as ordinary
       white-on-black and the theme would look broken rather than different. } 
@@ -902,8 +892,8 @@ begin
     the measured kind for the theme engine and for About. }
   VerifyBuffer;
   VideoKind := DetectVideoKind(IsMono);
-  { Refining the kind changes which themes are listable (CGA has no Light,
-    mono has no Blue). Keep the theme on screen if this kind may still show it,
+  { Refining the kind changes which themes are listable (a colour-only theme is
+    invisible on mono). Keep the theme on screen if this kind may still show it,
     otherwise fall back to this kind's default. }
   if not ThemeVisible(ThemeIndex) then ApplyTheme(DefaultThemeIndex);
 end;
