@@ -572,18 +572,50 @@ end;
   aX = normal text/fill on that surface.  iX = its inverse (selection, focused
   button, frame glyphs, armed menu caption).  bX = an invisible cell on it.
   bBody replaces the old AT_BG constant and is DERIVED on purpose: a hard $00
-  left black holes wherever the background was not black. }
+  left black holes wherever the background was not black.  It is derived PER
+  DISPLAY CLASS, not by one formula -- see the note in RefreshTheme. }
+{ The inverse of an ink pair: ink and field swap places.  The nibble moving
+  INTO the field position has bit 7 masked off, because bit 7 of the attribute
+  byte is BLINK on every adapter, never brightness (measured on the mono VM:
+  $F0 and $70 are pixel-identical apart from blinking, rules.md).  A theme is
+  therefore free to use a bright ink nibble for text -- Light's chrome is $0F --
+  without its inverse turning into a blinking $F0; the mask lands on $70, black
+  ink on a lit field, which is the highlight we want anyway.  This makes the
+  "nothing ever blinks" rule structural instead of table discipline.  No ink
+  nibble above $07 existed before Light, so no byte of any earlier theme moves. }
+function InvOf(const k: TInk): Byte;
+begin
+  Result := Byte(((k.fg and $07) shl 4) or k.bg);
+end;
+
 procedure RefreshTheme;
 begin
   aBody   := Byte((Ink[sfBody].bg   shl 4) or Ink[sfBody].fg);
-  iBody   := Byte((Ink[sfBody].fg   shl 4) or Ink[sfBody].bg);
-  bBody   := Byte((Ink[sfBody].bg   shl 4) or Ink[sfBody].bg);
+  iBody   := InvOf(Ink[sfBody]);
   aChrome := Byte((Ink[sfChrome].bg shl 4) or Ink[sfChrome].fg);
-  iChrome := Byte((Ink[sfChrome].fg shl 4) or Ink[sfChrome].bg);
+  iChrome := InvOf(Ink[sfChrome]);
   aDialog := Byte((Ink[sfDialog].bg shl 4) or Ink[sfDialog].fg);
-  iDialog := Byte((Ink[sfDialog].fg shl 4) or Ink[sfDialog].bg);
+  iDialog := InvOf(Ink[sfDialog]);
   aStatus := Byte((Ink[sfStatus].bg shl 4) or Ink[sfStatus].fg);
   aDim    := Byte((DimInk.bg        shl 4) or DimInk.fg);
+
+  { The erase byte.  On a COLOUR card fg := bg is genuinely invisible whatever
+    glyph lands on it.  On MDA no byte is both lit and inkless: the field only
+    lights when the ink nibble is $00, so $77 -- what fg := bg gives a bright
+    body -- draws mid-green ink on a BLACK field, and every cell erased with it
+    (row tails, the title row, the scrollbar row) goes black: the striped-body
+    bug.  Mono picks the byte by field instead -- bright body erases to $70,
+    dark body to $00.  $70 stays invisible ONLY because every bBody write is a
+    space (FillRect / ClearShadow write Ch := 32 alongside it); never pair bBody
+    with a glyph.  Never $F0: same field, but it blinks.  Colour keeps fg := bg,
+    and Dark's mono body field is $00, so no byte of a shipped theme moves. }
+  if IsMono then
+  begin
+    if Ink[sfBody].bg = 7 then bBody := $70
+    else bBody := $00;
+  end
+  else
+    bBody := Byte((Ink[sfBody].bg shl 4) or Ink[sfBody].bg);
 end;
 
 { MarkAllDirty lives with the document code, far below; ApplyTheme needs it to
@@ -595,8 +627,9 @@ procedure MarkAllDirty; forward;
 
   Two rules every row here must obey, both from the attribute layout the four
   adapters share (pc-video-adapters):
-  * every bg nibble stays 0..7, so bit 7 is never set and NOTHING BLINKS on
-    CGA/EGA/VGA -- no blink-disable is needed anywhere in the program;
+  * nothing ever BLINKS.  bg nibbles stay 0..7, and InvOf() masks bit 7 off any
+    bright ink nibble promoted into a field by inversion, so the rule holds
+    however a row is written and no blink-disable is needed anywhere;
   * no theme may ever EMIT attribute $01: it is underline on MDA and blue on
     CGA, the divergence IBM warned about. (bg nibble $01 is a different thing --
     a blue FIELD, as in Blue below -- and is fine.)
@@ -609,8 +642,9 @@ const
     DefaultThemeIndex), which asks the table rather than trusting a position. }
   THEME_DARK  = 0;
   THEME_BLUE  = 1;
+  THEME_LIGHT = 2;
 
-  TThemes: array[0..1] of TTheme = (
+  TThemes: array[0..2] of TTheme = (
     { Dark is today's screen: the all-adapters white-on-black decision, so its
       values are exactly what the old per-adapter constants were on EVERY
       adapter -- which is why the old mono and colour branches of
@@ -623,7 +657,23 @@ const
       white-on-black and the theme would look broken rather than different. } 
     (Name: 'Blue'; onKinds: [vkCga, vkEga, vkVga];
      ink: ((fg:$07; bg:$01), (fg:$00; bg:$07), (fg:$00; bg:$07), (fg:$00; bg:$03));
-     dim: (fg:$08; bg:$07); dimMono: (fg:$08; bg:$07)));
+     dim: (fg:$08; bg:$07); dimMono: (fg:$08; bg:$07)),
+    { Light: the mono "paper" theme -- black ink on a lit field for the
+      document, bright green ink on black for the UI.  Mono-only: a bg nibble of
+      $07 is only a lit FIELD on MDA, and on a colour card this row would decode
+      as an ordinary grey-on-black screen, so it is hidden there rather than
+      shown broken (Blue stays the colour default, Dark the shared one).
+      This row is what the mono VM measurement paid for: it needs all THREE
+      measured levels to exist -- $70 black-on-lit-field body, $0F BRIGHT ink for
+      the chrome, and $07 mid ink for a disabled item on that same black menu
+      field.  Under the old four-level model $0F had no safe inverse at all (it
+      derived to a blinking $F0); InvOf() is what makes it shippable.  dimMono is
+      $07 rather than the usual $78 because dim here sits on a BLACK field, where
+      $78's lit field would light up a whole menu row; mid ink under bright ink
+      is the correct "dimmer" on that surface. }
+    (Name: 'Light'; onKinds: [vkMono];
+     ink: ((fg:$00; bg:$07), (fg:$0F; bg:$00), (fg:$0F; bg:$00), (fg:$0F; bg:$00));
+     dim: (fg:$08; bg:$07); dimMono: (fg:$07; bg:$00)));
 
 { ---- the listable theme set: keyed by the MEASURED kind, not by mono/colour --
   VideoKind must already be set before any of these is called (see InitVideo and

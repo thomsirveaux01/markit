@@ -317,14 +317,6 @@ the native reference · HTML export byte-compared · mode set and restore · the
   items above.
 * **MARKIT-vs-`EDIT.COM` snappiness** — not measured. `EDIT.COM` runs in the `dos622-test` container (MS-DOS
   6.22) and typed keys reach it reliably there; the keystroke-rate comparison itself still needs a VM.
-* **Mono erase byte — proposed change, NOT started, awaiting the user's word.** `bBody` is CGA-only logic and
-  blocks bright mono bodies (see the bright-field bullet under Theming). The change is one branch in
-  `RefreshTheme`, with `IsMono` already in scope:
-  `if IsMono then (if Ink[sfBody].bg = 7 then bBody := $70 else bBody := $00) else bBody := (bg shl 4) or bg`.
-  It changes no byte of either shipped row (`Dark` derives `$00` under both rules; `Blue` is colour-only), and
-  the lab already mirrors it behind the **Mono erase byte** toggle with `labbright.js` covering both sides, so
-  the app half is the only work left. The user has the lab and asked to see the lab half first.
-
 ### Theming — BUILT 2026-12-03, not deployed
   Four surfaces `sfBody / sfChrome / sfDialog / sfStatus` + `DimInk`, each an `fg`/`bg` **nibble** pair in
   `Ink[]`; **`RefreshTheme` is the only code in the program that produces an attribute byte** (`aX` normal,
@@ -338,17 +330,27 @@ the native reference · HTML export byte-compared · mode set and restore · the
   cursor and apply it immediately** — the editor behind the window is the preview, which is the only honest
   preview of a theme — and **Esc/Cancel restores the theme the window was opened with** (a saved `orig`, not
   `ThemeIndex`, which the preview has already overwritten).
-* **Two themes: `Dark` (= the old hard-coded screen) and `Blue` (blue field).** Mono gets Dark only —
-  **no "gray"** (user): MDA has four attribute decodings and only two distinct luminances are measured on our
-  target. Blue is colour-only: on MDA a bg nibble of `$01` is not reverse video, so a "blue page" would decode
-  as ordinary white-on-black and look broken rather than different.
-  **`DefaultThemeIndex` picks the default by display class** — Dark on mono, Blue on colour (user,
+* **Three themes: `Dark`, `Blue`, `Light`.** `Dark` is the old hard-coded screen and is the one theme on all
+  four classes — it is "the mono theme shipped on colour" (user). `Blue` is colour-only: on MDA a bg nibble of
+  `$01` is not reverse video, so a "blue page" would decode as ordinary white-on-black and look broken rather
+  than different. **`Light` is mono-only**: black ink on a lit field for the document, bright green ink on
+  black for the UI. **No "gray"** (user) — the measured target has three levels, not the four the IBM
+  write-ups describe, and a grey-on-grey theme is not one of the things they buy.
+  Mono shows `{Dark, Light}`, colour shows `{Dark, Blue}` — **a theme never appears on a class it was not
+  designed for**, which is how `EDIT.COM` does it (user).
+  **`DefaultThemeIndex` picks the default by display class** — **Dark on mono, Blue on colour** (user,
   2026-12-03) — and is the only caller that may name a theme index. It asks the table whether `Blue` is
   listable rather than testing `IsMono`, so the default cannot drift from the sets; `Dark` is on every class,
   so the fallback can never land on a hidden theme.
+* **`Light` is the theme the mono VM measurement paid for** — it needs all three measured levels to exist:
+  `$70` black-on-lit-field body, `$0F` **bright** ink for the chrome, and `$07` mid ink for a disabled item on
+  that same black menu field. Its highlight is **`$70`, not `$F0`** — see `InvOf` below. `dimMono` is `$07`
+  rather than the usual `$78` because dim here sits on a **black** field, where `$78`'s lit field would light up
+  a whole menu row; mid ink under bright ink is the correct "dimmer" on that surface. **A theme's `dimMono` is
+  only valid for the field its own chrome sits on.**
 * **Theme visibility is a per-row `onKinds: set of TVideoKind` keyed by the measured `VideoKind` — NOT a
-  prefix of the table.** The visible sets are mono `{Dark}` and CGA/EGA/VGA `{Dark, Blue}`. Today's two rows
-  happen to nest, but a set is kept deliberately: the next theme need not be either "everywhere" or
+  prefix of the table.** The visible sets are mono `{Dark, Light}` and CGA/EGA/VGA `{Dark, Blue}` — disjoint
+  where a theme is class-specific, which is the point: the next theme need not be either "everywhere" or
   "colour-only" (EGA+VGA-only, or mono+VGA, are both expressible) and a prefix mechanism would force it to be.
   Consequences:
   **`ThemeCount` is a COUNT, not a table bound** (never compare a theme index against it); the table is sparse
@@ -369,6 +371,18 @@ the native reference · HTML export byte-compared · mode set and restore · the
   — no blank row, no wrap, no hang. CGA's About reads `[CGA]` and its default is **Blue, not clamped to Dark**
   — attribute plane measured: body entirely `$11`, no bit-7 byte and no `$01` anywhere in the 4000-byte page.
   Default (`svga_s3`) lists both themes.
+* **Mono themes verified on the attribute plane, not by eye** `[MEAS 2026-12-03]` (container, `[dosbox]
+  machine=hercules`, reading `0xB000` — the container cannot *render* mono but it can read the bytes the app
+  emits, which is the right instrument for an erase-byte question):
+  **`Light` = `$70` 1830 cells + `$0F` 170, no `$77`, no bit-7 byte, no `$01`** — and every one of the 21 body
+  rows is **100% `$70`**, so the paper is continuous: no black to the right of short lines, no black below the
+  document, lit title row, lit scrollbar row. Menu and status rows are all `$0F`; the title row is paper with a
+  `$0F` filename notch. **`Dark` on mono is byte-identical between the pre-change and post-change binaries**
+  (`cmp` of the full 4000-byte page, same file, same `/M` flag) — the erase-byte rewrite provably moves nothing
+  on a shipped theme. On colour, `Blue` remains the default (`$17` text on `$11` erase, status `$30`) and
+  **`Light` does not appear in the list** — `{Dark, Blue}` only.
+  Cost of the third theme: **+56 B EXE, +24 B DGROUP** (`0x9A0A` → `0x9A22`), both arms built fresh in private
+  dirs with identical flags and md5-verified sources.
 * **Every theme carries `dim` AND `dimMono`.** Mono can only dim *inside a bright field* (`$78` = reverse
   video + fg intensity is the only below-normal level MDA has); on a theme whose dialog field is dark, `$08`
   there is fg `000` = **non-display = invisible text**, so `dimMono` exists to degrade to normal rather than to
@@ -379,19 +393,26 @@ the native reference · HTML export byte-compared · mode set and restore · the
   and **`$77` is white on BLACK**, not white-on-white as IBM's "any other code" line suggests. (The "`77h`
   displays as solid green" claim in circulation is from the **3270 PC clone** section of the same notes,
   not MDA.)
-  **Consequence, and it is a real limit today:** `bBody := (bg shl 4) or bg` is invisible on a *colour* card
-  because fg = bg, but on mono `$77` draws — and `bBody` is no rare corner: `RenderTextRows` clears **the whole
-  visible width of every dirty row** to it (`Shadow[…].Attr := bBody`) before painting the text over the top, and
-  the tail rows, the title row and the horizontal-scrollbar row are `FillRect(..., 32, bBody)`. So a bright body
-  would be bright **only behind the text**, black to the right of every line, black below the document and black
-  in the title and scrollbar rows — striped, in other words. **A bright mono body cannot ship until `bBody`
-  becomes display-class dependent.** Two caveats to keep:
-  no byte can both light the field and refuse to draw ink, so `$70` is invisible *because every `bBody` write is
-  a space* (`FillRect`/`ClearShadow` — verified, it is never paired with a glyph), a weaker guarantee than
-  CGA's. **Measured on the mono VM `[MEAS 2026-12-03]`: a lit field has exactly ONE level — `$70` and `$F0`
-  are pixel-identical (`rgb(57,255,96)`, luminance delta `0.0`) — so the proposed blink-disable at `3B8h` and
-  the bit-7 relaxation are neither wanted nor needed: `$70` is already the brightest field the adapter gives.** `MS Edit` also draws a *bright* menu bar with a *dark* filename notch, which
-  needs two chrome surfaces — the theme model has one, so a paper theme inverts the whole chrome row instead.
+  **The erase byte is therefore display-class dependent** (`RefreshTheme`): mono takes `$70` for a lit body and
+  `$00` for a dark one, colour keeps `fg := bg`. It cannot be one formula for both, because `bBody` is no rare
+  corner — `RenderTextRows` clears **the whole visible width of every dirty row** to it before painting text over
+  the top, and the tail rows, the title row and the horizontal-scrollbar row are `FillRect(..., 32, bBody)`.
+  **The caveat that must keep being true: no byte can both light the field and refuse to draw ink, so mono's
+  `$70` erase is invisible ONLY because every `bBody` write is a space** (`FillRect`/`ClearShadow` write
+  `Ch := 32` alongside it — verified, never paired with a glyph). That is a weaker guarantee than CGA's
+  `fg = bg`, which is invisible under any glyph: **never pair `bBody` with a character, and never use `$F0` —
+  same field, but it blinks.**
+  **Measured on the mono VM `[MEAS 2026-12-03]`: a lit field has exactly ONE level — `$70` and `$F0`
+  are pixel-identical (`rgb(57,255,96)`, luminance delta `0.0`) — so blink-disable at `3B8h` is neither wanted
+  nor needed: `$70` is already the brightest field the adapter gives.** `MS Edit` also draws a *bright* menu bar
+  with a *dark* filename notch, which needs two chrome surfaces — the theme model has one, so a paper theme
+  inverts the whole chrome row instead.
+* **`InvOf` is what makes a bright-ink theme safe to ship.** Inverting an ink pair moves the ink nibble into the
+  field position, and **bit 7 there is BLINK, not brightness** — so the naive inverse of `$0F` chrome is a
+  blinking `$F0`. `InvOf` masks bit 7 off the promoted nibble, which lands on `$70` (black ink on a lit field):
+  the highlight we actually want. This makes "nothing ever blinks" **structural** rather than table discipline,
+  and it is a no-op for every ink nibble `$07` or below, so no earlier theme moves. Any future surface that
+  wants bright ink must go through `InvOf`, not hand-derive its inverse.
 * **Table invariants, both from the attribute layout the four adapters share:** every `bg` nibble stays 0–7 so
   **bit 7 is never set and nothing blinks** on CGA/EGA/VGA (no blink-disable needed anywhere), and no theme may
   emit a byte whose **foreground RGB is `001`** — that is the underline case.
@@ -402,7 +423,7 @@ the native reference · HTML export byte-compared · mode set and restore · the
   invisible-erase byte is **`$11`**: on mono those underline wherever they paint, including across everything
   the erase byte clears. `Blue` is already excluded from mono by `onKinds`, so nothing shipped is affected, but
   this is a second, independent reason it must stay excluded.
-  Re-measured on the current two-theme table: no bit-7 byte and no `fg RGB 001` byte anywhere in the CGA page.
+  Re-measured on the current three-theme table: no bit-7 byte and no `fg RGB 001` byte anywhere in the CGA page.
 * **`ApplyTheme` is the only writer of `Ink`/`DimInk`** and must force `FullRedraw` + `ChromeStaticOk := False`
   **+ `MarkAllDirty`** — a theme change rewrites every attribute byte, so the Shadow mirror is stale too, and
   without `MarkAllDirty` the document keeps its old colours and only the frame changes.
@@ -413,9 +434,9 @@ the native reference · HTML export byte-compared · mode set and restore · the
   `/M` opens **Dark** (`$00/$07/$70` only); no bit-7 byte and no `$01` in either. Esc restores the theme the
   window was opened with. Gates green: **652/652**, corpus
   **IDENTICAL** to golden, `undo_test` 109/109, `ls_test` 61/61, `punct_test` OK, comparison warnings 0.
-* **Cost:** 175,206 B EXE / DGROUP `0x9A0A` = 39,434 B (26,106 B headroom), against the deployed 171,822 B /
+* **Cost:** 175,262 B EXE / DGROUP `0x9A22` = 39,458 B (26,082 B headroom), against the deployed 171,822 B /
   39,016 B. The build is byte-reproducible: two fresh directories produced md5 `65ed4416033678ec145ebd40659bf6b1`
-  identically.
+  identically (that figure is the pre-`Light` table; `Light` adds +56 B EXE / +24 B DGROUP, measured above).
 * **Still open:** the table is keyed by `VideoKind` **for visibility only** — every theme's *ink values* are
   still one CGA-legal set shared by all four classes, so per-`VideoKind` palettes (and the EGA/VGA
   palette-redefinition work) are unstarted. **`Blue`'s palette was the agent's design**; the user has since
