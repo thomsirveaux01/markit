@@ -212,6 +212,41 @@ separately.
 
 **Everything listed below is NOT done.**
 
+### 0.9 feature bar — the four items the user named for shipping 0.9 on GitHub
+**Feasibility analysis, measured constraints and open questions for all four: [docs/features-0.9.md](docs/features-0.9.md).**
+That doc holds the reasoning; this list holds only what is not done. **Work them one at a time.**
+Recommended execution order is **F1 → F4 → F3 → F2**, which is *not* the list order: F1 first because
+it is the structural risk and the others sit on its row map, F4 second because `Tools` must exist
+before F2 can land, F3's scanner before F2 because spellcheck consumes it.
+* **F1 Soft wrap** — default on, toggle in Options, display-only (document bytes untouched). Biggest of
+  the four: the display model assumes *display row == line* (`VScroll + (row - EDIT_TOP)`) at **34
+  `VScroll` and 22 `HScroll` sites**. `VCols`/`ByteAtCol` already give the visual-column primitive a wrap
+  needs, and the flush layer is already per screen row, which is why it is feasible. **The row index goes
+  on the heap, never in DGROUP** (worst case 2 B × 32,767 lines = 64 KB vs 25,798 B DGROUP headroom).
+  **Gate: measure mid-document keystroke latency on the 8088 floor VM before committing to a scheme** —
+  Batch 6b was faster at end-of-document and 63× slower mid-document.
+* **F2 Spellcheck** — `Tools` menu. **A size-60 word list is ≈ 1.2 MB and cannot be loaded in 640 KB**
+  (SCOWL/ESDB cumulative: 35 ≈ 50,044 · 50 ≈ 101,362 · 60 ≈ 123,248 · 70 ≈ 166,430 words), which decides
+  the architecture: **prebuilt Bloom filter** as the locked "hash flag" (size 60 ≈ 148 KB at p≈0.01),
+  suggestions by **generating edit-distance-1 variants and probing the filter** (~450 candidates ≈ 1 ms
+  on an 8088) rather than looking words up. Expanded tier = a second filter OR-ed in. **User dictionary
+  must be plain sorted text, not a Bloom** (no delete, accumulates false positives). Base and user files
+  stay separate. WordPerfect-style interactive flow, not live squiggles.
+* **F3 Syntax highlighting** — **text-mode DOS has no bold and no italic glyph**; the channels are
+  intensity, reverse video, and **underline on a mono adapter only** (on colour, foreground RGB `001` is
+  a colour, not an underline). **Crux: "dim the markers" works on colour and is impossible on mono-dark
+  — `$08` is non-display, so on mono the content must be *brightened* instead.** `core/cmark.pas` has **no
+  source positions**, so this needs a dedicated display-only inline scanner over visible lines only
+  (~1.7 KB, no document-wide cache). Adds *roles* to the theme model; `RefreshTheme` stays the only
+  attribute producer. EGA/VGA buy a redefinable palette and more rows, **never more simultaneous
+  colours**.
+* **F4 Paragraph + Format menus + chords** — cheapest; formatting is a text transform on the existing
+  undo tape. **Hard limits: a popdown holds ~22 items** (Typora's Paragraph has ~28 → submenus
+  required, and the flyout mechanism exists), **and `Format` cannot be `Alt+F`** because File holds it
+  and a menu letter beats an item hotkey. Three functions key off item index. ~2–3 KB DGROUP for the
+  table growth. `Ctrl+<letter>` chords are safe (AL carries the modifier); avoid backtick/punctuation
+  chords.
+
 ### Open — container-testable, no VM needed
 * **Mouse support — text area shipped in the working tree (NOT yet deployed); UI surfaces not started.**
   Built and container-verified: INT 33h core (IVT-vector judged before any call, `AX=0000` reset then the
