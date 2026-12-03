@@ -155,7 +155,7 @@
     <div class="bezel">
       <div class="tubewrap"><div id="screen" aria-label="80 by 25 text screen preview"></div></div>
       <div class="bezelcap">
-        <span>80&times;25 &middot; mode 3 &middot; CGA 16-colour RGBI</span>
+        <span id="tubecap">80&times;25 &middot; mode 3 &middot; CGA 16-colour RGBI</span>
         <span id="attrReadout" class="muted">hover a cell for its attribute byte</span>
       </div>
     </div>
@@ -767,6 +767,7 @@ function renderScreen() {
   const state = document.getElementById("state").value;
   const showSel = document.getElementById("showsel").value === "1";
   const view = viewOpts();
+  renderTubeCaption(view);
   const s = drawScreen(theme, state, showSel, view.kind === "mono");
   const el = document.getElementById("screen");
   const frag = document.createDocumentFragment();
@@ -797,6 +798,24 @@ function renderScreen() {
 function surfaceOfAttr(attr, d) {
   for (const [k, v] of Object.entries(d)) if (v === attr) return k;
   return null;
+}
+
+/* The bezel caption used to be static HTML saying "mode 3 - CGA 16-colour RGBI",
+   which stayed there in the MDA view: the tube was right and the label was wrong,
+   and that reads as the MONO RENDERING being broken. It now states what is actually
+   on the tube, including which erase rule produced it. */
+function renderTubeCaption(view) {
+  const el = document.getElementById("tubecap");
+  if (!el) return;
+  if (view.kind !== "mono") {
+    el.textContent = "80\u00d725 \u00b7 mode 3 \u00b7 CGA 16-colour RGBI";
+    return;
+  }
+  const d = derived(theme, true);
+  const rule = monoEraseRule();
+  el.textContent = "80\u00d725 \u00b7 mode 7 \u00b7 MDA monochrome \u00b7 decoded, not desaturated " +
+    "\u00b7 " + (view.phosphor === "green" ? "green phosphor" : "gray phosphor") +
+    " \u00b7 erase " + hex2(d.bBody) + (rule === "proposed" ? " (proposed rule)" : " (as built)");
 }
 
 function renderDerived() {

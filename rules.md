@@ -367,11 +367,15 @@ the native reference · HTML export byte-compared · mode set and restore · the
   Reverse Video) and the hardware-tested restatement agree, and its reachable-pair table lists no "bright ink on
   a bright field" row at all. So **`$70` is paper** (black ink on a lit field — what MS-DOS Edit shows on MDA)
   and **`$77` is white on BLACK**, not white-on-white as IBM's "any other code" line suggests. (The "`77h`
-displays as solid green" claim in circulation is from the **3270 PC clone** section of the same notes, not MDA.)
+  displays as solid green" claim in circulation is from the **3270 PC clone** section of the same notes,
+  not MDA.)
   **Consequence, and it is a real limit today:** `bBody := (bg shl 4) or bg` is invisible on a *colour* card
-  because fg = bg, but on mono `$77` draws — so a bright body would go black in every erased cell: everything
-  below the last line (`FillRect(..., 32, bBody)` on the tail rows), the title row, and the horizontal-scrollbar
-  row. **A bright mono body cannot ship until `bBody` becomes display-class dependent.** Two caveats to keep:
+  because fg = bg, but on mono `$77` draws — and `bBody` is no rare corner: `RenderTextRows` clears **the whole
+  visible width of every dirty row** to it (`Shadow[…].Attr := bBody`) before painting the text over the top, and
+  the tail rows, the title row and the horizontal-scrollbar row are `FillRect(..., 32, bBody)`. So a bright body
+  would be bright **only behind the text**, black to the right of every line, black below the document and black
+  in the title and scrollbar rows — striped, in other words. **A bright mono body cannot ship until `bBody`
+  becomes display-class dependent.** Two caveats to keep:
   no byte can both light the field and refuse to draw ink, so `$70` is invisible *because every `bBody` write is
   a space* (`FillRect`/`ClearShadow` — verified, it is never paired with a glyph), a weaker guarantee than
   CGA's; and the brightest field reachable under our invariants is 2/3, since the 3/3 field (`$F0`) needs bit 7,
