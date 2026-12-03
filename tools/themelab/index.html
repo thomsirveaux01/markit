@@ -139,8 +139,10 @@
   <p>Switch <strong>View as</strong> to <strong>MDA</strong> to see the same theme through the monochrome
      decoder instead of the colour palette &mdash; not a greyscale filter, but what an MDA actually
      draws for each attribute byte. Most colour choices collapse on mono, and the checks say which.
-     Mono legality here is decided by decoding every byte the theme emits; confirm on the MDA VM
-     before shipping, since the 1/3 luminance level is monitor-dependent.</p>
+     Mono legality here is decided by decoding every byte the theme emits. The decoder is calibrated
+     against a pixel measurement taken on the project's mono VM (see the MDA decode block), so it
+     matches that target; another monitor or emulator may render the same three levels at a different
+     absolute brightness.</p>
   <p><strong>Bright backgrounds work on MDA</strong> &mdash; that is MS-DOS Edit's look, and it is attribute
      <code>$70</code>: black ink on a lit field. Use <strong>Bright paper</strong> to start from it. One thing
      stands in the way of shipping it: the app derives the invisible-erase byte as
@@ -195,7 +197,7 @@
         <label id="monoeaselab" style="display:none">Mono erase byte
           <select id="monoerase">
             <option value="asbuilt">as the app builds it today &mdash; fg = bg</option>
-            <option value="proposed">proposed mono rule &mdash; $70 / $00 (NOT in the app yet)</option>
+            <option value="proposed">proposed mono rule &mdash; $70 / $00 (NOT in the app yet; never $F0, it blinks)</option>
           </select>
         </label>
         <label>Bit 7 means
@@ -337,9 +339,12 @@ const PAL = [
 /* ------------------------------------------------------------- MDA decode -----
    Mono has no palette to index: an MDA attribute byte DECODES to one of a small
    number of appearances, and most of the 256 codes collapse onto the same one.
-   The adapter drives two pins -- Video (2/3 luminance) and Intensity (1/3) -- so
-   there are exactly four luminance levels, 0/3 to 3/3, and only seven
-   foreground/background level pairs are reachable at all.
+   MEASURED on the project's mono VM on 2026-12-03 (tools/vmprobes/attrswatch.pas, pixel-sampled off a
+   capture of its own swatches): there are exactly THREE luminance levels, not four, and only FIVE
+   reachable foreground/background level pairs. The four-level / seven-pair model this file used to
+   carry came from the hardware write-ups and is retired: it invented a 1/3 level this target does not
+   have, and a second field level that does not exist here. Designing against either one produces a
+   theme that cannot be built.
 
    The rules, and where each comes from:
    1. Layout is the same 8 bits as CGA: bit 7 blink, bits 6-4 background RGB,
@@ -360,47 +365,57 @@ const PAL = [
       [RGB Classic Games, "Character attributes" -- real-hardware test; corroborated
       by the IBM ASCII attribute chart cited there, and by seasip.info/VintagePC/mda.html
       which describes the attribute as a bitmap: "Bits 0-2: 1 => underline"]
-   4. Intensity makes the foreground 1/3 rather than 0/3 ONLY under Reverse Video,
-      never under Non-Display; blink-disabled bit 7 raises the Reverse Video field
-      from 2/3 to 3/3 and does nothing to a black field. [RGB Classic Games, and
-      seasip: "70h displays as black on green / 78h displays as dark green on green"]
+   4. MEASURED, and it contradicts the write-ups on three points:
+        * A lit field has ONE level. $70 and $F0 are pixel-identical -- both rgb(57,255,96),
+          luminance delta 0.000. Bit 7 never brightens a field on this target.
+        * $07 ink is rgb(11,188,43) and $0F ink is rgb(57,255,96): the foreground INTENSITY bit is a
+          real second ink level, 44% brighter. This is the level that buys a bright UI on mono.
+        * $78 ink is rgb(11,188,43) -- the SAME mid level as $07, 31% below the field. There is no
+          1/3 dim ink.
+        * With blink enabled, bit 7 BLINKS the cell (watched live on the VM). With blink disabled it
+          is a no-op. Bit 7 is therefore pure downside: it can never buy brightness, only blinking.
+      [SWATCH on the mono VM, 2026-12-03. The write-ups' "2/3 vs 3/3 field" and "1/3 dim ink" are
+      wrong on this target, so they are kept OUT of the decoder: nothing here may be designed against
+      a level the machine does not have.]
 
-   The app never sets bit 7, so $F0/$F8 are unreachable in practice; they are still
-   decoded correctly and the blink check still flags the bit.
+   The app never sets bit 7. The blink check flags any byte that does, and on this target that flag
+   means "this blinks", not "this is brighter".
 */
-const MONO_LEVELS = ["0/3", "1/3", "2/3", "3/3"];
+/* Three levels, and they are the measured ones: mid = rgb(11,188,43), bright = rgb(57,255,96), so the
+   green view IS the target rather than a stylisation of it. The gray view keeps the measured
+   mid:bright ratio (140/201 = 0.70 -> 0xb2) and normalises bright to white; inventing a fourth step to
+   fill out #555/#aaa/#fff is exactly the mistake this rewrite exists to stop. */
+const MONO_LEVELS = ["black", "mid", "bright"];
 const PHOSPHOR = {
-  /* Levels are 0/3, 1/3, 2/3, 3/3 of the phosphor. The gray ramp uses the exact
-     values the hardware write-up measured (000000/555555/aaaaaa/ffffff). */
-  gray:  ["#000000", "#555555", "#aaaaaa", "#ffffff"],
-  green: ["#000000", "#005500", "#00aa00", "#55ff55"]
+  gray:  ["#000000", "#b2b2b2", "#ffffff"],
+  green: ["#000000", "#0bbc2b", "#39ff60"]
 };
 
-/* Decode one attribute byte to what an MDA actually shows. */
+/* Decode one attribute byte to what THIS target shows, on the three measured levels. */
 function mdaDecode(attr, phosphor) {
-  const blinkBit = (attr & 0x80) !== 0;      /* blink disabled => bg intensity */
+  const blinkBit = (attr & 0x80) !== 0;      /* measured: blinks, and brightens NOTHING */
   const bg3 = (attr >> 4) & 7;
   const intense = (attr & 0x08) !== 0;
   const fg3 = attr & 7;
   const hex = PHOSPHOR[phosphor] || PHOSPHOR.gray;
   let fgL, bgL, name, underline = false, blank = false, collapsed = false;
 
-  if (fg3 === 0 && bg3 === 7) {              /* Reverse Video family */
-    bgL = blinkBit ? 3 : 2;
-    fgL = intense ? 1 : 0;
-    name = intense ? "dim (dark on bright)" : "reverse video";
+  if (fg3 === 0 && bg3 === 7) {              /* paper family: the only lit field that exists */
+    bgL = 2;                                 /* measured: $70 and $F0 are IDENTICAL */
+    fgL = intense ? 1 : 0;                   /* $78 is mid ink on the field, not a 1/3 level */
+    name = intense ? "dim on paper" : "paper (black on bright field)";
   } else if (fg3 === 0) {                    /* bg 000, or any field with no glyph */
     fgL = 0; bgL = 0; blank = true; name = "non-display";
   } else if (fg3 === 1) {                    /* Underline, whatever the field is */
-    fgL = intense ? 3 : 2; bgL = 0; underline = true;
-    name = intense ? "underline, intense" : "underline";
-  } else {
-    fgL = intense ? 3 : 2; bgL = 0; name = intense ? "white, intense" : "white on black";
-    /* Any fg RGB other than 000/001/111 lands here, i.e. it is just white: the
+    fgL = intense ? 2 : 1; bgL = 0; underline = true;
+    name = intense ? "underline, bright" : "underline";
+  } else {                                   /* field stays BLACK: it lights only for fg RGB 000 */
+    fgL = intense ? 2 : 1; bgL = 0; name = intense ? "bright ink on black" : "mid ink on black";
+    /* Any fg RGB other than 000/001/111 lands here, i.e. it is just the mid ink: the
        colour a designer picked on CGA is simply gone on mono. */
     collapsed = fg3 !== 7;
   }
-  return { name, fgL, bgL, underline, blank, collapsed,
+  return { name, fgL, bgL, underline, blank, collapsed, blink: blinkBit,
            fg: hex[fgL], bg: hex[bgL], fgLevel: MONO_LEVELS[fgL], bgLevel: MONO_LEVELS[bgL] };
 }
 
@@ -752,7 +767,7 @@ function viewOpts() {
 function cellColors(attr, blinkMode, kind, phosphor) {
   if (kind === "mono") {
     const m = mdaDecode(attr, phosphor);
-    return { fg: m.fg, bg: m.bg, blink: false, underline: m.underline, blank: m.blank,
+    return { fg: m.fg, bg: m.bg, blink: m.blink, underline: m.underline, blank: m.blank,
              mono: m, fgIdx: attr & 15, bgIdx: (attr >> 4) & 15 };
   }
   const blinkBit = (attr & 0x80) !== 0;
@@ -815,6 +830,7 @@ function renderTubeCaption(view) {
   const rule = monoEraseRule();
   el.textContent = "80\u00d725 \u00b7 mode 7 \u00b7 MDA monochrome \u00b7 decoded, not desaturated " +
     "\u00b7 " + (view.phosphor === "green" ? "green phosphor" : "gray phosphor") +
+    " \u00b7 3 levels measured on the VM: black / mid / bright" +
     " \u00b7 erase " + hex2(d.bBody) + (rule === "proposed" ? " (proposed rule)" : " (as built)");
 }
 
@@ -936,8 +952,8 @@ function monoReport(t, erase) {
   /* A bright body is a legitimate thing to want -- it is what MS-DOS Edit does on
      MDA -- so when a theme fails ONLY because of the erase byte, say exactly that
      and point at the toggle rather than leaving a bare "not mono-legal". Warnings
-     (surfaces collapsing onto one appearance) do not disqualify the claim: mono has
-     seven appearances for five surfaces, so some sharing is inherent. */
+     (surfaces collapsing onto one appearance) do not disqualify the claim: mono has five reachable
+     ink/field appearances for five surfaces, so some sharing is inherent. */
   const bads = notes.filter(n => n.level === "bad");
   if (bads.length && bads.every(n => /erase byte/.test(n.text)) &&
       ((t.body[1] & 15) === 7) && rule !== "proposed")
@@ -1018,9 +1034,8 @@ function renderChecks() {
   const rep = monoReport(theme, rule);
   if (rep.legal && !rep.notes.length)
     out.push('<li class="ok"><strong>Mono-legal and distinct</strong> &mdash; every byte decodes to a '
-      + 'documented MDA appearance and no two surfaces collapse onto each other. Still confirm on the '
-      + 'MDA VM before ticking <strong>MDA</strong>: the 1/3 luminance level is monitor-dependent and '
-      + 'on some monitors reads as plain black.</li>');
+      + 'documented MDA appearance and no two surfaces collapse onto each other. The three levels are '
+      + 'measured on the project\'s mono VM, so this verdict is taken on what that target paints.</li>');
   else if (rep.legal)
     out.push('<li class="ok"><strong>Mono-legal</strong> &mdash; nothing broken, but see the warnings below.</li>');
   else
@@ -1060,13 +1075,21 @@ function renderPaletteRef() {
      bright body, and mono renders it white on BLACK -- the field only lights when
      foreground RGB is 000. Seeing it in the table is how that trap gets learned. */
   const codes = [0x00, 0x01, 0x07, 0x08, 0x09, 0x0f, 0x70, 0x71, 0x77, 0x78, 0x79, 0x7f, 0xf0, 0xf8];
-  const seen = new Set();
+  const seen = new Map();
   const rows = [];
   for (const c of codes) {
     const m = mdaDecode(c, view.phosphor);
     const key = m.name + m.fgL + m.bgL;
-    if (seen.has(key)) continue;
-    seen.add(key);
+    if (seen.has(key)) {
+      /* Do NOT skip it: $F0/$F8 collapsing onto $70/$78 IS the finding. A table that
+         quietly drops them hides the one fact that kills the blink-disable plan. */
+      rows.push('<tr><td class="hex">$' + c.toString(16).toUpperCase().padStart(2, "0") + "</td>" +
+        '<td><span class="chip" style="background:' + m.bg + ";color:" + m.fg + '">Aa</span></td>' +
+        "<td>\u2261 " + hex2(seen.get(key)) + " \u2014 bit 7 only blinks, it brightens nothing</td>" +
+        "<td class=\"muted\">" + m.fgLevel + " on " + m.bgLevel + "</td></tr>");
+      continue;
+    }
+    seen.set(key, c);
     rows.push('<tr><td class="hex">$' + c.toString(16).toUpperCase().padStart(2, "0") + "</td>" +
       '<td><span class="chip" style="background:' + m.bg + ";color:" + m.fg + '">Aa</span></td>' +
       "<td>" + m.name + "</td><td class=\"muted\">" + m.fgLevel + " on " + m.bgLevel + "</td></tr>");
@@ -1074,13 +1097,16 @@ function renderPaletteRef() {
   document.getElementById("paltitle").textContent = "MDA decoding reference";
   document.getElementById("palhelp").innerHTML =
     "Mono has no palette. An attribute byte decodes to one of these appearances, and most of the " +
-    "256 codes collapse onto the same one: only <strong>seven</strong> foreground/background luminance " +
-    "pairs are reachable at all. The four IBM documents are Non-Display, Underline, white-on-black and " +
-    "Reverse Video &mdash; so <strong>reverse is a value ($70), not a bit</strong>. IBM's claim that the " +
-    "other 240 codes give white-on-white is false on hardware: they give white on black, and underline " +
-    "fires whenever the foreground RGB is 001 whatever the field. The 1/3 level is monitor-dependent " +
-    "and on some monitors is indistinguishable from black &mdash; which matters, because $78 is the only " +
-    "dim mono has.";
+    "256 codes collapse onto the same one: only <strong>five</strong> foreground/background level pairs " +
+    "are reachable at all, on <strong>three</strong> measured levels &mdash; black, mid " +
+    "<code>rgb(11,188,43)</code> and bright <code>rgb(57,255,96)</code>. The four IBM documents are " +
+    "Non-Display, Underline, white-on-black and Reverse Video &mdash; so <strong>reverse is a value " +
+    "($70), not a bit</strong>. IBM's claim that the other 240 codes give white-on-white is false on " +
+    "hardware: they give ink on black, and underline fires whenever the foreground RGB is 001 whatever " +
+    "the field. <strong>Measured, and it corrects the write-ups:</strong> the lit field has ONE level " +
+    "($70 and $F0 are pixel-identical), the intensity bit gives a real <em>bright ink</em> on a black " +
+    "field ($0F, 44% above $07), and $78 is mid ink on the field &mdash; there is no 1/3 level. Bit 7 " +
+    "blinks and brightens nothing, so it is never worth emitting.";
   pr.innerHTML = "<tr><th>attr</th><th>on screen</th><th>appearance</th><th>levels</th></tr>" + rows.join("");
 }
 
