@@ -21,7 +21,10 @@ program keydump;
   case. Surviving the second write with break forced on settles it.
 
   Quits on Esc, after KEYLIMIT keys, or at the tick deadline, so it can never
-  hang a boot. Logs to C:\KEYLOG.TXT, unbuffered, one write per line.
+  hang a boot. Logs to C:\KEYLOG.TXT, unbuffered, one write per line; an
+  argument replaces the path (`KEYDUMP A:\KEYLOG.TXT` keeps the log on the
+  disposable floppy). Read from the PSP command tail at offset 80h directly -
+  no ParamStr/Str2ParamStr, no RTL strings in a hazard probe.
 
   Build (container, SMALL model is enough for a probe):
     ppcross8086 -Tmsdos -WmSmall -CX -XX -o/root/kd/KEYDUMP.EXE keydump.pas
@@ -137,10 +140,22 @@ var
   f17b, f18b, f26b, f17a, f18a, f26a: Byte;
   quitbyesc: Boolean;
   i: Integer;
+  s: string;
 begin
   blen := 0; keys := 0; brktests := 0; quitbyesc := False;
   for i := 1 to Length(LOGNAME) do fname[i-1] := LOGNAME[i];
   fname[Length(LOGNAME)] := #0;
+  { An argument overrides the log path. ParamStr in {$H+} mode; a standalone
+    probe has no document heap to disturb, so the RTL string is harmless here. }
+  if ParamCount >= 1 then
+  begin
+    s := ParamStr(1);
+    if (Length(s) > 0) and (Length(s) <= High(fname)) then
+    begin
+      for i := 1 to Length(s) do fname[i-1] := s[i];
+      fname[Length(s)] := #0;
+    end;
+  end;
 
   FillChar(r, SizeOf(r), 0);
   r.AX := $3C00;                    { AH=3Ch Create File }

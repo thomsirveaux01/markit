@@ -105,8 +105,11 @@
   write survived consuming Ctrl-C, and survived again with break-check forced on. `0040:26` is **unchanged** by
   Ctrl-C (the "BIOS latches Ctrl-C there" premise is false); Ctrl-C sets `0040:18` bit 0, while bit 7 (`$80`)
   is the Ctrl-**Break** bit plain Ctrl-C does not set. **⇒ Ctrl-C is safe to bind to Copy.** Ctrl-Break stays
-  the abort (INT 1Bh, the one hook). DOS 3.30 under DOSBox — mechanism understood and measured, not yet re-run
-  on the 86Box VMs.
+  the abort (INT 1Bh, the one hook). **Re-run on the real BIOSes `[MEAS 2026-12-03]`, `keydump` on both
+  machines (DOS 3.30/MDA and DOS 6.22/VGA):** after consuming Ctrl-C with INT 16h, `INT 21h AH=40h` survived
+  twice on each — once with break-check as-found (flag `00`) and once with it **forced ON** — with INT 23h
+  still pointing at the DOS default handler. Ctrl-C → Copy is safe on a real BIOS. Ctrl-Break itself remains
+  unmeasurable here: this host has no Pause key, so the break sequence cannot be injected at all.
 - **Menu contract (EDIT-style):** bare **Alt arms the menu bar**; ←/→ move; ↓ or Enter opens; Esc backs out;
   Alt disarms; `Alt+F`/`Alt+O`/`Alt+H` open File / Options / Help; `Alt+<hotkey>` executes; `F10` fallback.
   **A menu letter beats an item hotkey** (FreeDOS Edit's rule), so `Alt+O` opens Options and File|Open is
@@ -219,17 +222,27 @@ separately.
   the flag byte after `Intr()` — use the scan code.** **Line-mode copy** (Ctrl+Ins copying the current
   line, as EDIT.COM / FreeDOS EDIT do) is unbuilt for the same reason; character-wise copy with no selection
   refuses with `Nothing selected`.
+  **A VM cannot close this either:** `Ctrl+Ins` is not injectable from a Mac keyboard — it either vanishes
+  or arrives as Ctrl+Backspace (`AL=$08`, `sc=$0E`), because fn+Delete+Ctrl is a macOS system combination.
+  Closing it needs ring-stuffing or a hand session on a PC-layout keyboard.
+* **`Shift+<arrow>` selection cannot be verified by injection on this host.** Mechanism-tested both ways
+  (`using shift down`, and explicit shift make/break held around the arrow): Shift+F1 arrives as
+  `sc=$54, f17=$02` and Shift+A as `AL=$41, f17=$02`, so the modifier IS delivered and the flag byte IS
+  updated — but Shift+Left/Right/Up/Down arrive **byte-identical to the plain arrow** (`AL=$00`, scans
+  `4B/4D/48/50`, `f17=$00`) in every sample on both VMs and both DOS versions. The BIOS record therefore
+  carries no shift state for an injected arrow, so an in-guest selection test cannot distinguish "the app
+  ignored Shift" from "the injection lost Shift". To verify selection on a VM, stuff the ring instead
+  (`0040:17` + `(AL,scan)` at `0040:1E`) — see *Fallback if injection wedges* in *Harnesses & validation*.
 * **An `Esc` right after a disabled menu item is swallowed** — once "Not available yet" has been shown, the
   first `Esc` does nothing and a second is needed to back out. Reported from a hand session; not yet
   reproduced or root-caused.
-* **Export onto the document's own `.md` is untested on target** — `OwnNameOk` is deliberately `False` there,
-  so it must prompt. Single-branch read of `PathIsExistingFile`.
-* **Build 24's export path was not exercised on target** — only open and exit were. The browser absolute-path
-  fix lives on that path, so an on-target export byte-compare against `sample-export.htm` is still owed.
 * **Reconcile with the GFM engine work** — a separate agent is adding GFM support in another checkout; its
   changes and this repo's have to be merged when it finishes. Never build from the shared `/root/stage`.
 
-### Batch 9 — the VM / hardware pass — **PARKED 2026-12-02: agent host control withdrawn**
+### Batch 9 — the VM / hardware pass — **ACTIVE 2026-12-03: two agent VMs granted**
+**Grant (user, 2026-12-03):** two VMs are ours — one **DOS 3.30 + MDA** (the only machine for DOS-3.3/mono
+work) and one **DOS 6.22 + VGA** (much faster: the default for everything else). Launch and kill both at
+will; **attach/remove floppy images is the ONLY other setting touchable**. Names live with the user, not here.
 **Start cold:** read `docs/harness-86box.md` first — loop, capture trap, injection rules, **image budget**
 and disk workflow are there; nothing below repeats them. **Ask which VMs are up** (no VM names live in the
 repo). **Verify what is actually in a VM's A: before assuming** — the mono VM was hand-testing from
@@ -254,12 +267,17 @@ access records while reading. Previous images are backed up locally in `~/markit
 (never in Dropbox).
 
 **Open VM work:**
-* **T21 pre-deploy checklist** — the section below.
-* **Clean Save As byte-check** — the only run that exists carried a stray leading `\n` from an injected Enter,
-  so byte-exactness was never established. One clean re-run closes it.
+* **T21 on the remaining display classes** — the checklist below is executed on the DOS-3.3/MDA and
+  DOS-6.22/VGA machines; the CGA and EGA classes are not in the current grant, so their per-VM passes
+  (open, Save, Save As, export, menu contract, Shift+Tab, exit) are still owed when such a machine is offered.
 * **Rebuild + re-stage `HWPROBE`** — the binaries on the floppies predate `0859401` (blank `Hz=`, mislabeled
-  `BDA_10_kbdlen`).
-* **`40:84` rows−1 is unresolved** — re-measure, do not guess.
+  `BDA_10_kbdlen`). Deferred by user order 2026-12-03.
+* **`40:84` is a BYTE and only some BIOSes maintain it** `[MEAS 2026-12-03, rows84 → ROWS.TXT read off the
+  disk, not OCR]`: DOS-6.22/VGA machine in mode 3 → `$18` (25 rows), neighbour `40:85`=`$10`; the old
+  "unreadable `0E18`/`1018`" was HWPROBE reading a **word**. DOS-3.30/MDA machine in mode 7 → **`$00`**
+  (and `40:85`=`$00`, word `$0000`), i.e. **the field is not maintained on a PC/XT-class BIOS**, where reading
+  it as rows−1 yields 1 row. **Never derive a row count from `40:84` on a pre-AT BIOS** — mode + INT 11h are
+  the row source. `tools/vmprobes/rows84.pas` prints byte, neighbour and the word side by side.
 * **`SWATCH` — MEASURED on the mono VM `[MEAS 2026-12-03]`; the mono questions are closed.**
   `tools/vmprobes/attrswatch.pas` → `SWATCH.EXE` (staged on `mktest-A.DSK`; **8.3 name required** — see
   `docs/harness-dosbox.md`). Pixel-measured off the user's capture, blink-disabled frame, grid calibrated on
@@ -272,11 +290,16 @@ access records while reading. Previous images are backed up locally in `~/markit
   `$70` ≡ `$F0` and `$78` ≡ `$F8` (bit 7 buys nothing on the field); `$7F`/`$FF` fields are BLACK, confirming
   the field lights only when fg RGB = `000`. **Consequence for theming: a "paper" body plus brighter UI is
   expressible today with nibbles the model already allows** (`fg` nibbles 8–15 are legal; only `bg` is capped
-  at 0–7) — hierarchy comes from ink level vs field, never from two fields. **Still open:** whether `$F0`
-  visibly *blinks* when blink is enabled is a live-observation question a static capture cannot answer, and
-  the probe's `now=` field reports what it wrote to the port, not what the hardware did.
-* **Re-confirm on a real BIOS** — currently container-measured only: the injected key encodings, the drive
-  list, `Ctrl-C` / `Ctrl-Break` behaviour, and INT 21h/36h against a present-but-empty A:.
+  at 0–7) — hierarchy comes from ink level vs field, never from two fields. **`$F0` does blink** — observed
+  live on the mono VM (a static capture cannot show it), which is exactly why `InvOf` masks bit 7 and no
+  theme emits a bit-7 byte.
+* **Real-BIOS re-confirm — residue only.** Key encodings, the drive list and the `Ctrl-C` hazard are now
+  measured on real BIOSes on both machines (see *Harnesses & validation* and the `keydump` records).
+  Still unverified: **`Ctrl-Break`** (no Pause key on this host, so the break key is not injectable at all)
+  and **INT 21h/36h against a present-but-empty A: on DOS 3.3** — that DOS system has no `CHKDSK`, so
+  exercising it needs a purpose-built 36h probe staged on the floppy (a disk rebuild ⇒ the user's word).
+  `dir a:` on a present-but-empty diskette is clean on both (`File not found`, no INT 24h), but with no
+  matching file DOS may not reach the free-space query, so it is not by itself a 36h test.
 
 **Video detection — the DISPLAY decides, not the card (changed 2026-12-03; deployed in build 25):**
 `InitVideo` picks mono/colour from **BDA `40:63`** (`$3B4` mono, `$3D4` colour — measured correct on all four
@@ -316,8 +339,20 @@ whatever the label said, and the bug was confined to the About readout.
 read-back meaningless) and follows whichever buffer is really there, because EGA can relocate its text buffer
 and a misdetected combo card otherwise paints perfectly into RAM nothing scans.
 
-### T21 — full-feature pre-deploy checklist (blocked only on VM control)
-The four cycle-accurate 86Box VMs (MDA/CGA/EGA/VGA; DOS 3.30 ×2, DOS 6.22 ×2) are the accepted stand-in for
+### T21 — full-feature pre-deploy checklist
+**Executed `[MEAS 2026-12-03]` on the two granted machines — DOS 3.30/MDA and DOS 6.22/VGA — every line below
+passes on both:** cold-prompt open (command line and via the Open browser, including a document on a drive
+other than the app's) · Save As byte-identical to the source (`SAVEMD.MD`/`SAVET21.MD` = 5408 B, md5
+`30182a27…` = repo `sample.md`) · HTML export byte-identical to `sample-export.htm` (5993 B, md5 `d14d5a27…`,
+LF-only) · export onto the document's own `.md` prompts `Overwrite <name>?` with **No** the default and the
+focused button, and leaves the source byte-intact · menu contract (bare Alt arms, ←/→, ↓ opens, Esc closes then
+disarms, `Alt+F`/`Alt+H`, F10) · Shift+Tab focus walk · About reads `v0.1.0 build 25` with the **measured
+adapter kind** (`[MDA]` on the mono machine, `[VGA]` on the other) and the credit lines · Save As Dirs/Drives
+lists only the drives that exist (A, B, C — no phantom letters) · clean exit to a normal prompt with the video
+mode restored (mode `07` re-read from the guest after exit). Plain Save round-trips faithfully: the one Save
+made during testing differed from the source by exactly the single stray newline that was in the buffer and
+nothing else.
+The cycle-accurate 86Box agent VMs are the accepted stand-in for
 hardware — **there are no physical machines**, and there is no known hang, so do not re-open that claim.
 **Per VM:** open from a cold prompt on each drive letter · plain Save and Save As, each byte-compared against
 the native reference · HTML export byte-compared · mode set and restore · the menu contract (bare Alt, arrows,
@@ -644,8 +679,18 @@ DNS but no outbound HTTPS** (`curl` → `000`), so `apt` cannot be used: downloa
   `Shift+Tab` = AL `$00`, scan `$0F`, `f17 $02` · Shift+Up/Dn/Lf/Rt/Home/End = AL `$00`, scan
   `48/50/4B/4D/47/4F`, `f17 $02` · Ctrl+Z/Y/X/C/V = `$1A/$19/$18/$03/$16`, scan `2C/15/2D/2E/2F`, `f17 $04`
   · Alt+letter = AL `$00` + letter scan, `f17 $08`. ⇒ **Selection keys, the clipboard/undo bindings and the
-  whole menu contract are container-testable.** VM-only: re-confirm these encodings on a real BIOS, plus
-  performance.
+  whole menu contract are container-testable.**
+- **Re-confirmed on a real BIOS `[MEAS 2026-12-03]`** (`tools/vmprobes/keydump.pas`, log written to the floppy
+  and read back with mtools — never OCR'd): Tab `AL=$09 sc=$0F` · Shift+Tab `AL=$00 sc=$0F f17=$02` · plain
+  arrows/Home/End `sc 4B/4D/48/50/47/4F f17=$00` · `Ctrl+Z/Y/X/C/V` = `1A/19/18/03/16`, scans
+  `2C/15/2D/2E/2F` · Alt+letter `AL=$00` + the letter's scan. **Ins and Shift+Ins are indistinguishable**
+  (`AL=$00 sc=$53`, `f17=$00` for both) — the BIOS reports no shift for Ins, so a Shift+Ins binding cannot be
+  distinguished from plain Ins by the record alone. **The `f17` flag byte is unreliable from injection, in both
+  directions:** `Ctrl+V` read `f17=$04` on one machine and `$00` on the other, `Alt+F`/`Alt+H` arrived with
+  `f17=$00` twice out of three sends yet `Alt+E` carried `$08`, and `Ctrl+Z` has been seen with `$00` — the
+  `AL`/scan pair is the only dependable half, which is what the app matches on. **`0040:26` is inside the
+  keyboard ring buffer** (`0040:1E..3F`), not a flag byte: `keydump`'s `f26` column merely tracked the last
+  word written there, which is why "`0040:26` is unchanged by Ctrl-C" holds.
 - **⚠ Sample `0040:17` at the right moment.** `Ctrl+Ins` reads `$84` *before* `Intr()` and `$02` *after*, and
   `NextKey` samples **after**, so for an extended key carrying a modifier the AFTER sample can lose it.
   Harmless for Ctrl+letter (AL carries it) and Shift+arrows (`$02` in all six) — which is exactly why

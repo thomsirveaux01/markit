@@ -114,6 +114,7 @@ case "$mode" in
         # A '#' or '%' case pattern is a comment/glob hazard in bash, so neither
         # is offered here rather than half-working.
         ":") echo "!41";; "_") echo "!27";; "?") echo "!44";; "\"") echo "!39";;
+        ">") echo "!47";; "<") echo "!43";; "!") echo "!18";;
         *) echo "";;
       esac }
     n=${#text}

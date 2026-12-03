@@ -68,13 +68,27 @@ immediately before a deploy**.
    double-delivered once (`saved1.md` arrived as `saved1.mded1.md`), so read the field back on screen before
    submitting anything that writes a file.
 
+   **Three keys this host cannot inject as themselves** (`keydump` records, both VMs, both DOS versions):
+   **`Shift+<arrow>`** arrives byte-identical to the plain arrow (`AL=$00`, scan `4B/4D/48/50`, `f17=$00`) by
+   both routes — `key code … using shift down` **and** an explicit shift make/break held around the arrow —
+   while Shift+F1 (`sc=$54`) and Shift+A (`AL=$41`) arrive correct with `f17=$02`, so the modifier path works
+   generally and only the arrow case is lost: **selection is unverifiable by injection.**
+   **`Ctrl+Ins`** vanishes or arrives as Ctrl+Backspace (`$08`/`$0E`) — fn+Delete+Ctrl is a macOS system
+   combination. **`Ctrl-Break`** needs a Pause key this keyboard has not got. Anything needing those three
+   goes through the guest-side ring stuff (`0040:17` + `(AL,scan)` at `0040:1E`, bump `0040:1C`) or a hand
+   session. **And do not trust `f17` from injection at all:** `Ctrl+V` read `$04` on one machine and `$00` on
+   the other, and two of three `Alt+letter` sends arrived with `f17=$00` — match on `AL`/scan.
+
    **Key codes (`tools/vmprobes/ty.sh`):** `a`=0 `b`=11 `c`=8 `d`=2 `e`=14 `f`=3 `g`=5 `h`=4 `i`=34 `j`=38
    `k`=40 `l`=37 `m`=46 `n`=45 `o`=31 `p`=35 `q`=12 `r`=15 `s`=1 `t`=17 `u`=32 `v`=9 `w`=13 `x`=7 `y`=16
    `z`=**6**; `0`=29 `1`=18 `2`=19 `3`=20 `4`=21 `5`=23 `6`=22 `7`=26 `8`=28 `9`=25; `space`=49 `.`=47
    `,`=43 `/`=44 `-`=27 `=`=24 `;`=41 (so `:` = 41+shift) `'`=39 `[`=21 `]`=**30** (so Ctrl-] = 30+ctrl)
-   `\`=42 `` ` ``=50 `tab`=48 `enter`=36. Uppercase and `: _ ? "` = base code **using shift down**.
+   `\`=42 `` ` ``=50 `tab`=48 `enter`=36. Uppercase and `: _ ? " > < !` = base code **using shift down** (`>`=47+shift, `!`=18+shift, `<`=43+shift).
    **A backslash cannot be a bash `case` pattern** (quoting is re-interpreted and it silently falls through
-   to "no key code") — compare with `[ "$1" = "$BS" ]` before the case.
+   to "no key code") — compare with `[ "$1" = "$BS" ]` before the case. `ty.sh` **aborts before posting
+   anything** when a character has no mapping (`>` `!` `<` were missing until 2026-12-03): the symptom is a
+   burst that typed nothing at all and looks exactly like lost keystrokes, so `DRY=1` first on any command line
+   with punctuation you have not sent before.
    Helpers: `tools/vmprobes/ty.sh <vmpid> ks|kc|ksbulk|ctrlz|ctrlq <delay> <text> enter|noenter`
    (`DRY=1` generates the AppleScript and exits without touching the keyboard — use it to catch a mapping bug
    instead of corrupting a prompt) and `tools/vmprobes/cap.sh <vmpid> <name>`.
@@ -109,7 +123,18 @@ immediately before a deploy**.
    on any adapter, where direct framebuffer writes are invisible.
 7. **Timing (upper bounds to poll in 10 s increments, never a licence to sleep):** relaunch → prompt ~30 s;
    **app from floppy ~14 s** (don't screenshot before ~12 s or you'll conclude it hung); a `/B` bench run
-   ~60 s.
+   ~60 s. **The first painted frame is the pre-load screen — empty body, notch reading `Untitled`** — because
+   `RenderAll` runs before the command-line `LoadFile`. Judge an open only from the status row
+   (`Loaded 5408B 130L`) or the notch after the load lands; a frame showing `Untitled` is not a failed open.
+
+8. **Enter is routinely swallowed in the moment after a menu item runs or a dialog opens** — on the mono VM two
+   consecutive Enters accepting the export browser were both lost and the third worked. **Never fire-and-forget
+   an accept:** send it, capture, and if the dialog is still there send it again (a verify loop closes it). A
+   whole burst can also be lost even when it began with `set frontmost` — so **verify state after every burst,
+   not just before it**.
+   **⛔ Never answer a dialog you have not read.** `Save changes?` defaults to **Yes** (only `Overwrite …?`
+   defaults to No), and one blind Enter on it saved a stray-newline buffer straight over the pristine
+   `SAMPLE.MD` fixture on the test floppy. Read the dialog, then answer it.
 
 ## Image budget: the engine caps a request at 64 images
 
@@ -169,13 +194,26 @@ breaks any VM that has it mounted by path** — re-pointing is the user's job in
 **Identify a test floppy by volume label and `MARKIT.EXE` size, never by About** — `APP_BUILD` increments
 only on a deploy, so several different binaries all report the same build number. Bump `APP_BUILD` on
 request if hand-testing needs an unambiguous About string; never silently.
-- **⛔ The floppy image CANNOT be hot-swapped while its VM runs** (86Box caches the directory at open).
-  **Before writing any image, check nothing holds it: `lsof -c 86Box` names the `.DSK` each running VM has
-  open** — it also reveals what is really in a VM's A: (one VM was found hand-testing from `markit35.DSK`
-  while its "own" mktest disk sat unused, so never assume a VM↔disk pairing).
-  **User-confirmed workflow: `kill -9` the VM → rewrite the image → start the VM**, and it picks the changes
-  up automatically. That is how files and instructions get into a test system, and how guest writes
-  (`KEYRATE`'s `KR.TXT`) get back out. Never `mcopy` into an image a VM has open, including the deploy image.
+- **A DIFFERENT floppy image CAN be attached while the VM runs** `[MEAS 2026-12-03]`: Media → Floppy 1 →
+  *Existing image…*, pick the file, and the running guest reads the new disk immediately (`dir a:` showed
+  the new label, serial and files with no reboot). What must NOT happen is **rewriting an image file in
+  place while a VM holds it** — that is the stale-directory-cache failure the old "cannot hot-swap" rule
+  conflated with attaching. **Before writing any image, check nothing holds it: `lsof -c 86Box` names the
+  `.DSK` each running VM has open** — it also reveals what is really in a VM's A: (one VM was found
+  hand-testing from `markit35.DSK` while its "own" mktest disk sat unused, so never assume a VM↔disk
+  pairing), and it is how an attach is confirmed (the fd path changes). The **`kill -9` → rewrite → start**
+  workflow stays as the recipe for *rewrites* of an image file, and as the fallback if an attach misbehaves.
+  Never `mcopy` into an image a VM has open, including the deploy image.
+- **Scripting the attach (86Box 6.0):** the **Media** menu-bar item is native and AX-visible
+  (`get name of every menu bar item of menu bar 1` lists it) but its items expose **no position/size**, so
+  click it from an OCR bounding box of the menu-bar strip (`screencapture -x -R0,0,<W>,40`, px ÷ 2 = points;
+  a scratchpad `ocrbox` + CGEvent `clicker` pair). The sub-popup below it is Qt-drawn and **invisible to AX**,
+  so navigate it with the **keyboard, not the mouse**: with Media open, `↓` selects *Floppy 1*, `→` opens its
+  submenu, and only then click the submenu row by OCR coordinates — **clicking the parent row dismisses the
+  whole menu** (measured). The native **Open** panel IS AX-able (it appears in `name of windows`): `keystroke "g`
+  using {command down, shift down}` → type the full image path → Enter → Enter. **Confirm with `lsof -p <vmpid>`
+  and look for `disks/…`** — a `grep "\.DSK"` can find nothing because of lsof's column layout. Verified live on
+  three attaches across two VMs, including back-to-back swaps.
 - **A guest write changes the host image file**, so after a run its md5 no longer matches its siblings —
   expected, not corruption. Identify which image a VM used by **mtime**, then read it.
 - **`General failure reading drive A` / `Abort, Retry, Fail?` is usually the stale directory cache of a
@@ -203,8 +241,11 @@ request if hand-testing needs an unambiguous About string; never silently.
   `BX ≠ 0` ⇒ VGA-class** — mono/CGA/EGA echo the call back unchanged (IRET stub, so `AL` still reads `1A00`).
 * **Not yet measured:** the `IBM RUNTIME CONFIG` @ `F000:AA55` signature `EgaVgaRom` relies on — `HWPROBE`
   never reads it. Measure it before rewriting either adapter test.
-* `BDA 40:84` (rows−1) read `0000` on both DOS 3.3 machines and something unreadable (`0E18`/`1018`?) on the
-  DOS 6.22 pair — **unresolved: re-measure, do not record it.**
+* `BDA 40:84` is a **BYTE**, and only some BIOSes maintain it: the DOS 6.22 pair reads `$18` (25 rows, with
+  `40:85`=`$10` — the old "`0E18`/`1018`" was HWPROBE reading a **word**), while the DOS 3.3 machines read
+  `$00`, so on a PC/XT-class BIOS it is dead space and reads as "1 row". `ROWS84.EXE` prints byte/neighbour/word
+  side by side. Read the answer off a redirected file, not off the screen: OCR flipped `$00`/`$08` between two
+  captures of the same frame.
 * The `HWPROBE.EXE` on the four floppies predates the `0859401` fix: blank `Hz=` (the LongInt overflow) and
   the old field name `BDA_10_kbdlen`. The tick counts are still valid; rebuild and re-stage for Hz.
 
