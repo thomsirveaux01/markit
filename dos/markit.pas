@@ -59,10 +59,18 @@ const
   G_H   = $C4; G_V  = $B3;
   G_LT  = $C3; G_RT = $B4;
   G_BLK = $FF;
-  { EDIT scrollbar look: trapezoid arrows, crosshatch track, solid block thumb.
-    CP437: $1E/$1F are the up/down triangles, $11/$10 the left/right; $0F is a sun. }
+  { Arrows. CP437: $1E/$1F are the up/down TRIANGLES, $11/$10 the left/right ones.
+    (These are OUR choice, not EDIT's -- see G_TRACK below for what EDIT actually
+    draws, and note it uses the thin $18/$19/$1A/$1B arrows instead.) }
   G_UP  = $1E; G_DN = $1F; G_LF = $11; G_RR = $10;
-  G_TRACK = $B2; G_THUMB = $DB;
+  { Track = $B0 LIGHT SHADING (the sparse half-filled checkerboard), MEASURED off
+    EDIT.COM reading its video RAM, not guessed from a screenshot: EDIT's bar column
+    is $B0 with the bar's normal attr, and its thumb is a single SPACE carrying the
+    INVERTED attr -- so the thumb is a solid cell punched out of the dither, exactly
+    one row (or one column) wide, marking position rather than extent.
+    $B2 DARK SHADING was here first and is far too dense to read as a recessed track.
+    There is deliberately no G_THUMB glyph: the thumb is a SPACE + inverse attr. }
+  G_TRACK = $B0;
 
   { Synthetic key records from NextKey itself: they must be values INT 16h can
     never return, or a real key collides ($0F arrived as Shift+Tab). }
@@ -849,7 +857,8 @@ end;
   consecutive ones do. A false negative here would refuse to start on real CGA,
   which is worse than the bug it guards. }
 function BufferVisible(mono: Boolean): Boolean;
-const Probe = $07DB;   { G_THUMB on $07: char in the low byte, attr in the high }
+const Probe = $07DB;   { two DISTINCT bytes: char in the low byte, attr in the high.
+                          Arbitrary on purpose -- it only has to differ from a blank. }
 var saved, w: Word; i: Integer;
 begin
   Result := False;
@@ -3403,9 +3412,7 @@ end;
 
 procedure DrawVScrollBar;
 var
-  r, i: Integer;
-  visH, trackH, total: Integer;
-  thumbTop, thumbLen: Integer;
+  r, visH, trackH, total, thumbTop: Integer;
 begin
   { EDIT puts the up/down arrows ON the first and last text rows of the scrollbar
     column -- they used to sit on the border rows, and the bottom one no longer
@@ -3415,31 +3422,28 @@ begin
   visH  := EDIT_BOTTOM - EDIT_TOP + 1;
   trackH := EDIT_BOTTOM - EDIT_TOP - 1;
   total := Length(Lines);
+  { The thumb is ONE CELL marking POSITION, not a bar whose length encodes the
+    visible fraction -- measured off EDIT.COM's video RAM, where the thumb is a single
+    space carrying the inverse attribute, sitting at the head of the track when the
+    document is at its start. It reads as a solid cell punched out of the dither, and
+    it is the reason the $B0 track finally has something to stand out AGAINST.
+    Mapping: the scroll offset spread across the trackH-1 slots a 1-cell thumb can
+    occupy. Content that fits leaves it at the head, same as EDIT on an empty file. }
   thumbTop := 0;
-  thumbLen := trackH;                 { content fits: full-height thumb }
-  if total > visH then
-  begin
-    thumbLen := trackH * visH div total;
-    if thumbLen < 1 then thumbLen := 1;
-    thumbTop := VScroll * (trackH - thumbLen) div (total - visH);
-  end;
+  if (total > visH) and (trackH > 1) then
+    thumbTop := VScroll * (trackH - 1) div (total - visH);
+  if thumbTop > trackH - 1 then thumbTop := trackH - 1;  { clamp: VScroll is trusted, not assumed }
   PutCell(VSCROLL_COL, EDIT_TOP, G_UP, aBody);
   PutCell(VSCROLL_COL, EDIT_BOTTOM, G_DN, aBody);
   for r := EDIT_TOP+1 to EDIT_BOTTOM-1 do
-  begin
-    i := r - (EDIT_TOP+1);
-    if (i >= thumbTop) and (i < thumbTop+thumbLen) then
-      PutCell(VSCROLL_COL, r, G_THUMB, aBody)
-    else
-      PutCell(VSCROLL_COL, r, G_TRACK, aBody);
-  end;
+    PutCell(VSCROLL_COL, r, G_TRACK, aBody);
+  if trackH > 0 then
+    PutCell(VSCROLL_COL, EDIT_TOP + 1 + thumbTop, 32, iBody);
 end;
 
 procedure DrawHScrollBar;
 var
-  c, i: Integer;
-  visW, trackW, total: Integer;
-  thumbLeft, thumbLen: Integer;
+  c, visW, trackW, total, thumbLeft: Integer;
 begin
   { Measured off EDIT: this row carries a vertical bar at BOTH ends (col 1 and the
     scrollbar column -- EDIT's right bar is how the scrollbar column terminates), the
@@ -3453,22 +3457,16 @@ begin
   visW   := EDIT_RIGHT - EDIT_LEFT + 1;
   trackW := FRAME_RCOL - 3;   { cols 3 .. FRAME_RCOL-1, inside the arrows }
   total := MaxLineLen;   { cached; was an O(document) scan every frame }
+  { One-cell position thumb, same as DrawVScrollBar above: the thumb is a SPACE with
+    the inverse attr, not a bar whose length encodes the visible fraction. }
   thumbLeft := 0;
-  thumbLen := trackW;                   { content fits: full-width thumb }
-  if total > visW then
-  begin
-    thumbLen := trackW * visW div total;
-    if thumbLen < 1 then thumbLen := 1;
-    thumbLeft := HScroll * (trackW - thumbLen) div (total - visW);
-  end;
+  if (total > visW) and (trackW > 1) then
+    thumbLeft := HScroll * (trackW - 1) div (total - visW);
+  if thumbLeft > trackW - 1 then thumbLeft := trackW - 1;  { clamp: HScroll is trusted, not assumed }
   for c := 3 to FRAME_RCOL-1 do
-  begin
-    i := c - 3;
-    if (i >= thumbLeft) and (i < thumbLeft+thumbLen) then
-      PutCell(c, HSCROLL_ROW, G_THUMB, aBody)
-    else
-      PutCell(c, HSCROLL_ROW, G_TRACK, aBody);
-  end;
+    PutCell(c, HSCROLL_ROW, G_TRACK, aBody);
+  if trackW > 0 then
+    PutCell(3 + thumbLeft, HSCROLL_ROW, 32, iBody);
 end;
 
 function PadLeft(const s: string; len: Integer): string;

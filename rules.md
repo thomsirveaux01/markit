@@ -441,6 +441,13 @@ the native reference · HTML export byte-compared · mode set and restore · the
   the highlight we actually want. This makes "nothing ever blinks" **structural** rather than table discipline,
   and it is a no-op for every ink nibble `$07` or below, so no earlier theme moves. Any future surface that
   wants bright ink must go through `InvOf`, not hand-derive its inverse.
+* **Scrollbars copy EDIT's bar, measured off `EDIT.COM`'s video RAM: the thumb has no glyph.** Track =
+  `$B0` LIGHT SHADING in the surface's normal attr (`aBody`); thumb = **one space carrying the inverse attr**
+  (`iBody`), one row / one column, marking **position** rather than extent — `scroll × (track−1) ÷
+  (total − visible)`, clamped inside the arrows, at the track head when the content fits (as EDIT is on an
+  empty file). No proportional-length thumb and no `G_THUMB` constant; our arrows stay the solid triangles
+  `$1E/$1F/$11/$10`. Verified on the attribute plane at head, tail and mid-scroll (Blue: track `$17`,
+  thumb `$71`): cell-for-cell identical to EDIT's bar geometry, arrows and corner cells included.
 * **Table invariants, both from the attribute layout the four adapters share:** every `bg` nibble stays 0–7 so
   **bit 7 is never set and nothing blinks** on CGA/EGA/VGA (no blink-disable needed anywhere), and no theme may
   emit a byte whose **foreground RGB is `001`** — that is the underline case.

@@ -483,6 +483,15 @@ needs nothing from EDIT.
 
 **Always verify the starting state with `End` + column, never by looking at the line.**
 
+**EDIT's scrollbar, read out of its video RAM at `0xB800`** (`dos622-test`, 2026-12-03, on a 200-line ×
+248-column file so both bars are live). **Page indices, 0-based.** Vertical, col 79: row 1 `$BF` `$17` ·
+row 2 `$18` `$70` ↑ · row 3 **space `$07` = the thumb, ONE cell** · rows 4–21 `$B0` `$70` = track · row 22
+`$19` `$70` ↓ · row 23 `$B3` `$17`. Horizontal, row 23: col 0 `$B3` `$17` · col 1 `$1B` `$70` ← · col 2
+**space `$07` = the thumb** · cols 3–77 `$B0` `$70` · col 78 `$1A` `$70` → · col 79 `$B3` `$17`. So the track
+is `$B0` LIGHT SHADING, the thumb is a **space carrying the inverted attribute** (there is no thumb glyph),
+one cell, marking position and not extent, sitting at the track head at document start — and EDIT's arrows
+are the **thin `$18/$19/$1A/$1B`**, not the solid triangles.
+
 ## Host and agent tooling
 - `run_python`'s sandbox is an in-memory filesystem with no host access: it **cannot run host compilers**
   (`subprocess` on `/opt/homebrew/bin/fpc` can never work). Text patching only — it structurally cannot
