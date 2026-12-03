@@ -220,20 +220,22 @@ repo). **Verify what is actually in a VM's A: before assuming** — the mono VM 
 `markit35.DSK`, not a mktest disk. `lsof -c 86Box` names the image each running VM holds, which is also the
 check that an image is closed before anything writes it.
 
-**On the test floppies right now:** `mktest-A.DSK` carries the **current WIP** (`MARKIT.EXE` **175,206 B**,
-md5 `65ed4416…`, `APP_BUILD` still **24** — tell a WIP build from the deployed one by its size and by
-`Options > Display`, which build 24 lacks) plus **`EGAID.EXE`** (**31,770 B**, md5 `f03818ae…` — video-adapter
-probe, one screen, reads only; **any EGAID from an earlier disk is the wrong-register build, its answers are
-worthless**) and a `README.TXT` hand-check sheet that is **regenerated at every staging** — a stale README on
-this disk has already misled a hand-test session. Image md5 `3a71ab5f…`, all 12 files md5-verified back out of
-it and **all four EXEs confirmed cluster-contiguous** (rebuilt fresh rather than overwritten — see the
-fragmentation warning in `docs/harness-dosbox.md`). `B`/`C`/`D` carry **build 22** (`MARKIT.EXE` 155,708 B,
-md5 `093b439d…` identical on all three) — boot and test without restaging. **Refreshing A: needs the user's
-word**, approved per build and never standing. `SEL.MD` (264 B, line 1 starts with a TAB) is on A: for
-selection work. **A guest test run can truncate a file on the disk** (`SAMPLE.MD` was found at 0 bytes); check
-the sizes back before handing a disk over. **Compare the files, never the image hash** — a DOS-mounted image
-drifts from its mtools-written md5 because DOS updates FAT/dir access records while reading. Previous images
-are backed up locally in `~/markit-floppy-backup/` (never in Dropbox).
+**A test floppy is a disposable artifact, not a record.** A refresh means: build `MARKIT.EXE` fresh from
+source, then rebuild the image from scratch — `dd` + `mkfs.fat` + `mcopy`, never overwrite in place, and
+**extract every existing file first**, because the fixtures with no entry in git (`ENT3.MD`, `BIG.MD`,
+`U2049.MD`, `SEL.MD`) exist only on the disk. Staging recipe and fragmentation warning:
+`docs/harness-dosbox.md`; manifest of what a staged disk holds: `docs/harness-86box.md`. **Refreshing A:
+needs the user's word**, approved per build and never standing.
+
+**What is on a disk is whatever the last staging put there — read the image, never an inventory.** This
+paragraph used to record sizes and md5s and was stale within one refresh. Two facts that do *not* expire:
+`EGAID.EXE` md5 `f03818ae…` is the correct-register probe, and **any EGAID from an earlier disk asked the BIOS
+the wrong question, so its answers are worthless**. `README.TXT` is a hand-check sheet **regenerated at every
+staging** — a stale README has already misled a session. **A guest test run can truncate a file on the disk**
+(`SAMPLE.MD` was found at 0 bytes); check the sizes back before handing a disk over. **Compare the files,
+never the image hash** — a DOS-mounted image drifts from its mtools-written md5 because DOS updates FAT/dir
+access records while reading. Previous images are backed up locally in `~/markit-floppy-backup/`
+(never in Dropbox).
 
 **Open VM work:**
 * **T21 pre-deploy checklist** — the section below.
