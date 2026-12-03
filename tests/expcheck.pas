@@ -270,14 +270,14 @@ var
   i, k: Integer;
   ok: Boolean;
 begin
-  Assign(RLog, 'EXPRESULT.TXT');
+  Assign(RLog, 'EXPLOG.TXT');
   Rewrite(RLog);
   WriteLn(RLog, 'EXPCHECK v1');
   for i := 0 to NFILES - 1 do
     for k := 0 to 1 do
     begin
-      ok := ExportOne(FNames[i], FTags[i] + '.' + FExt[k] + '.HTM', Flavors[k]);
-      if ok then WriteLn(RLog, 'OK ', FTags[i], '.', FExt[k], '.HTM');
+      ok := ExportOne(FNames[i], FTags[i] + FExt[k] + '.HTM', Flavors[k]);
+      if ok then WriteLn(RLog, 'OK ', FTags[i] + FExt[k] + '.HTM');
     end;
   WriteLn(RLog, 'EXPCHECK DONE');
   Close(RLog);
