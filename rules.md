@@ -170,21 +170,21 @@
 
 ## 🧭 Current state & MASTER TO-DO (2026-12-02)
 
-**Deployed: build 23** (`APP_BUILD`, `dos/markit.pas`), deployed 2026-12-02 to `markit35.DSK`. `APP_BUILD`
+**Deployed: build 24** (`APP_BUILD`, `dos/markit.pas`), deployed 2026-12-02 to `markit35.DSK`. `APP_BUILD`
 moves only on the user's explicit word.
 
-**Deployed binary: 180,374 B**, DGROUP `0x9780` = **38,784 B** (26,752 B headroom under the 64 KB segment
-limit), stack `0x2000`, against the 512 KB ceiling. Built **without `-O2 -Os`** — the flags are validated and
-belong in every build (see *Size levers*); the next deploy recovers **9,392 B**. Gates green on its source:
-conformance **652/652** with `-Cr -Co -Ci`, differential corpus **IDENTICAL** to golden, `undo_test`
-**109/109**, `ls_test` 61/61, `punct_test` OK; comparison-warning gate at zero, total warnings the 3
-deliberate `NEW`/`DISPOSE`-for-objects hints. Confirmed on target before deploying: About reads
-`v0.1.0 build 23`, cold-prompt open from `A:` with the document on `A:` and on `C:`, and an export
-**byte-identical to `sample-export.htm`**. The pre-deploy image is backed up at
-`~/markit-floppy-backup/markit35.DSK.pre-deploy-build22`.
+**Deployed binary: 171,822 B**, DGROUP `0x9868` = **39,016 B** (26,520 B headroom under the 64 KB segment
+limit), stack `0x2000`, against the 512 KB ceiling; built with the recipe in `docs/harness-dosbox.md` as
+written, `-O2 -Os -Xm` included — so a link map exists for this binary if a crash address ever needs
+symbolising. Gates green on its source: conformance **652/652** with `-Cr -Co -Ci`, differential corpus
+**IDENTICAL** to golden, `undo_test` **109/109**, `ls_test` 61/61, `punct_test` OK; comparison-warning gate
+at zero, total warnings the 3 deliberate `NEW`/`DISPOSE`-for-objects hints. Confirmed on target before
+deploying: About reads **`v0.1.0 build 24`** with the current credit lines, `A:\SAMPLE.MD` cold-opened from
+`AUTOEXEC.BAT` renders, and the app exits cleanly to `C:`. Image md5 `cb994f84…`; the `MARKIT.EXE` inside it
+round-trips byte-identical to the built binary and **A: was not written** during the boot pass. Pre-deploy
+image backed up at `~/markit-floppy-backup/markit35.DSK.pre-deploy-build23`.
 
-**Working tree is two fixes ahead of the deployed floppy** (Edit-menu chord labels, browser absolute
-paths): current build **181,214 B**, DGROUP `0x9798` = **38,808 B**. A deploy needs the user's explicit word.
+**Working tree == deployed floppy.** A deploy needs the user's explicit word.
 
 **Sizes do not add up linearly:** re-measure whole, never sum deltas. One item at a time, each approved
 separately.
@@ -204,6 +204,8 @@ separately.
   reproduced or root-caused.
 * **Export onto the document's own `.md` is untested on target** — `OwnNameOk` is deliberately `False` there,
   so it must prompt. Single-branch read of `PathIsExistingFile`.
+* **Build 24's export path was not exercised on target** — only open and exit were. The browser absolute-path
+  fix lives on that path, so an on-target export byte-compare against `sample-export.htm` is still owed.
 * **Reconcile with the GFM engine work** — a separate agent is adding GFM support in another checkout; its
   changes and this repo's have to be merged when it finishes. Never build from the shared `/root/stage`.
 
@@ -272,13 +274,11 @@ the native reference · HTML export byte-compared · mode set and restore · the
   area its own right edge. **The scrollbar-off geometry has never been cell-measured** — measure it first.
 * **T20 export progress** — one pass over a document that already fits conventional RAM, no measured slow
   phase: a progress bar is not justified.
-* **Size levers, measured 2026-12-02** (map-aggregated on the current build, 181,214 B / DGROUP 38,808 B);
-  none ordered yet. `-O2 -Os` = **−9,392 B EXE / +208 B DGROUP** (171,822 B / DGROUP 39,016 B, 26,520 B
-  headroom), re-measured both arms on the current source; **validated and ready — the deployed build does not
-  carry them**, so shipping them is a deploy decision. `RunBench`
+* **Size levers, measured 2026-12-02** (map-aggregated on the deployed build, 171,822 B / DGROUP 39,016 B);
+  none ordered yet. `RunBench`
   (the `/B` startup benchmark, dev-only) = **−705 B EXE**. `RealBuf` = **−4,000 B DGROUP**, but the flush diff
   would then read video memory per cell instead of a RAM mirror — a latency risk, and DGROUP headroom is
-  26,728 B, so it is not needed. **Dead source is not a size lever:** smartlinking already drops 8,840
+  26,520 B, so it is not needed. **Dead source is not a size lever:** smartlinking already drops 8,840
   sections, so unreachable code costs 0 B. DGROUP is 42% entity blob (16,480 B, already v3 prefix-compressed
   at ~7.8 B/entity — the only lever is dropping entities, which stays declined) and 21% the two video buffers.
   The FPC RTL is 34,813 B of CODE (24%) and is long strings + heap + exception tables, not features; the only
