@@ -4,6 +4,11 @@
 {$mode objfpc}{$H+}
 unit cmark;
 
+{ The GFM code pushed this unit past the 64 KB per-module code limit (the
+  LARGE model still caps one module's code at 64 KB): HUGECODE puts each
+  procedure in its own segment. }
+{$HUGECODE on}
+
 interface
 
 type
@@ -2667,7 +2672,7 @@ function TParser.ClosesTableRow(const S: string): Boolean;
 var
   lvl, cs: Integer;
   fc: Char; fl: Integer; info: string; fnd: Integer;
-  isOrd: Boolean; dl: Byte; st: LongInt; mw, ccs, ccol: LongInt;
+  isOrd: Boolean; dl: Byte; st: LongInt; mw, ccs, ccol: Integer;
   mchar: Char;
   ht: Byte;
 begin
