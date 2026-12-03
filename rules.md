@@ -350,9 +350,16 @@ the native reference · HTML export byte-compared · mode set and restore · the
   there is fg `000` = **non-display = invisible text**, so `dimMono` exists to degrade to normal rather than to
   invisible. A theme with a dark dialog field must never ship a `dimMono` written for a bright one.
 * **Table invariants, both from the attribute layout the four adapters share:** every `bg` nibble stays 0–7 so
-  **bit 7 is never set and nothing blinks** on CGA/EGA/VGA (no blink-disable needed anywhere), and no theme
-  may ever *emit* attribute `$01` (underline on MDA, blue on CGA — the divergence IBM warned about).
-  Re-measured on the current two-theme table: no bit-7 byte and no `$01` anywhere in the CGA page.
+  **bit 7 is never set and nothing blinks** on CGA/EGA/VGA (no blink-disable needed anywhere), and no theme may
+  emit a byte whose **foreground RGB is `001`** — that is the underline case.
+  **⚠ The invariant used to be written as "never emit `$01`", which is too narrow.** On hardware MDA the
+  underline fires on foreground RGB `001` **whatever the background** — `$11`, `$21`, `$71`, `$79` all underline
+  — and it is a coloured glyph on CGA instead, which is the divergence the rule exists to prevent. Testing the
+  whole byte against `$01` would have passed `Blue`, whose derived selection byte is **`$71`** and whose
+  invisible-erase byte is **`$11`**: on mono those underline wherever they paint, including across everything
+  the erase byte clears. `Blue` is already excluded from mono by `onKinds`, so nothing shipped is affected, but
+  this is a second, independent reason it must stay excluded.
+  Re-measured on the current two-theme table: no bit-7 byte and no `fg RGB 001` byte anywhere in the CGA page.
 * **`ApplyTheme` is the only writer of `Ink`/`DimInk`** and must force `FullRedraw` + `ChromeStaticOk := False`
   **+ `MarkAllDirty`** — a theme change rewrites every attribute byte, so the Shadow mirror is stale too, and
   without `MarkAllDirty` the document keeps its old colours and only the frame changes.
@@ -375,20 +382,34 @@ the native reference · HTML export byte-compared · mode set and restore · the
   `3C0h`) and VGA's palette is redefinable too — so an EGA-vs-VGA split buys a *redefinable* palette and
   43/50-row text, never more simultaneous colours. WYSIWYG view, find/replace and `Save options` still wait on
   the `.ini`.
-* **Designing new themes:** `tools/themelab/index.html` is an offline interactive CGA lab — it draws the real
+* **Designing new themes:** `tools/themelab/index.html` is an offline interactive lab with **two views of the
+  same theme — CGA and MDA** — switched by *View as*. It draws the real
   80×25 window (geometry, glyphs, menu columns and dialog boxes transcribed from `dos/markit.pas`) and exports
   **paste-ready `TThemes` rows**, so nothing designed there needs translating on the way in. Its colour
   arithmetic is `RefreshTheme` transcribed, and that is **verified**: its attribute plane matches the plane
   measured off the running app for Dark (`$00x78 $07x2` on blank rows, `$70` chrome, `$70` status) and Blue
-  (`$11x78 $17x2`, `$70` chrome, `$30` status). It flags blink / `$01` / invisible text / missing separation
-  itself — but a flag is not a VM, and mono legality stays a hint until the MDA machine agrees.
-  Its export matches the live `TTheme`: each row carries `onKinds: [vkMono, …]` and table order is free (no
-  sort). **Verified byte-faithful to the real rows in `dos/markit.pas`** — the check derives the row list, the
-  order and the array bound from the Pascal source rather than naming themes, so a row added or retired on one
-  side only fails it. "Copy colours to clipboard" emits a plain-text four-surface nibble summary for pasting
-  into chat; the library stores `onKinds` under `markit-theme-lab-v2` and migrates v1 `needsColor` rows on
-  read. Still a design aid, not a build input, so no gate covers it — the export check is a scratchpad
-  harness, not CI.
+  (`$11x78 $17x2`, `$70` chrome, `$30` status).
+* **The MDA view decodes; it does not desaturate.** Mono has no palette to index, so the lab implements the
+  real MDA decoding (`mdaDecode`) and renders the four phosphor levels — green (authentic) or gray (to judge
+  luminance). Verified against IBM OA2 Vol 2 Apr84 p.22 for the four documented decodings, and against two
+  hardware write-ups for where IBM's table is wrong: the other 240 codes give white on **black**, not
+  white-on-white, and underline fires on foreground RGB `001` whatever the field. A harness asserts the decoder
+  against those expectations and that **exactly seven** fg/bg luminance pairs are reachable — the documented
+  count — across all 256 attribute bytes.
+  **Mono legality is now decided by decoding every emitted byte, not by the old "every nibble is 0, 1 or 7"
+  heuristic**, which both missed the `$11`/`$71` underline case and treated a merely *degenerate* byte (a colour
+  that collapses to plain white on mono) as if it were broken. The report separates broken from warning, checks
+  that the invisible-erase byte really is invisible on mono, and checks separation on the **adjacent** surface
+  pairs only — comparing all pairs flags Dark's body ink against its inverse chrome ink, which never touch.
+  Still not a VM: the **1/3 luminance level is monitor-dependent** and on some monitors reads as plain black,
+  which matters because `$78` is the only dim mono has — so the MDA VM remains the last word.
+* **Export stays faithful to the live `TTheme`:** each row carries `onKinds: [vkMono, …]` and table order is free
+  (no sort). **Verified byte-faithful to the real rows in `dos/markit.pas`** — the check derives the row list,
+  the order and the array bound from the Pascal source rather than naming themes, so a row added or retired on
+  one side only fails it. "Copy colours to clipboard" emits a plain-text nibble summary for pasting into chat,
+  now including what each emitted byte decodes to on MDA and whether the theme is mono-legal at all; the library
+  stores `onKinds` under `markit-theme-lab-v2` and migrates v1 `needsColor` rows on read. Still a design aid,
+  not a build input, so no gate covers it — the export and mono checks are scratchpad harnesses, not CI.
 
 ### Deferred — needs a fresh decision before any work
 * **Scrollbars on/off option** (user intent, not yet ordered as work). EDIT shows the right-hand vertical
