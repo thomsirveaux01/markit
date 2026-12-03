@@ -112,6 +112,11 @@ shutdown procedure is in `rules.md`.
   `machine=cga`); mode-7 reverse video renders on `svga_s3`, not `machine=hercules`. Adapter switching:
   append `[dos] machine=cga|hercules|svga_s3` to the **container's** DOSBox conf (back up first,
   `/root/dosbox-conf-backup.txt`).
+- **⚠ DOSBox is not an EGA.** It does **not implement INT 10h `AH=12h AL=10h`** — measured 2026-12-03 with
+  `tools/vmprobes/egaid.pas` on `svga_s3`/DOS 3.30: the `BX=$BEEF`/`CX=$BEEF` sentinels come back **unchanged**
+  on a machine whose `AX=1A00` answers as VGA. So the EGA-vs-CGA branch (`1210h`) **cannot be tested in the
+  container at all** — VM-only. Same probe: DOSBox's `F000` has **no `'IBM RUNTIME CONFIG'` anywhere in the
+  segment** (full-segment scan, not just `AA55`), and its video ROM at `C000` is 32,768 B with `C000:001E=49`.
 
 ## Input
 - `POST /api/v1/input/*` returns `200 {"events_scheduled":N}` and **silently drops** keystrokes (~50% even
@@ -316,6 +321,13 @@ echo "COMPILE_EXIT=${PIPESTATUS[0]}"   # MUST verify 0 — `tail` in a pipe hide
   `Util wlib not found`: a lone probe unit needs `wlib` to build its `.a` and it is not installed, though the
   full markit link works). The `.s` files land in `<outdir>/<unit>.sl/`. Reading that disassembly settled
   `fpc-dos` known-bad 5 on 2026-12-03 with no guest run and no screenshot.
+- **⚠ Every probe needs `{$mode objfpc}{$H+}` on its first lines** (or `-Mobjfpc`). `ppcross8086` compiles a
+  bare file in a mode where **`Result` does not exist**: the identical file gives `Error: Identifier not found
+  "Result"` by default and compiles clean with the switch (measured 2026-12-03, three-way differential:
+  default / `-Mtp` / `-Mobjfpc`). `markit.pas` carries the switch at line 7, which is why the app never shows
+  this and a probe appears broken — it cost two bisection rounds on `tools/vmprobes/egaid.pas`. **A probe
+  PROGRAM links fine without `wlib`** (measured: `egaid.exe` 31,480 B, `t4.exe` 23,126 B, both clean links);
+  the `Util wlib not found` limit is **units** only, so do not conclude a standalone probe cannot be built.
 - **Proving a rendering refactor is pixel-identical, without a screenshot:** run both binaries on the guest
   with `/C` (so the mono/colour choice is pinned and the two are comparable), and pull the video page with
   `GET /api/v1/memory/0xB800/0/4000` — the reply is the raw interleaved page, so `raw[0::2]` is characters and

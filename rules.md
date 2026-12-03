@@ -90,9 +90,10 @@
 - **Memory model: LARGE — LOCKED** (SMALL overflows the 64 KB code limit); never "simplify" back without
   re-measuring.
 - **Display:** adapter-aware, hardware-truth first — detect at runtime, verify after setting, restore on
-  exit; `/M` `/C` force either path. **The default is white-on-black on every adapter** (user, 2026-11-29),
-  which `Dark` preserves exactly; alternates are named **themes** under `Options > Display`, not a per-role
-  colour picker (user, 2026-12-03). Options holds `Tabs` and `Display`.
+  exit; `/M` `/C` force either path. **Default theme: `Dark` on a mono display, `Blue` on a colour display**
+  (user, 2026-12-03, superseding "white-on-black on every adapter"; `Dark` is still exactly that screen and
+  still the mono default). Alternates are named **themes** under `Options > Display`, not a per-role colour
+  picker (user, 2026-12-03). Options holds `Tabs` and `Display`.
 - **Interrupt hooking: exactly ONE — the INT 1Bh break guard** (`CtrlBreakHook`,
   [dos/markit.pas:838](<dos/markit.pas:838>)): `SetVideoMode(OrigMode)`, then chain by restoring the saved
   vector with `SetIntVec` and re-issuing `Intr()` (a real `INT`), never a hand-rolled far call. Nothing else
@@ -219,12 +220,15 @@ repo). **Verify what is actually in a VM's A: before assuming** — the mono VM 
 `markit35.DSK`, not a mktest disk. `lsof -c 86Box` names the image each running VM holds, which is also the
 check that an image is closed before anything writes it.
 
-**On the test floppies right now:** `mktest-A.DSK` carries a **WIP test build several builds behind**
-(`MARKIT.EXE` 168,666 B, `APP_BUILD` 22 — tell a WIP build by its **`File Edit Options Help`** menu bar, which
-build 22 lacks, and by the size), so it cannot exercise the clipboard or the overwrite prompt; **refreshing it
-needs the user's word**, approved per build and never standing. `B`/`C`/`D` carry **build 22** (`MARKIT.EXE`
-155,708 B, md5 `093b439d…` identical on all three) — boot and test without restaging. All four are cleaned to
-the same 10-file set; `SEL.MD` (264 B, line 1 starts with a TAB) is on A: for selection work. **Compare the
+**On the test floppies right now:** `mktest-A.DSK` carries the **current WIP** (`MARKIT.EXE` **174,832 B**,
+`APP_BUILD` still **24** — tell a WIP build from the deployed one by its size and by `Options > Display`,
+which build 24 lacks) plus **`EGAID.EXE`** (video-adapter probe, one screen, no writes) and a `README.TXT`
+hand-check sheet that is **regenerated at every staging** — a stale README on this disk has already misled a
+hand-test session. `B`/`C`/`D` carry **build 22** (`MARKIT.EXE`
+155,708 B, md5 `093b439d…` identical on all three) — boot and test without restaging. **Refreshing A: needs
+the user's word**, approved per build and never standing. `SEL.MD` (264 B, line 1 starts with a TAB) is on A:
+for selection work. **A guest test run can truncate a file on the disk** (`SAMPLE.MD` was found at 0 bytes);
+check the sizes back before handing a disk over. **Compare the
 files, never the image hash** — a DOS-mounted image drifts from its mtools-written md5 because DOS updates
 FAT/dir access records while reading. Previous images are backed up locally in `~/markit-floppy-backup/`
 (never in Dropbox).
@@ -253,10 +257,20 @@ machines. That chain survives only as the fallback when `40:63` holds neither kn
 discriminates nothing (`AX=446D` on CGA/EGA/VGA, `447D` on MDA, `AH=$44` on all four, video field `11b` on all
 four), so `EgaPlusAdapter`/`MonoAdapter` are fallback-only.
 **`VideoKind`** (`vkMono/vkCga/vkEga/vkVga`) = `40:63` for the display, **`AX=1A00` answered with `BX≠0`** ⇒
-VGA-class (mono/CGA/EGA echo it as an IRET stub), then `F000:AA55` to split EGA from CGA. **`F000:AA55` is
-still unmeasured on target**, so `vkCga` vs `vkEga` is the one provisional edge; mono / colour / VGA-class are
-measured. The kind prints on the About version line so a VM screenshot can confirm it. `/M` `/C` override
-everything. **`VerifyBuffer`** write-reads one cell at startup (**8** attempts — CGA snow makes a single failed
+VGA-class (mono/CGA/EGA echo it as an IRET stub), then `F000:AA55` to split EGA from CGA. The kind prints on
+the About version line so a VM screenshot can confirm it. `/M` `/C` override everything.
+**⚠ `F000:AA55` IS FALSE ON THE EGA MACHINE** — hand-measured 2026-12-03 on all four via the About line:
+MDA, CGA and VGA are right, **EGA reports `[CGA]`**, so `vkEga` is unreachable on the target. Neither book
+ever used that test: Dyck/Dyck/Kliewer ("EGA & VGA Programmer's Reference Guide" 2nd ed, *Presence Test*)
+ladder `AX=1A00` for VGA onto **`AH=12h AL=10h`, "unique to the EGA"** (`BH` = memory in 64 K blocks,
+`BL` = display code 04 colour / 05 mono), and Ferraro puts EGA identity in the **video** BIOS at
+`C000:0000/0009/001E` — `F000` is the *system* BIOS, so `F000:AA55` describes the motherboard ROM, not the
+card in the slot. **The fix (replace `EgaVgaRom` with `AX=1210h`) is designed, NOT implemented and NOT
+approved: `EGAID.EXE` measures both ladders side by side and must be run on all four first — the CGA column
+is what proves `1210h` does not lie the other way, and DOSBox cannot substitute (it does not implement
+`AH=12h AL=10h`).** Consequence today is **nil**: the theme table is not keyed by `VideoKind`, so EGA gets
+Blue whatever the label says, and the bug is confined to the About readout until a theme is EGA-specific.
+**`VerifyBuffer`** write-reads one cell at startup (**8** attempts — CGA snow makes a single failed
 read-back meaningless) and follows whichever buffer is really there, because EGA can relocate its text buffer
 and a misdetected combo card otherwise paints perfectly into RAM nothing scans.
 
@@ -277,6 +291,9 @@ the native reference · HTML export byte-compared · mode set and restore · the
   items above.
 * **MARKIT-vs-`EDIT.COM` snappiness** — not measured. `EDIT.COM` runs in the `dos622-test` container (MS-DOS
   6.22) and typed keys reach it reliably there; the keystroke-rate comparison itself still needs a VM.
+* **Mono `Light` theme "looks bad" on the MDA VM** (user, 2026-12-03) — **parked by the user, no work without
+  an order.** The palette is mono-legal and emits no `$08`; "bad" has not been decomposed into *what* looks
+  wrong, so the first step when it is unblocked is a screenshot read, not a code change.
 
 ### Theming — BUILT 2026-12-03, not deployed
   Four surfaces `sfBody / sfChrome / sfDialog / sfStatus` + `DimInk`, each an `fg`/`bg` **nibble** pair in
@@ -293,7 +310,9 @@ the native reference · HTML export byte-compared · mode set and restore · the
   `ThemeIndex`, which the preview has already overwritten).
 * **Three themes: `Dark` (= the old hard-coded screen), `Light` (Dark inverted), `Blue` (colour-only).**
   Mono gets Dark + Light only — **no "gray"** (user): MDA has four attribute decodings and only two distinct
-  luminances are measured on our target.
+  luminances are measured on our target. **`DefaultThemeIndex` picks the default by display class** — Dark on
+  mono, Blue on colour (user, 2026-12-03) — and is the only caller that may name a theme index; `IsMono` must
+  already be set when it is read.
 * **`needsColor` gates the colour-only themes, and those rows MUST be last** — `ThemeCount` takes a *prefix*
   of the table, so a `needsColor` row before a mono-legal one silently deletes every entry after it from
   every mono display. Verified on target: `/M` lists Dark + Light and Blue is gone.
@@ -308,18 +327,19 @@ the native reference · HTML export byte-compared · mode set and restore · the
 * **`ApplyTheme` is the only writer of `Ink`/`DimInk`** and must force `FullRedraw` + `ChromeStaticOk := False`
   **+ `MarkAllDirty`** — a theme change rewrites every attribute byte, so the Shadow mirror is stale too, and
   without `MarkAllDirty` the document keeps its old colours and only the frame changes.
-* **Verified on target** (container, `/C` and `/M`): the default screen is **byte-identical to deployed build
-  24** across the whole 4000-byte video page (chars *and* attributes) — re-proved against a build made from
-  `HEAD`, which reproduced 171,822 B exactly; Light recolours 1,991 of 2,000 cells; Blue renders blue page /
-  white chrome / cyan status; Esc restores Dark leaving only the status message changed; mono uses only
-  `$00/$07/$70` (Dark) and `$77/$07/$70` (Light). Gates green: **652/652**, corpus **IDENTICAL** to golden,
-  `undo_test` 109/109, `ls_test` 61/61, `punct_test` OK, comparison warnings 0.
-* **Cost:** 174,800 B EXE / DGROUP `0x9A34` = 39,476 B (26,060 B headroom). **+1,572 B EXE, +260 B DGROUP**
-  over the P1 build.
+* **Verified on target** (container, `/C` and `/M`): `Dark` reproduces the deployed build 24 screen
+  **byte-identically** across the whole 4000-byte video page (chars *and* attributes) — re-proved against a
+  build from `HEAD`, which reproduced 171,822 B exactly. With the per-class default in place, `/C` opens
+  **Blue** (attribute plane measured: `$17` body ink, `$11` blank body cells, `$70` chrome, `$30` status) and
+  `/M` opens **Dark** (`$00/$07/$70` only); no bit-7 byte and no `$01` in either. Light recolours 1,991 of
+  2,000 cells; Esc restores the theme the window was opened with. Gates green: **652/652**, corpus
+  **IDENTICAL** to golden, `undo_test` 109/109, `ls_test` 61/61, `punct_test` OK, comparison warnings 0.
+* **Cost:** 174,832 B EXE / DGROUP `0x9A34` = 39,476 B (26,060 B headroom), against the deployed 171,822 B /
+  39,016 B.
 * **Still open:** `VideoKind` is measured but **the table is not yet keyed by it** — one set serves all four
   adapters, which is correct only while every theme is CGA-legal. Per-`VideoKind` sets (and the EGA/VGA
-  palette-redefinition work) are unstarted. **`Blue` is the agent's own design, not the user's** — shown here
-  for approval or replacement. Theme is **not persisted** (no `.ini`).
+  palette-redefinition work) are unstarted. **`Blue`'s palette was the agent's design**; the user has since
+  made it the colour default, so it stands unless replaced. Theme is **not persisted** (no `.ini`).
   **Do not assume EGA/VGA give more text colours.** In 80×25 text every adapter shows 16 at once; CGA's 16 are
   fixed RGBI, EGA picks its 16 from 64 hardware colours (`[OA2]` "16 of 64 colors", attribute controller at
   `3C0h`) and VGA's palette is redefinable too — so an EGA-vs-VGA split buys a *redefinable* palette and

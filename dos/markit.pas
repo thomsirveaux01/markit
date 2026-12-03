@@ -338,8 +338,8 @@ function EgaVgaRom: Boolean;
 const Sig: array[0..17] of Char = 'IBM RUNTIME CONFIG';
 var p: PChar; q: PChar; i: Integer;
 begin
-  { IdSoftware classic: EGA and VGA BIOS ROMs carry the signature
-    'IBM RUNTIME CONFIG' at F000:AA55. CGA and MDA/Hercules ROMs do not. }
+  { F000 is the SYSTEM BIOS, so this string describes the motherboard ROM, not the
+    card: measured FALSE on the EGA VM (About reads [CGA]). See rules.md + EGAID. }
   p := Ptr($F000, $AA55);
   Result := True;
   q := p;
@@ -586,6 +586,13 @@ procedure MarkAllDirty; forward;
   a needsColor entry before a mono-legal one would silently delete the entries
   after it from every mono display. }
 const
+  { Table indices. Named because the DEFAULT differs per display class (see
+    DefaultThemeIndex) and because needsColor rows must stay LAST -- a theme
+    added after Blue must not silently displace it from the default slot. }
+  THEME_DARK  = 0;
+  THEME_LIGHT = 1;
+  THEME_BLUE  = 2;
+
   TThemes: array[0..2] of TTheme = (
     { Dark is today's screen: the all-adapters white-on-black decision, so its
       values are exactly what the old per-adapter constants were on EVERY
@@ -660,12 +667,26 @@ end;
 
 { Video-buffer class and theme are set together, by InitVideo, so the mono/colour
   path and the theme cannot drift apart. }
+{ The theme a display gets before the user chooses one (user, 2026-12-03).
+  Dark on mono -- it is the classic screen and Light is the only alternative.
+  Blue on a colour display, which is the one theme that actually spends the
+  colour the hardware has instead of drawing a grey screen on a colour card.
+  Reads IsMono, so it must be called after IsMono is set. On mono ThemeCount is
+  2 and Blue is not in it, so asking for Blue there would clamp to Dark anyway;
+  this never asks. }
+function DefaultThemeIndex: Integer;
+begin
+  if IsMono then DefaultThemeIndex := THEME_DARK
+  else DefaultThemeIndex := THEME_BLUE;
+end;
+
 procedure SetTextPalette(mono: Boolean);
 begin
   IsMono := mono;
-  { IsMono FIRST: ThemeCount and the dim/dimMono choice both read it, so on a
-    mono display this already lands on the mono-legal prefix of the table. }
-  ApplyTheme(0);   { Dark: the default on every adapter }
+  { IsMono FIRST: ThemeCount, the dim/dimMono choice and DefaultThemeIndex all
+    read it, so on a mono display this already lands on the mono-legal prefix of
+    the table. }
+  ApplyTheme(DefaultThemeIndex);
 end;
 
 { Teletype through the BIOS (INT 10h AH=0Eh), which reaches the screen through
