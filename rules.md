@@ -220,12 +220,12 @@ repo). **Verify what is actually in a VM's A: before assuming** — the mono VM 
 `markit35.DSK`, not a mktest disk. `lsof -c 86Box` names the image each running VM holds, which is also the
 check that an image is closed before anything writes it.
 
-**On the test floppies right now:** `mktest-A.DSK` carries the **current WIP** (`MARKIT.EXE` **175,230 B**,
-md5 `0c2c481c…`, `APP_BUILD` still **24** — tell a WIP build from the deployed one by its size and by
+**On the test floppies right now:** `mktest-A.DSK` carries the **current WIP** (`MARKIT.EXE` **175,206 B**,
+md5 `65ed4416…`, `APP_BUILD` still **24** — tell a WIP build from the deployed one by its size and by
 `Options > Display`, which build 24 lacks) plus **`EGAID.EXE`** (**31,770 B**, md5 `f03818ae…` — video-adapter
 probe, one screen, reads only; **any EGAID from an earlier disk is the wrong-register build, its answers are
 worthless**) and a `README.TXT` hand-check sheet that is **regenerated at every staging** — a stale README on
-this disk has already misled a hand-test session. Image md5 `81629faf…`, all 12 files md5-verified back out of
+this disk has already misled a hand-test session. Image md5 `3a71ab5f…`, all 12 files md5-verified back out of
 it and **all four EXEs confirmed cluster-contiguous** (rebuilt fresh rather than overwritten — see the
 fragmentation warning in `docs/harness-dosbox.md`). `B`/`C`/`D` carry **build 22** (`MARKIT.EXE` 155,708 B,
 md5 `093b439d…` identical on all three) — boot and test without restaging. **Refreshing A: needs the user's
@@ -276,7 +276,12 @@ carries the correct call; the `F000:AA55` system-BIOS string is not a card test 
 **Container as CGA negative control `[MEAS 2026-12-03]`:** with the correct call, `machine=cga` gives
 `BH=FF BL=10` (sentinels survive → CGA) and `AX=1A00` echoes; the default machine gives `BH=00 BL=03` but
 `AX=1A00` answers VGA first. App About reads **`[CGA]`** under `machine=cga` and **`[VGA]`** by default. So
-the CGA half of the ladder is container-checkable; **only a real EGA can confirm the positive.**
+the CGA half of the ladder is container-checkable. The **EGA positive** is measured on the VMs: the EGA
+86Box VM's About line reads **`[EGA]`** `[MEAS 2026-12-03]` with Blue as its default theme. That is
+agreement with **86Box's EGA BIOS implementation**, not a measurement of a physical IBM EGA card — there are
+**no physical machines**, the VMs are the accepted stand-in (T21). The label is **self-evidencing**: a
+wrong-register `12h` call leaves the registers untouched so the sentinel survives and the answer is always
+"no EGA", therefore `[EGA]` cannot have come from pre-`9d52b17` code.
 Consequence of the old bug was **nil visually**: the theme table is not keyed by `VideoKind`, so EGA got Blue
 whatever the label said, and the bug was confined to the About readout.
 **`VerifyBuffer`** write-reads one cell at startup (**8** attempts — CGA snow makes a single failed

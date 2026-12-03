@@ -121,8 +121,10 @@ shutdown procedure is in `rules.md`.
 - **DOSBox does implement INT 10h `AH=12h BL=10h`** (the EGA info call) — `tools/vmprobes/egaid.pas`,
   `[MEAS 2026-12-03]`: default machine answers `BH=00 BL=03 CH=00 CL=09`; `machine=cga` leaves the sentinels
   alone (`BH=FF BL=10`) and echoes `AX=1A00`, i.e. **a correct CGA negative**. So the EGA-vs-CGA ladder IS
-  partly container-checkable — the CGA half proves the test does not lie the other way. **Only the positive
-  (a real EGA answering) needs a VM.** An earlier note here claimed DOSBox did not implement the call at all;
+  partly container-checkable — the CGA half proves the test does not lie the other way. **The positive was
+  measured on the EGA 86Box VM** `[MEAS 2026-12-03]`: MarkIt's About line reads `[EGA]` there (agreement with
+  86Box's EGA BIOS; the VMs are the project's hardware stand-in — there are no physical machines). An earlier
+  note here claimed DOSBox did not implement the call at all;
   that was measured with the selector in `AL` and `BL=$EE`, an undefined subfunction, so it was measuring a
   call that was never made — see `rules.md` Video detection. Same probe, still true: DOSBox's `F000` has no
   `'IBM RUNTIME CONFIG'` anywhere in the segment (full-segment scan), and on the default machine its `C000`
