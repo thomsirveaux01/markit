@@ -333,21 +333,35 @@ the native reference · HTML export byte-compared · mode set and restore · the
 * **Three themes: `Dark`, `Blue`, `Light`.** `Dark` is the old hard-coded screen and is the one theme on all
   four classes — it is "the mono theme shipped on colour" (user). `Blue` is colour-only: on MDA a bg nibble of
   `$01` is not reverse video, so a "blue page" would decode as ordinary white-on-black and look broken rather
-  than different. **`Light` is mono-only**: black ink on a lit field for the document, bright green ink on
-  black for the UI. **No "gray"** (user) — the measured target has three levels, not the four the IBM
-  write-ups describe, and a grey-on-grey theme is not one of the things they buy.
+  than different. **`Light` is mono-only**: black ink on a lit field for the document, mid green ink on black
+  for the chrome and status bar, bright green ink on black for dialogs. **No "gray"** (user) — the measured
+  target has three levels, not the four the IBM write-ups describe, and a grey-on-grey theme is not one of the
+  things they buy.
   Mono shows `{Dark, Light}`, colour shows `{Dark, Blue}` — **a theme never appears on a class it was not
   designed for**, which is how `EDIT.COM` does it (user).
   **`DefaultThemeIndex` picks the default by display class** — **Dark on mono, Blue on colour** (user,
   2026-12-03) — and is the only caller that may name a theme index. It asks the table whether `Blue` is
   listable rather than testing `IsMono`, so the default cannot drift from the sets; `Dark` is on every class,
   so the fallback can never land on a hidden theme.
-* **`Light` is the theme the mono VM measurement paid for** — it needs all three measured levels to exist:
-  `$70` black-on-lit-field body, `$0F` **bright** ink for the chrome, and `$07` mid ink for a disabled item on
-  that same black menu field. Its highlight is **`$70`, not `$F0`** — see `InvOf` below. `dimMono` is `$07`
-  rather than the usual `$78` because dim here sits on a **black** field, where `$78`'s lit field would light up
-  a whole menu row; mid ink under bright ink is the correct "dimmer" on that surface. **A theme's `dimMono` is
-  only valid for the field its own chrome sits on.**
+* **⚠ MDA has exactly ONE lit field, so "black ink on green" can be spent on exactly ONE surface.** Dark
+  spends it on the chrome; Light spends it on the document, so Light's chrome must separate by **ink**, not by
+  field. This is the answer to "why can Dark use two shades but Light can't" — both themes use both fields
+  (black + the one green field), they just assign them to opposite surfaces. A **"dim green field" is
+  unconstructible**, not merely unsupported: the background has no intensity bit (bit 7, where it would live,
+  is BLINK), so background is on or off and never half-on — and dithering cannot rescue it either, because
+  black ink requires that cell's field to be lit and a dithered cell is not lit. Hierarchy on mono comes from
+  **ink level vs field, never from two fields.**
+* **`Light` uses all three measured levels**: `$70` black-on-lit-field body, `$07` mid ink for the chrome and
+  status bar, `$0F` bright ink for dialogs (they pop off the paper rather than match the bars). Chrome and
+  status were **`$0F` first and the user moved them down to `$07`** — softer bars. Both inverse to **`$70`, not
+  `$F0`** — see `InvOf` below.
+  **Accepted cost, and it is real:** with the chrome at mid ink there is **nothing dimmer left on a black
+  field** — `$08` is non-display, i.e. invisible text — so `Light`'s `dimMono` is `$07`, deliberately
+  **identical to the chrome ink**, and its disabled menu items read as normal rather than dim. Degrading to
+  normal is the correct fallback; degrading to invisible is not. `dimMono` is `$07` and not the usual `$78`
+  because dim here sits on a **black** field, where `$78`'s lit field would light up a whole menu row.
+  **A theme's `dimMono` is only valid for the field its own chrome sits on** — and a theme whose chrome sits on
+  a black field at mid ink simply has no dim available.
 * **Theme visibility is a per-row `onKinds: set of TVideoKind` keyed by the measured `VideoKind` — NOT a
   prefix of the table.** The visible sets are mono `{Dark, Light}` and CGA/EGA/VGA `{Dark, Blue}` — disjoint
   where a theme is class-specific, which is the point: the next theme need not be either "everywhere" or
@@ -374,10 +388,11 @@ the native reference · HTML export byte-compared · mode set and restore · the
 * **Mono themes verified on the attribute plane, not by eye** `[MEAS 2026-12-03]` (container, `[dosbox]
   machine=hercules`, reading `0xB000` — the container cannot *render* mono but it can read the bytes the app
   emits, which is the right instrument for an erase-byte question):
-  **`Light` = `$70` 1830 cells + `$0F` 170, no `$77`, no bit-7 byte, no `$01`** — and every one of the 21 body
+  **`Light` = `$70` 1830 cells + `$07` 170, no `$77`, no bit-7 byte, no `$01`** — and every one of the 21 body
   rows is **100% `$70`**, so the paper is continuous: no black to the right of short lines, no black below the
-  document, lit title row, lit scrollbar row. Menu and status rows are all `$0F`; the title row is paper with a
-  `$0F` filename notch. **`Dark` on mono is byte-identical between the pre-change and post-change binaries**
+  document, lit title row, lit scrollbar row. Menu and status rows are all `$07`; the title row is paper with a
+  `$07` filename notch. With the Options flyout open the page is `$70`/`$07`/**`$0F`** — dialogs confirmed to
+  render in bright ink, so all three levels are genuinely in use on one screen. **`Dark` on mono is byte-identical between the pre-change and post-change binaries**
   (`cmp` of the full 4000-byte page, same file, same `/M` flag) — the erase-byte rewrite provably moves nothing
   on a shipped theme. On colour, `Blue` remains the default (`$17` text on `$11` erase, status `$30`) and
   **`Light` does not appear in the list** — `{Dark, Blue}` only.

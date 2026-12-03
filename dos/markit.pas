@@ -659,20 +659,29 @@ const
      ink: ((fg:$07; bg:$01), (fg:$00; bg:$07), (fg:$00; bg:$07), (fg:$00; bg:$03));
      dim: (fg:$08; bg:$07); dimMono: (fg:$08; bg:$07)),
     { Light: the mono "paper" theme -- black ink on a lit field for the
-      document, bright green ink on black for the UI.  Mono-only: a bg nibble of
-      $07 is only a lit FIELD on MDA, and on a colour card this row would decode
-      as an ordinary grey-on-black screen, so it is hidden there rather than
-      shown broken (Blue stays the colour default, Dark the shared one).
-      This row is what the mono VM measurement paid for: it needs all THREE
-      measured levels to exist -- $70 black-on-lit-field body, $0F BRIGHT ink for
-      the chrome, and $07 mid ink for a disabled item on that same black menu
-      field.  Under the old four-level model $0F had no safe inverse at all (it
-      derived to a blinking $F0); InvOf() is what makes it shippable.  dimMono is
-      $07 rather than the usual $78 because dim here sits on a BLACK field, where
-      $78's lit field would light up a whole menu row; mid ink under bright ink
-      is the correct "dimmer" on that surface. }
+      document, mid green ink on black for the chrome and status bar, bright
+      green ink on black for dialogs.  Mono-only: a bg nibble of $07 is only a
+      lit FIELD on MDA, and on a colour card this row would decode as an ordinary
+      grey-on-black screen, so it is hidden there rather than shown broken (Blue
+      stays the colour default, Dark the shared one).
+      MDA has exactly ONE lit field, so "black ink on green" can be spent on
+      exactly one surface: Dark spends it on the chrome, Light spends it on the
+      document and the chrome must therefore separate by INK, not by field.
+      (This is also why a "dim green field" for the bars is unconstructible --
+      the background has no intensity bit; bit 7, where it would live, is BLINK.)
+      Chrome and status use $07 mid ink, the softer of the two inks on black
+      (user's choice over the $0F bright that shipped first); $0F is kept for
+      DIALOGS, which want to pop off the paper rather than match the bars.  Both
+      inverse to $70, black on a lit field, via InvOf -- never $F0, which blinks.
+      CONSEQUENCE, accepted: with chrome at mid ink, a disabled item on that black
+      field has nothing dimmer left -- $08 would be non-display, i.e. invisible
+      text -- so dimMono is $07, deliberately IDENTICAL to the chrome ink, and
+      Light's disabled menu items read as normal rather than dim.  Degrading to
+      normal is the documented-correct fallback; degrading to invisible is not.
+      (The theme still uses all three measured levels overall: $70 body, $07
+      chrome, $0F dialog.) }
     (Name: 'Light'; onKinds: [vkMono];
-     ink: ((fg:$00; bg:$07), (fg:$0F; bg:$00), (fg:$0F; bg:$00), (fg:$0F; bg:$00));
+     ink: ((fg:$00; bg:$07), (fg:$07; bg:$00), (fg:$0F; bg:$00), (fg:$07; bg:$00));
      dim: (fg:$08; bg:$07); dimMono: (fg:$07; bg:$00)));
 
 { ---- the listable theme set: keyed by the MEASURED kind, not by mono/colour --
