@@ -3442,13 +3442,12 @@ begin
       end;
     btHtmlBlock:
       begin
-        { GFM tagfilter: disallowed tags are escaped in type 6/7 blocks
-          (html.c filter_html_block); the gate leaves type 1-5 blocks raw
-          (spec examples 140-147 are generated without the extension). }
+        { GFM tagfilter: filter_html_block has no block-type restriction, so
+          disallowed tags are escaped in every HTML block under flavourGFM. }
         DoCr(W);
         for i := 0 to B^.contentCount - 1 do
         begin
-          if (GRenderFlavor = flavorGFM) and (B^.htmlType >= 6) then
+          if GRenderFlavor = flavorGFM then
             FilterRawHtmlLine(SliceToStr(SliceAt(B^.content, i)), W)
           else
             W(SliceToStr(SliceAt(B^.content, i)));

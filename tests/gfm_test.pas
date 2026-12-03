@@ -20,15 +20,17 @@
  * extensions.txt runs with ALL extensions on.
  *
  * WHY NOT ALL 672 UNDER ONE FLAVOUR: the 648 untagged spec examples assert
- * BASE-LAYER (no-extension) behaviour. Four of them (610, 616, 619, 620:
- * spaced angle brackets and bare URLs/emails must NOT link) directly
- * contradict the tagged autolink examples 621-631, which sit immediately
- * after them and assert that the same shapes MUST link. Under one flavour
- * the file is unsatisfiable by ANY conforming implementation - the reference
- * resolves it with per-example tags, and so do we.
+ * BASE-LAYER (no-extension) behaviour. Nine of them are unsatisfiable under
+ * flavourGFM: 610, 616, 619, 620 (spaced angle brackets and bare URLs/emails
+ * must NOT link) directly contradict the tagged autolink examples 621-631,
+ * which sit immediately after them and assert the same shapes MUST link; and
+ * 140, 141, 142, 145, 147 assert raw <script>/<style> blocks, which tagfilter
+ * escapes whenever it is active (i.e. in all GFM rendering). Under one
+ * flavour the file is unsatisfiable by ANY conforming implementation - the
+ * reference resolves it with per-example tags, and so do we.
  *
  * The 648 base-layer examples are still RUN (informational, flavourGFM);
- * the 4 failures above are expected and listed as such. Base-layer
+ * the 9 failures above are expected and listed as such. Base-layer
  * compliance is the CM gate's job (tests/cm_test.pas, CM 0.31.2, 652/652).
  * Note the plain examples encode CM-0.29 core: 9 emphasis examples differ
  * from CM 0.31.2 (0.29 flattens redundant same-type nesting, 0.31.2 keeps
@@ -73,9 +75,13 @@ uses
   cmark, SysUtils;
 
 const
-  { Base-layer examples whose no-autolink assertion the GFM autolink extension
-    overrides (619/620 are directly followed by the tagged examples 621+). }
-  KnownBaseFails: array[0..3] of Integer = (610, 616, 619, 620);
+  { Base-layer examples whose no-extension expected output a GFM extension
+    overrides under flavourGFM: 610/616/619/620 assert no-autolink (the tagged
+    autolink examples 621+ assert the same shapes MUST link); 140/141/142/
+    145/147 assert raw <script>/<style> blocks (tagfilter escapes them; each
+    verified against cmark-gfm 0.29.0.gfm.13 with tagfilter active). }
+  KnownBaseFails: array[0..8] of Integer =
+    (140, 141, 142, 145, 147, 610, 616, 619, 620);
 
 var
   gTests: array of record n: Integer; tag, md, html: string; end;
