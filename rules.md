@@ -343,11 +343,11 @@ the native reference · HTML export byte-compared · mode set and restore · the
   cursor and apply it immediately** — the editor behind the window is the preview, which is the only honest
   preview of a theme — and **Esc/Cancel restores the theme the window was opened with** (a saved `orig`, not
   `ThemeIndex`, which the preview has already overwritten).
-* **Nine themes: `Dark`, `Blue`, `Light`, `RED`, `PINK`, `TERMINAL`, `SPRING`, `AUTUMN`, `WINTER`.**
+* **Nine themes: `Dark`, `Blue`, `Light`, `Red`, `Pink`, `Terminal`, `Spring`, `Autumn`, `Winter`.**
   The last six are the user's own designs (2026-12-03), all **colour-only field themes** — each says
   something by tinting the page, and on MDA a bg nibble is only lit or dark, so each would decode as
   plain white-on-black and look broken rather than different. They set no bg nibble above `$07`, so
-  nothing blinks. **`WINTER`'s inverse chrome/dialog/status byte is `$71`** (foreground RGB `001`), so it
+  nothing blinks. **`Winter`'s inverse chrome/dialog/status byte is `$71`** (foreground RGB `001`), so it
   carries the same second, independent reason to stay off mono that `Blue` does. `dimMono` is recorded on
   them but never read — `ApplyTheme` only takes it on a mono display, where they are never listable.
   `Dark` is the old hard-coded screen and is the one theme on all
@@ -357,8 +357,8 @@ the native reference · HTML export byte-compared · mode set and restore · the
   for the chrome and status bar, bright green ink on black for dialogs. **No "gray"** (user) — the measured
   target has three levels, not the four the IBM write-ups describe, and a grey-on-grey theme is not one of the
   things they buy.
-  Mono shows `{Dark, Light}` (2 entries), colour shows `{Dark, Blue, RED, PINK, TERMINAL, SPRING, AUTUMN,
-  WINTER}` (8) — **a theme never appears on a class it was not designed for**, which is how `EDIT.COM` does
+  Mono shows `{Dark, Light}` (2 entries), colour shows `{Dark, Blue, Red, Pink, Terminal, Spring, Autumn,
+  Winter}` (8) — **a theme never appears on a class it was not designed for**, which is how `EDIT.COM` does
   it (user). **The Display window's box is sized from `ThemeCount` and then centred** — the old fixed
   `BT`/`BB` were designed around two entries and eight ran the list straight out through the buttons. Two
   entries still land on exactly the rows they always did (box 7–18, measured); eight give 3–20 (measured).

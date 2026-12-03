@@ -710,25 +710,25 @@ const
       different.  None sets a bg nibble above $07, so nothing blinks on any of them.
       dimMono is recorded but never read, because ApplyTheme only takes it on a
       mono display and these rows are never listable there.
-      WINTER's inverse chrome/dialog/status byte is $71, i.e. foreground RGB 001 --
+      Winter's inverse chrome/dialog/status byte is $71, i.e. foreground RGB 001 --
       underline on MDA, blue on colour -- so it must stay off mono for the same
       second, independent reason Blue does (see the invariant note above). }
-    (Name: 'RED'; onKinds: [vkCga, vkEga, vkVga];
+    (Name: 'Red'; onKinds: [vkCga, vkEga, vkVga];
      ink: ((fg:$07; bg:$04), (fg:$00; bg:$07), (fg:$00; bg:$07), (fg:$00; bg:$05));
      dim: (fg:$08; bg:$07); dimMono: (fg:$08; bg:$07)),
-    (Name: 'PINK'; onKinds: [vkCga, vkEga, vkVga];
+    (Name: 'Pink'; onKinds: [vkCga, vkEga, vkVga];
      ink: ((fg:$07; bg:$05), (fg:$00; bg:$07), (fg:$00; bg:$07), (fg:$07; bg:$04));
      dim: (fg:$08; bg:$07); dimMono: (fg:$08; bg:$07)),
-    (Name: 'TERMINAL'; onKinds: [vkCga, vkEga, vkVga];
+    (Name: 'Terminal'; onKinds: [vkCga, vkEga, vkVga];
      ink: ((fg:$02; bg:$00), (fg:$00; bg:$02), (fg:$00; bg:$02), (fg:$00; bg:$02));
      dim: (fg:$08; bg:$02); dimMono: (fg:$08; bg:$02)),
-    (Name: 'SPRING'; onKinds: [vkCga, vkEga, vkVga];
-     ink: ((fg:$00; bg:$02), (fg:$07; bg:$06), (fg:$07; bg:$06), (fg:$07; bg:$06));
-     dim: (fg:$08; bg:$06); dimMono: (fg:$08; bg:$06)),
-    (Name: 'AUTUMN'; onKinds: [vkCga, vkEga, vkVga];
+    (Name: 'Spring'; onKinds: [vkCga, vkEga, vkVga];
+     ink: ((fg:$00; bg:$02), (fg:$00; bg:$06), (fg:$00; bg:$06), (fg:$00; bg:$06));
+     dim: (fg:$08; bg:$06); dimMono: (fg:$08; bg:$07)),
+    (Name: 'Autumn'; onKinds: [vkCga, vkEga, vkVga];
      ink: ((fg:$00; bg:$06), (fg:$07; bg:$04), (fg:$07; bg:$04), (fg:$07; bg:$04));
      dim: (fg:$08; bg:$04); dimMono: (fg:$08; bg:$04)),
-    (Name: 'WINTER'; onKinds: [vkCga, vkEga, vkVga];
+    (Name: 'Winter'; onKinds: [vkCga, vkEga, vkVga];
      ink: ((fg:$00; bg:$03), (fg:$07; bg:$01), (fg:$07; bg:$01), (fg:$07; bg:$01));
      dim: (fg:$08; bg:$01); dimMono: (fg:$08; bg:$01)));
 
