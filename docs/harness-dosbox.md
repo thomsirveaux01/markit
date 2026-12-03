@@ -62,6 +62,14 @@ shutdown procedure is in `rules.md`.
   `/root/screen.sh` (80×25, **bash**) · `python3 /root/vread.py [seg] [len]` (text screen from `0xB800`,
   every even byte — works while the app runs) · `/root/start-stack.sh` (idempotent; only when the GUI is
   needed).
+- **`tools/container/` is the backup of every harness script** (31, each md5-verified against the container).
+  They run from the container's `/root/` and nowhere else, so **restore = copy them back to `/root/`** and run
+  with `bash` / `python3` (several are not executable). `boot622.sh` is from `dos622-test`, the rest from
+  `dosbox-test`. Beyond the helpers above it holds **`gapi.sh`** (API wrapper: status/mem/key/type/frame/
+  shutdown — the graceful-shutdown route), **`b1scr.py`** (screen readback, what `smoke.sh`/`mp.sh` call),
+  **`keyseq.py`** (raw press/release sequence), and the size rig **`mapagg.py`** · **`symsize.py`** ·
+  **`symsize2.py`** · **`symdiff.py`**. **Losing a container only costs these if the dir is stale — copy back
+  any fix you make in `/root/`.**
 - **Snapshots:** stop → `cp -c …/containers/dosbox-test/rootfs.ext4 <local>` (**never Dropbox**); revert =
   stop → `rm` + `cp -c` back → start. **Those run on the Mac** — `-c` is BSD `cp` clonefile; the container's
   GNU `cp` has no `-c` (`invalid option`, measured 2026-12-02), so an in-container image backup is plain
