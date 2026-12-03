@@ -177,8 +177,19 @@
       <div class="row">
         <label>Name <input type="text" id="tname" maxlength="10" size="12" value="Untitled"></label>
         <span class="tag">string[10] &mdash; 10 chars max</span>
-        <label><input type="checkbox" id="tcolor" checked> needsColor</label>
         <span class="tag" id="monoHint"></span>
+      </div>
+      <div class="row">
+        <span class="tag">shows on</span>
+        <label><input type="checkbox" class="kind" value="mono"> MDA</label>
+        <label><input type="checkbox" class="kind" value="cga"> CGA</label>
+        <label><input type="checkbox" class="kind" value="ega"> EGA</label>
+        <label><input type="checkbox" class="kind" value="vga"> VGA</label>
+        <span class="tag">= <code>onKinds</code></span>
+      </div>
+      <div class="row">
+        <button class="primary" id="copycolors">Copy colours to clipboard</button>
+        <span id="savemsg" class="ok"></span>
       </div>
       <div class="row">
         <button data-load="Dark">Load Dark</button>
@@ -228,9 +239,11 @@
         <button id="copyall">Copy whole TThemes block</button>
         <span id="copymsg" class="ok"></span>
       </div>
-      <div class="help">A <code>needsColor</code> row must be pasted <strong>after</strong> every
-        mono-legal row: <code>ThemeCount</code> takes a prefix of the table, so a colour-only row in
-        the middle silently deletes everything below it from every mono display.</div>
+      <div class="help"><strong>Table order is free.</strong> Each row carries its own
+        <code>onKinds</code> set, so a row can be hidden on one display class and shown on another
+        without regard to position &mdash; the old &ldquo;<code>needsColor</code> rows must go
+        last&rdquo; rule is retired, because the visible sets for mono and CGA are not nested and no
+        ordering could express both.</div>
     </div>
 
     <div class="card">
@@ -341,10 +354,23 @@ const SURFACES = [
   { key: "dim",    label: "Dim",    sub: "one job only: a disabled menu item, which sits on Dialog ink" }
 ];
 
+/* The four adapter classes, in the order the Pascal set literal writes them.
+   `k` is the lab's key, `vk` the enum name in dos/markit.pas. */
+const KINDS = [
+  { k: "mono", vk: "vkMono", label: "MDA" },
+  { k: "cga",  vk: "vkCga",  label: "CGA" },
+  { k: "ega",  vk: "vkEga",  label: "EGA" },
+  { k: "vga",  vk: "vkVga",  label: "VGA" }
+];
+const ALL_KINDS = KINDS.map(x => x.k);
+
+/* Mirrors TThemes in dos/markit.pas. Light is NOT offered on CGA (user order,
+   2026-12-03) and Blue is not mono-legal, so the two exclusion patterns are the
+   reason visibility is a set per row rather than one colour/mono flag. */
 const BUILTIN = {
-  Dark:  { name: "Dark",  needsColor: false, body: [7, 0], chrome: [0, 7], dialog: [0, 7], status: [0, 7], dim: [8, 7], dimMono: [8, 7] },
-  Light: { name: "Light", needsColor: false, body: [0, 7], chrome: [7, 0], dialog: [7, 0], status: [7, 0], dim: [8, 0], dimMono: [7, 0] },
-  Blue:  { name: "Blue",  needsColor: true,  body: [7, 1], chrome: [0, 7], dialog: [0, 7], status: [0, 3], dim: [8, 7], dimMono: [8, 7] }
+  Dark:  { name: "Dark",  kinds: ["mono","cga","ega","vga"], body: [7, 0], chrome: [0, 7], dialog: [0, 7], status: [0, 7], dim: [8, 7], dimMono: [8, 7] },
+  Light: { name: "Light", kinds: ["mono","ega","vga"],        body: [0, 7], chrome: [7, 0], dialog: [7, 0], status: [7, 0], dim: [8, 0], dimMono: [7, 0] },
+  Blue:  { name: "Blue",  kinds: ["cga","ega","vga"],         body: [7, 1], chrome: [0, 7], dialog: [0, 7], status: [0, 3], dim: [8, 7], dimMono: [8, 7] }
 };
 
 let theme = clone(BUILTIN.Blue);
@@ -670,9 +696,9 @@ function renderChecks() {
   const legal = monoLegal(theme);
   out.push(legal
     ? '<li class="ok"><strong>Plausibly mono-legal</strong> &mdash; every nibble is 0, 1 or 7 and nothing ' +
-      'blinks. Still confirm on the MDA VM before unchecking <code>needsColor</code>.</li>'
+      'blinks. Still confirm on the MDA VM before ticking <strong>MDA</strong> above.</li>'
     : '<li class="muted"><strong>Colour-only</strong> &mdash; some nibble is outside the mono-decodable ' +
-      'set. Keep <code>needsColor</code> ticked and keep the row below every mono-legal one.</li>');
+      'set, so leave <strong>MDA</strong> unticked. CGA/EGA/VGA are unaffected.</li>');
 
   document.getElementById("checks").innerHTML = out.join("");
   document.getElementById("monoHint").textContent = legal ? "mono-legal?" : "colour-only";
@@ -747,12 +773,35 @@ function fillSelect(sel, value) {
 }
 
 /* -------------------------------------------------------------------- export */
+function kindsOf(t) {
+  const ks = Array.isArray(t.kinds) ? t.kinds : [];
+  return KINDS.filter(x => ks.indexOf(x.k) >= 0);
+}
+function onKindsLit(t) {
+  const ks = kindsOf(t);
+  return ks.length ? "[" + ks.map(x => x.vk).join(", ") + "]" : "[]";
+}
+
+/* The plain colour summary -- what the "Copy colours to clipboard" button sends.
+   Deliberately not Pascal: it is meant to be pasted into a chat, so it leads with
+   the numbers and names each surface, and states which displays show it. */
+function colorSummary(t) {
+  const rows = [["body", t.body], ["chrome", t.chrome], ["dialog", t.dialog],
+                ["status", t.status], ["dim", t.dim], ["dimMono", t.dimMono]]
+    .map(p => "  " + p[0].padEnd(7) + " fg " + p[1][0] + "  bg " + p[1][1]);
+  const ks = kindsOf(t);
+  const where = ks.length ? ks.map(x => x.label).join(" + ") : "NOWHERE (hidden on every display)";
+  return t.name + "  -- shows on " + where + "\n" +
+         rows.join("\n") + "\n" +
+         "  derived aBody " + hex2(derived(t).aBody) + "  aChrome " + hex2(derived(t).aChrome) +
+         "  aDialog " + hex2(derived(t).aDialog) + "  aStatus " + hex2(derived(t).aStatus);
+}
+
 function exportText(t, kind) {
-  const nc = t.needsColor ? "True" : "False";
   const ink = ["body", "chrome", "dialog", "status"]
     .map(k => "(fg:" + hex2(t[k][0]) + "; bg:" + hex2(t[k][1]) + ")").join(", ");
   if (kind === "pascal")
-    return "    (Name: '" + t.name + "'; needsColor: " + nc + ";\n" +
+    return "    (Name: '" + t.name + "'; onKinds: " + onKindsLit(t) + ";\n" +
            "     ink: (" + ink + ");\n" +
            "     dim: (fg:" + hex2(t.dim[0]) + "; bg:" + hex2(t.dim[1]) + "); " +
            "dimMono: (fg:" + hex2(t.dimMono[0]) + "; bg:" + hex2(t.dimMono[1]) + ")),";
@@ -760,34 +809,65 @@ function exportText(t, kind) {
     return t.name + " | body " + t.body.join("/") + "  chrome " + t.chrome.join("/") +
            "  dialog " + t.dialog.join("/") + "  status " + t.status.join("/") +
            "  dim " + t.dim.join("/") + "  dimMono " + t.dimMono.join("/") +
-           "  needsColor=" + (t.needsColor ? "Y" : "N");
+           "  on " + (kindsOf(t).map(x => x.label).join("+") || "-none-");
   return [t.name, t.body.join("/"), t.chrome.join("/"), t.dialog.join("/"), t.status.join("/"),
-          t.dim.join("/"), t.dimMono.join("/"), t.needsColor ? "Y" : "N"].join("\t");
+          t.dim.join("/"), t.dimMono.join("/"),
+          kindsOf(t).map(x => x.label).join("+")].join("\t");
 }
 
-/* A whole array, ready to replace TThemes. needsColor rows are pushed LAST on
-   export because ThemeCount takes a PREFIX of the table. */
+/* A whole array, ready to replace TThemes. No sorting: each row carries its own
+   onKinds set, so table order no longer decides anything. */
 function allBlock() {
-  const list = library().slice().sort((a, b) => (a.needsColor ? 1 : 0) - (b.needsColor ? 1 : 0));
+  const list = library();
   const rows = list.map(t => exportText(t, "pascal"));
   rows[rows.length - 1] = rows[rows.length - 1].replace(/,$/, "))");
   return "  TThemes: array[0.." + (list.length - 1) + "] of TTheme = (\n" + rows.join("\n") + "\n";
 }
 
 /* -------------------------------------------------------------------- library */
-const LKEY = "markit-theme-lab-v1";
-function library() {
+const LKEY = "markit-theme-lab-v2";
+const LKEY_OLD = "markit-theme-lab-v1";
+/* One-time migration: v1 saved rows carried `needsColor`, which no longer exists
+   in the app. needsColor=true meant "colour displays only" (cga/ega/vga);
+   needsColor=false meant every class, which is what a mono-legal row got. */
+function migrate(row) {
+  if (Array.isArray(row.kinds)) return row;
+  const kinds = row.needsColor ? ["cga", "ega", "vga"] : ["mono", "cga", "ega", "vga"];
+  const out = clone(row); out.kinds = kinds; delete out.needsColor;
+  return out;
+}
+function readSaved() {
   let saved = [];
   try { saved = JSON.parse(localStorage.getItem(LKEY) || "[]"); } catch (e) { saved = []; }
-  return Object.values(BUILTIN).map(clone).concat(saved);
+  if (!Array.isArray(saved)) saved = [];
+  if (!saved.some(r => Array.isArray(r.kinds)) ) {
+    try {
+      const old = JSON.parse(localStorage.getItem(LKEY_OLD) || "[]");
+      if (Array.isArray(old) && old.length) saved = saved.concat(old);
+    } catch (e) {}
+  }
+  return saved.map(migrate);
+}
+function library() {
+  return Object.values(BUILTIN).map(clone).concat(readSaved());
+}
+function flash(id, text) {
+  const el = document.getElementById(id);
+  if (!el) return;
+  el.textContent = text;
+  setTimeout(() => { if (el.textContent === text) el.textContent = ""; }, 1800);
 }
 function saveToLibrary() {
-  let saved = [];
-  try { saved = JSON.parse(localStorage.getItem(LKEY) || "[]"); } catch (e) { saved = []; }
+  const saved = readSaved();
   const t = clone(theme);
   const i = saved.findIndex(x => x.name === t.name);
   if (i >= 0) saved[i] = t; else saved.push(t);
-  localStorage.setItem(LKEY, JSON.stringify(saved));
+  try {
+    localStorage.setItem(LKEY, JSON.stringify(saved));
+    flash("savemsg", "saved \u201c" + t.name + "\u201d to the library below");
+  } catch (e) {
+    flash("savemsg", "could not save: " + e.name);
+  }
   renderLibrary();
 }
 function renderLibrary() {
@@ -797,8 +877,9 @@ function renderLibrary() {
     const row = document.createElement("div"); row.className = "librow";
     const info = document.createElement("div");
     const nm = document.createElement("div");
+    const ks = kindsOf(t);
     nm.innerHTML = "<strong>" + t.name + "</strong> " +
-      '<span class="tag">' + (t.needsColor ? "colour-only" : "mono-legal") + "</span>";
+      '<span class="tag">' + (ks.length ? "on " + ks.map(x => x.label).join("+") : "hidden everywhere") + "</span>";
     const strip = document.createElement("div"); strip.className = "strip";
     ["body", "chrome", "dialog", "status"].forEach(k => {
       const d = document.createElement("div");
@@ -810,16 +891,21 @@ function renderLibrary() {
     info.appendChild(nm); info.appendChild(strip);
     const btns = document.createElement("div");
     const load = document.createElement("button"); load.textContent = "Load";
-    load.onclick = () => { theme = clone(t); document.getElementById("tname").value = t.name;
-      document.getElementById("tcolor").checked = t.needsColor; refresh(); };
-    const cp = document.createElement("button"); cp.textContent = "Copy";
-    cp.onclick = () => copyText(exportText(t, fmt), cp);
-    btns.appendChild(load); btns.appendChild(cp);
+    load.onclick = () => {
+      theme = clone(t); document.getElementById("tname").value = t.name;
+      setKindBoxes(t.kinds); refresh();
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    };
+    const cp = document.createElement("button"); cp.textContent = "Copy colours";
+    cp.onclick = () => copyText(colorSummary(t), cp);
+    const cpp = document.createElement("button"); cpp.textContent = "Copy Pascal";
+    cpp.onclick = () => copyText(exportText(t, "pascal"), cpp);
+    btns.appendChild(load); btns.appendChild(cp); btns.appendChild(cpp);
     if (!BUILTIN[t.name]) {
       const del = document.createElement("button"); del.textContent = "Delete";
       del.onclick = () => {
-        const saved = (JSON.parse(localStorage.getItem(LKEY) || "[]")).filter(x => x.name !== t.name);
-        localStorage.setItem(LKEY, JSON.stringify(saved)); renderLibrary();
+        localStorage.setItem(LKEY, JSON.stringify(readSaved().filter(x => x.name !== t.name)));
+        renderLibrary();
       };
       btns.appendChild(del);
     }
@@ -846,9 +932,16 @@ function fallback(text, done) {
 }
 
 /* ------------------------------------------------------------------ glue / init */
+function kindBoxes() { return Array.from(document.querySelectorAll(".kind")); }
+function readKindBoxes() { return kindBoxes().filter(b => b.checked).map(b => b.value); }
+function setKindBoxes(kinds) {
+  const ks = Array.isArray(kinds) ? kinds : [];
+  kindBoxes().forEach(b => { b.checked = ks.indexOf(b.value) >= 0; });
+}
+
 function refresh() {
   theme.name = (document.getElementById("tname").value || "Untitled").slice(0, 10);
-  theme.needsColor = document.getElementById("tcolor").checked;
+  theme.kinds = readKindBoxes();
   renderSurfaces(); renderScreen(); renderDerived(); renderChecks();
   document.getElementById("export").value = exportText(theme, fmt);
   document.querySelectorAll(".tabs button").forEach(b =>
@@ -858,7 +951,7 @@ function refresh() {
 function loadTheme(n) {
   theme = clone(BUILTIN[n]);
   document.getElementById("tname").value = theme.name;
-  document.getElementById("tcolor").checked = theme.needsColor;
+  setKindBoxes(theme.kinds);
   refresh();
 }
 
@@ -874,6 +967,10 @@ function randomTheme() {
   theme.dimMono = theme.dim.slice();
   theme.name = "Cga" + String(r(100)).padStart(2, "0");
   document.getElementById("tname").value = theme.name;
+  /* Pick the display set the random palette can actually survive: a random
+     combo is almost never mono-decodable, so ask monoLegal rather than guessing. */
+  theme.kinds = monoLegal(theme) ? ["mono", "cga", "ega", "vga"] : ["cga", "ega", "vga"];
+  setKindBoxes(theme.kinds);
   refresh();
 }
 
@@ -887,9 +984,11 @@ function init() {
     document.documentElement.style.setProperty("--fs", Math.round(cw * 1.7) + "px");
   });
   document.getElementById("tname").addEventListener("input", refresh);
-  document.getElementById("tcolor").addEventListener("change", refresh);
+  kindBoxes().forEach(b => b.addEventListener("change", refresh));
   document.getElementById("rand").addEventListener("click", randomTheme);
   document.getElementById("save").addEventListener("click", saveToLibrary);
+  document.getElementById("copycolors").addEventListener("click", e =>
+    copyText(colorSummary(theme), e.currentTarget));
   document.getElementById("copy").addEventListener("click", e =>
     copyText(document.getElementById("export").value, e.currentTarget));
   document.getElementById("copyall").addEventListener("click", e =>

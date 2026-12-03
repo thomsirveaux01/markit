@@ -383,10 +383,11 @@ the native reference · HTML export byte-compared · mode set and restore · the
   measured off the running app for Dark (`$00x78 $07x2` on blank rows, `$70` chrome, `$70` status) and Blue
   (`$11x78 $17x2`, `$70` chrome, `$30` status). It flags blink / `$01` / invisible text / missing separation
   itself — but a flag is not a VM, and mono legality stays a hint until the MDA machine agrees.
-  **⚠ Its exported row format is the OLD `needsColor:` shape and no longer compiles against `TTheme`** (now
-  `onKinds: set of TVideoKind`, and table order is free so the "needsColor last" sort is obsolete). Exported
-  rows need `onKinds: [vkMono, vkCga, vkEga, vkVga]`-style sets instead; **unfixed** — the lab is a design
-  aid, not a build input, so it is not caught by any gate.
+  Its export matches the live `TTheme`: each row carries `onKinds: [vkMono, …]` and table order is free (no
+  sort). **Verified byte-faithful to the three real rows in `dos/markit.pas`.** "Copy colours to clipboard"
+  emits a plain-text four-surface nibble summary for pasting into chat; the library stores `onKinds` under
+  `markit-theme-lab-v2` and migrates v1 `needsColor` rows on read. Still a design aid, not a build input, so
+  no gate covers it — the export check is a scratchpad harness, not CI.
 
 ### Deferred — needs a fresh decision before any work
 * **Scrollbars on/off option** (user intent, not yet ordered as work). EDIT shows the right-hand vertical
