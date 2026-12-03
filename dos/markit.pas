@@ -2277,7 +2277,7 @@ end;
 { The word under the caret: anchor at its first byte, caret past its last. A
   click on punctuation selects nothing, which is what EDIT does. }
 procedure SelectWordAtCaret;
-var line: string; s, e: Integer;
+var line: string; s, e, p: Integer;
 begin
   line := Lines[CurLine];
   if Length(line) = 0 then Exit;
@@ -2285,6 +2285,16 @@ begin
   if s > Length(line) then s := Length(line);   { clicked past EOL: the last character }
   while (s > 1) and IsCont(Ord(line[s])) do Dec(s);
   if not WordChar(Ord(line[s])) then Exit;
+  { Back up over the REST of the word. Without this a click mid-word selected only
+    the letters from the caret to the word end. Step to the previous character's
+    LEAD byte before testing it, so a UTF-8 sequence is never split. }
+  while (s > 1) do
+  begin
+    p := s - 1;
+    while (p > 1) and IsCont(Ord(line[p])) do Dec(p);
+    if not WordChar(Ord(line[p])) then Break;
+    s := p;
+  end;
   e := s;
   while (e < Length(line)) and WordChar(Ord(line[e+1])) do Inc(e);
   CurCol := s - 1;
