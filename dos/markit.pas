@@ -78,6 +78,9 @@ const
   { Synthetic key records from NextKey itself: they must be values INT 16h can
     never return, or a real key collides ($0F arrived as Shift+Tab). }
   KEY_ALTARM = $FF;   { bare Alt pressed: toggle the menu bar }
+  { Mouse activity. The details ride in the Mouse* globals, filled by PollMouse;
+    same rule as KEY_ALTARM - a value INT 16h can never return. }
+  KEY_MOUSE  = $FE;
 
 type
   { NOT packed: packed-record field access costs shift/mask sequences on an 8088,
@@ -238,6 +241,24 @@ var
   AltSeen:    LongInt;    { Alt presses seen by any poll (proof the read works) }
   OldInt1B: Pointer;      { saved Ctrl-Break vector (INT 1Bh) }
   BreakGuardOn: Boolean;
+
+  { INT 33h state. Filled only by InitMouse/PollMouse: with no driver present
+    MousePresent stays False and nothing else in this section ever runs. }
+  MousePresent: Boolean;
+  MouseBtnCount: Byte;    { AX=0000 BX: buttons the driver reports }
+  MouseWheelApi: Boolean; { AX=0011 answered 574D (CuteMouse, VMMouse, 4DOS...) }
+  MouseWheelDev: Boolean; { ...and CX bit 0: a wheel is physically attached }
+  MouseCellW, MouseCellH: Word;  { pixels per text cell, from AX=0026 }
+  MousePX, MousePY: Word;        { raw driver pixels }
+  MouseCol, MouseRow: Integer;   { 1-based screen cell under the pointer }
+  MouseBtn: Byte;                { button bits as of the last poll }
+  MouseEvt: Byte;                { what the last poll detected (ME_*) }
+  MouseMoved: Boolean;           { pointer moved while a button was held }
+  MouseWheelAcc: Integer;        { wheel ticks not yet consumed by a handler }
+  MouseShown: Boolean;           { driver cursor visibility, ONE boolean }
+  MouseWake: LongInt;            { /P: wake-ups delivered (proof the poll runs) }
+  MousePressTick: LongInt;       { last press, for double-click detection }
+  MousePressCol, MousePressRow: Integer;
 
   PerfOn: Boolean;
   PerfPhases: Boolean;  { live per-frame timing - OFF while benching }
@@ -433,6 +454,10 @@ end;
 
 { Writes one row's cells that differ between Shadow and video memory; separate
   so FlushVideo can call it per dirty row. ONE Word store per changed cell. }
+{ Defined with the mouse section; a paint must not happen under the driver's
+  own cursor, which it draws over the top of our cells. }
+procedure MouseHideNow; forward;
+
 procedure FlushRows(lo, hi: Integer);
 var k: Integer;
 begin
@@ -463,6 +488,7 @@ begin
     memory): full 4000-byte writes serialize against the CRT refresh on 8088. }
   if FullRedraw then
   begin
+    MouseHideNow;
     { Plain element loops, NOT Move(): in the LARGE model a Move to the absolute
       $B000/$B800 arrays did not land in video memory; direct writes do. }
     if IsMono then
@@ -480,6 +506,7 @@ begin
   { Per-row diff: a keystroke marks one text row + the status line, so this
     touches ~160 cells instead of the 2000 the full-screen diff walked. }
   if not DirtyAny then Exit;      { nothing changed at all: zero work }
+  MouseHideNow;                   { a no-op flush must not hide the pointer }
   for r := 1 to ROWS do
     if RowDirty[r] then
     begin
@@ -1121,6 +1148,206 @@ begin
   Result := (reg.Flags and fCARRY) = 0;
 end;
 
+{ ------------------------------------------------------------------- mouse ----
+  INT 33h. The vector is judged BEFORE it is called: with no driver installed it
+  is null or a BIOS IRET stub, and calling either executes whatever is there.
+  Nothing here writes driver state except the documented cursor-visibility calls
+  (0001/0002) and putting the pointer back where it was after the 0000 reset.
+  NEVER 0007/0008: those DEFINE the cursor range (RBIL M-330007/08, MS Mouse
+  Programmer's Reference functions 7/8), and "reading" them with CX=DX=0 pins the
+  pointer to (0,0) - the classic false "there is no mouse here". Cell size comes
+  from 0026, which is a read: MS and CuteMouse both answer 639x199 for 8x8 cells,
+  but it is a driver answer, not a constant to assume. }
+
+const
+  MB_LEFT = 1; MB_RIGHT = 2; MB_MIDDLE = 4;   { INT 33h button bits }
+  { What one poll detected. Delivered to the main loop as ONE synthetic key
+    record so the mouse rides the existing keyboard dispatcher instead of
+    repainting re-entrantly from inside the input layer. }
+  ME_NONE = 0; ME_PRESS = 1; ME_RELEASE = 2; ME_DRAG = 3; ME_WHEEL = 4;
+
+function Sgn8(v: Byte): Integer;
+begin
+  if v > 127 then Result := Integer(v) - 256 else Result := Integer(v);
+end;
+
+{ ONE boolean guards both calls: 0001/0002 are a visibility COUNTER in some
+  drivers, so an unbalanced pair can hide the pointer for good. }
+procedure MouseShowNow;
+var reg: Registers;
+begin
+  if MousePresent and not MouseShown then
+  begin
+    MouseShown := True;
+    FillChar(reg, SizeOf(reg), 0);
+    reg.AX := $0001;
+    Intr($33, reg);
+  end;
+end;
+
+procedure MouseHideNow;
+var reg: Registers;
+begin
+  if MousePresent and MouseShown then
+  begin
+    MouseShown := False;
+    FillChar(reg, SizeOf(reg), 0);
+    reg.AX := $0002;
+    Intr($33, reg);
+  end;
+end;
+
+procedure MouseMapCell;
+var c, r: Integer;
+begin
+  c := Integer(MousePX) div Integer(MouseCellW) + 1;
+  r := Integer(MousePY) div Integer(MouseCellH) + 1;
+  if c < 1 then c := 1;
+  if c > COLS then c := COLS;
+  if r < 1 then r := 1;
+  if r > ROWS then r := ROWS;
+  MouseCol := c; MouseRow := r;
+end;
+
+{ Presence, button count, wheel capability, pixels per cell. A machine with no
+  driver costs one IVT read and nothing else. }
+procedure InitMouse;
+var reg: Registers; seg, ofs: Word; b: Byte; px, py: Word;
+begin
+  MousePresent := False;
+  MouseBtnCount := 0;
+  MouseWheelApi := False;
+  MouseWheelDev := False;
+  MouseCellW := 8; MouseCellH := 8;   { the text-mode default, if 0026 says nothing }
+  ofs := PWord(Ptr($0000, $00CC))^;
+  seg := PWord(Ptr($0000, $00CE))^;
+  if (seg = 0) and (ofs = 0) then Exit;
+  b := PByte(Ptr(seg, ofs))^;
+  { An entry point that returns without doing anything is not a driver: IRET $CF,
+     far IRET $FF/7, RET $C3, RETF $CB. (CuteMouse's handler starts $FC CLD; MS
+     MOUSE starts with a push - neither is masked by this test.) }
+  if (b = $CF) or (b = $FF) or (b = $C3) or (b = $CB) then Exit;
+  FillChar(reg, SizeOf(reg), 0);
+  reg.AX := $0003;               { where the pointer is, before the reset moves it }
+  Intr($33, reg);
+  px := reg.CX; py := reg.DX;
+  FillChar(reg, SizeOf(reg), 0);
+  reg.AX := $0000;               { the documented init/status call }
+  Intr($33, reg);
+  if reg.AX <> $FFFF then Exit;  { a vector that is not a driver: not ours to use }
+  MousePresent := True;
+  MouseBtnCount := reg.BX and $FF;
+  { 0000 recentres the pointer. Jumping it under the user's hand at startup is not
+    "leave the driver as we found it", so put it back. }
+  FillChar(reg, SizeOf(reg), 0);
+  reg.AX := $0004; reg.CX := px; reg.DX := py;
+  Intr($33, reg);
+  FillChar(reg, SizeOf(reg), 0);
+  reg.AX := $0011;               { WheelAPI signature; unassigned elsewhere, so a
+                                     driver that lacks it echoes AX back unharmed }
+  Intr($33, reg);
+  MouseWheelApi := (reg.AX = $574D);
+  MouseWheelDev := MouseWheelApi and ((reg.CX and $0001) <> 0);
+  FillChar(reg, SizeOf(reg), 0);
+  reg.AX := $0026;               { max virtual coordinates (a read) }
+  Intr($33, reg);
+  if (Integer(reg.CX) >= COLS) and (Integer(reg.DX) >= ROWS) then
+  begin
+    MouseCellW := (Integer(reg.CX) + 1) div COLS;
+    MouseCellH := (Integer(reg.DX) + 1) div ROWS;
+    if MouseCellW = 0 then MouseCellW := 8;
+    if MouseCellH = 0 then MouseCellH := 8;
+  end;
+  MousePX := px; MousePY := py;
+  MouseMapCell;
+  MouseShown := False;           { 0000 leaves the cursor hidden; keep it hidden }
+  MouseBtn := 0; MouseEvt := ME_NONE; MouseWheelAcc := 0;
+  MousePressTick := -1000;
+end;
+
+{ The driver is left exactly as found - no uninstall, no range, no sensitivity.
+  The one thing that must be undone is our own hidden cursor: 0000 hid it, and a
+  pointer left hidden would be missing at C:\> until some other program showed it. }
+procedure DoneMouse;
+var reg: Registers;
+begin
+  if not MousePresent then Exit;
+  MouseShown := True;
+  FillChar(reg, SizeOf(reg), 0);
+  reg.AX := $0001;
+  Intr($33, reg);
+  MousePresent := False;
+end;
+
+{ Polled from NextKey's idle loop - never from a hook and never during a paint.
+  A click that opens AND closes between two polls (a long export) leaves the
+  button byte unchanged, so the 0005/0006 counters, which are "since the last
+  call", are read every poll and carry the edge the state byte missed. }
+procedure PollMouse;
+var reg: Registers;
+  x, y: Word; btn, prev: Byte; whl, lp, lr: Word;
+  pressed, released: Boolean;
+begin
+  MouseEvt := ME_NONE;             { one delivery per poll: a dropped event cannot spin }
+  if not MousePresent then Exit;
+  FillChar(reg, SizeOf(reg), 0);
+  reg.AX := $0003;
+  Intr($33, reg);
+  x := reg.CX; y := reg.DX;
+  btn := reg.BX and $FF;
+  whl := 0;
+  { BH is the wheel only on a driver that both speaks the WheelAPI AND says a
+    wheel is attached: CTMOUSE without /O answers 574D with CX=0, and BH is then
+    padding, so an ordinary button word would read as a phantom scroll. }
+  if MouseWheelApi and MouseWheelDev then whl := Sgn8((reg.BX shr 8) and $FF);
+  FillChar(reg, SizeOf(reg), 0);
+  reg.AX := $0005; reg.BX := 0;    { left presses since the last call }
+  Intr($33, reg);
+  lp := reg.BX;
+  FillChar(reg, SizeOf(reg), 0);
+  reg.AX := $0006; reg.BX := 0;    { left releases since the last call }
+  Intr($33, reg);
+  lr := reg.BX;
+
+  if whl <> 0 then Inc(MouseWheelAcc, whl);
+
+  if (x <> MousePX) or (y <> MousePY) then
+  begin
+    MousePX := x; MousePY := y;
+    MouseMapCell;
+    MouseShowNow;                  { it reappears the moment the pointer moves }
+    if (MouseBtn and MB_LEFT) <> 0 then MouseMoved := True;
+  end;
+
+  prev := MouseBtn;
+  MouseBtn := btn;
+  pressed    := ((btn and MB_LEFT) <> 0) and ((prev and MB_LEFT) = 0);
+  released   := ((btn and MB_LEFT) = 0) and ((prev and MB_LEFT) <> 0);
+
+  if pressed then
+  begin
+    MouseEvt := ME_PRESS;
+    MouseMoved := False;
+  end
+  else if released then
+    MouseEvt := ME_RELEASE
+  else if lp > 0 then               { a whole click fitted between two polls }
+  begin
+    MouseEvt := ME_PRESS;
+    MouseMoved := False;
+  end
+  else if ((btn and MB_LEFT) <> 0) and MouseMoved then
+  begin
+    MouseEvt := ME_DRAG;
+    MouseMoved := False;   { one event per motion: held still must not re-fire it }
+  end
+  else if MouseWheelAcc <> 0 then
+    MouseEvt := ME_WHEEL;
+
+  if (MouseEvt = ME_NONE) and (lr > 0) then
+    MouseEvt := ME_RELEASE;         { a release with no press seen: end the gesture }
+end;
+
 { Every BIOS data area read goes through an explicit far pointer from Ptr(), never the
   Mem[]/MemW[]/MemL[] intrinsics. (The idle `q=1` telemetry was the 001E/001C offset error.) }
 
@@ -1176,6 +1403,7 @@ begin
 end;
 
 procedure DrawStatusBar; forward;   { /P telemetry repaint from inside NextKey }
+procedure DrawMouseTel; forward;    { /P mouse readout, same idle repaint }
 function BiosTicks: LongInt; forward; { defined with the perf helpers below }
 
 procedure NextKey;
@@ -1189,6 +1417,15 @@ var reg: Registers;
     KeyCh    := #0;
     KeyScan  := KEY_ALTARM;
     KeyFlags := 0;
+  end;
+
+  { A mouse event arrives the same way: one record, details in MouseEvt. }
+  procedure EmitMouse;
+  begin
+    KeyCh    := #0;
+    KeyScan  := KEY_MOUSE;
+    KeyFlags := 0;
+    Inc(MouseWake);
   end;
 
 begin
@@ -1207,8 +1444,18 @@ begin
   end
   else
     AltLastDown := False;
+  { The mouse is polled ONLY here, never on entry: with a key already queued this
+    loop does not run, so typing pays no INT 33h calls at all. A click that
+    happened during a repaint is not lost - the 0005/0006 counters are still
+    waiting for the first poll. }
   while not KeyQueued do
   begin
+    PollMouse;
+    if MouseEvt <> ME_NONE then
+    begin
+      EmitMouse;
+      Exit;
+    end;
     if AltHeldNow then
     begin
       if not AltLastDown then
@@ -1225,6 +1472,7 @@ begin
     begin
       TelTick := BiosTicks;
       DrawStatusBar;
+      DrawMouseTel;
       FlushVideo;
     end;
   end;
@@ -1986,6 +2234,155 @@ begin
   if extend and SelOn and (SelLine = CurLine) and (SelCol = CurCol) then
     SelOn := False;   { met again at the anchor: nothing to paint }
   SelRepaint;
+end;
+
+{ ------------------------------------------------------- mouse, text area ----
+  The behaviour baseline is MS-DOS EDIT's mouse table (Using MS-DOS 6.22,
+  Table 15.1): a click positions the cursor, a drag selects, a double-click
+  selects the word. The right button does nothing - EDIT gives it context help,
+  which we have no equivalent of yet, so it is deliberately unclaimed. }
+
+const
+  DBL_TICKS = 9;   { second press within ~0.5 s of the first (BIOS ticks are ~18/s) }
+  DBL_COLS  = 2;   { ...and within this many columns, same row }
+
+{ Cell -> caret, mirroring DrawTextArea: screen row r is document line
+  VScroll+(r-EDIT_TOP), and screen column c is that line's visual column
+  VCols(line,HScroll)+(c-EDIT_LEFT). Deriving it any other way puts the caret on
+  the wrong glyph as soon as a TAB or a horizontal scroll is in play. }
+procedure PlaceCaretAtCell(col, row: Integer);
+var j, cell, vcol: Integer;
+  line: string;
+begin
+  j := VScroll + (row - EDIT_TOP);
+  if j < 0 then j := 0;
+  if j > High(Lines) then j := High(Lines);
+  CurLine := j;
+  line := Lines[CurLine];
+  cell := col - EDIT_LEFT;
+  if cell < 0 then cell := 0;
+  vcol := VCols(line, HScroll) + cell;
+  CurCol := ByteAtCol(line, vcol) - 1;   { ByteAtCol is 1-based, CurCol counts bytes before }
+  if CurCol > Length(line) then CurCol := Length(line);
+end;
+
+function WordChar(b: Byte): Boolean;
+begin
+  Result := ((b >= Ord('A')) and (b <= Ord('Z'))) or
+            ((b >= Ord('a')) and (b <= Ord('z'))) or
+            ((b >= Ord('0')) and (b <= Ord('9'))) or
+            (b = Ord('_')) or IsCont(b);   { keep a UTF-8 sequence in one word }
+end;
+
+{ The word under the caret: anchor at its first byte, caret past its last. A
+  click on punctuation selects nothing, which is what EDIT does. }
+procedure SelectWordAtCaret;
+var line: string; s, e: Integer;
+begin
+  line := Lines[CurLine];
+  if Length(line) = 0 then Exit;
+  s := CurCol + 1;
+  if s > Length(line) then s := Length(line);   { clicked past EOL: the last character }
+  while (s > 1) and IsCont(Ord(line[s])) do Dec(s);
+  if not WordChar(Ord(line[s])) then Exit;
+  e := s;
+  while (e < Length(line)) and WordChar(Ord(line[e+1])) do Inc(e);
+  CurCol := s - 1;
+  SelAnchor;
+  CurCol := e;
+  SelRepaint;
+end;
+
+{ Wheel scroll. The view moves under the caret and the caret is carried with it,
+  as Page Up/Down carry it: leave the caret outside the window and UpdateScroll
+  snaps the scroll straight back, which reads as a wheel that does nothing. }
+procedure WheelScroll;
+var visH, nl: Integer;
+begin
+  visH := EDIT_BOTTOM - EDIT_TOP + 1;
+  while MouseWheelAcc > 0 do     { WheelAPI: positive = rolled down/away from the user }
+  begin
+    Dec(MouseWheelAcc);
+    if VScroll + visH - 1 < High(Lines) then Inc(VScroll);
+  end;
+  while MouseWheelAcc < 0 do
+  begin
+    Inc(MouseWheelAcc);
+    if VScroll > 0 then Dec(VScroll);
+  end;
+  nl := CurLine;
+  if nl < VScroll then nl := VScroll
+  else if nl >= VScroll + visH then nl := VScroll + visH - 1;
+  if nl <> CurLine then
+  begin
+    CurLine := nl;
+    if CurCol > Length(Lines[CurLine]) then CurCol := Length(Lines[CurLine]);
+  end;
+end;
+
+procedure HandleMouseText;
+var visH: Integer;
+begin
+  case MouseEvt of
+    ME_PRESS:
+      begin
+        if (MousePressTick >= 0) and
+           (BiosTicks - MousePressTick <= DBL_TICKS) and
+           (MousePressRow = MouseRow) and
+           (Abs(MousePressCol - MouseCol) <= DBL_COLS) then
+        begin
+          SelClear;
+          PlaceCaretAtCell(MouseCol, MouseRow);
+          SelectWordAtCaret;
+          MousePressTick := -1000;   { a third click is not another double-click }
+        end
+        else
+        begin
+          SelClear;                          { a plain click drops the selection }
+          PlaceCaretAtCell(MouseCol, MouseRow);
+          SelAnchor;                         { the press point is the drag anchor }
+          SelRepaint;
+          MousePressTick := BiosTicks;
+          MousePressCol := MouseCol;
+          MousePressRow := MouseRow;
+        end;
+      end;
+    ME_DRAG:
+      begin
+        { Dragging onto the top or bottom text row scrolls, so a selection can run
+          past one screen; UpdateScroll marks everything dirty when VScroll moves. }
+        visH := EDIT_BOTTOM - EDIT_TOP + 1;
+        if (MouseRow <= EDIT_TOP) and (VScroll > 0) then
+          Dec(VScroll)
+        else if (MouseRow >= EDIT_BOTTOM) and (VScroll + visH - 1 < High(Lines)) then
+          Inc(VScroll);
+        PlaceCaretAtCell(MouseCol, MouseRow);
+        SelRepaint;
+      end;
+    ME_RELEASE:
+      begin
+        if SelOn and not SelHasSpan then SelOn := False;  { anchor met the caret again }
+      end;
+    ME_WHEEL: WheelScroll;
+  end;
+end;
+
+{ One place where a mouse event meets the UI state, mirroring the keyboard
+  dispatch in the main loop. Wired so far: the text area. The menu bar,
+  popdowns, scrollbars, the file browser and the dialogs are the next phases,
+  and until they are they simply ignore the event. }
+procedure HandleMouseEvent;
+begin
+  if MouseEvt = ME_WHEEL then
+  begin
+    if InBrowser or InMenu or InMenuBar or InHelp or InAbout then Exit;
+    WheelScroll;
+    Exit;
+  end;
+  if InBrowser or InMenu or InMenuBar or InHelp or InAbout then Exit;
+  if (MouseRow < EDIT_TOP) or (MouseRow > EDIT_BOTTOM) or
+     (MouseCol < EDIT_LEFT) or (MouseCol > EDIT_RIGHT) then Exit;
+  HandleMouseText;
 end;
 
 { A keystroke over a selection REPLACES it: one patch carries the whole removed span, so
@@ -3623,6 +4020,39 @@ begin
   end;
 end;
 
+{ /P only: the mouse state at the right end of the menu row, which has the room
+  the status row has not. Live from the idle poll, so it shows the last cell the
+  pointer was seen in - and with no driver, `M none`, which is the answer that
+  matters on a machine without one. }
+procedure DrawMouseTel;
+var s: string;
+begin
+  if not PerfOn then Exit;
+  { Sequential appends only: a multi-operand + chain links back
+    fpc_ansistr_concat_multi, the 1,167 B helper the rest of this file avoids. }
+  s := 'M ';
+  if MousePresent then
+  begin
+    s := s + Int16ToStr(MouseCol);
+    s := s + ',';
+    s := s + Int16ToStr(MouseRow);
+    s := s + ' b';
+    s := s + Int16ToStr(MouseBtnCount);
+    if (MouseBtn and MB_LEFT) <> 0 then s := s + ' L';
+    if (MouseBtn and MB_RIGHT) <> 0 then s := s + ' R';
+    if MouseWheelAcc <> 0 then
+    begin
+      s := s + ' w';
+      s := s + Int16ToStr(MouseWheelAcc);
+    end;
+    s := s + ' k';
+    s := s + IntToStrLocal(MouseWake);
+  end
+  else
+    s := s + 'none';
+  PutStr(COLS - Length(s), MENU_ROW, s, aChrome);
+end;
+
 { Parent label with the live value in parentheses, FreeDOS-Edit style: "Tabs (8)".
   Sequential appends -- a 3-operand + chain pulls in the concat_multi helper. }
 function TabItemLabel: string;
@@ -4381,6 +4811,7 @@ end;
 procedure ExitApp;
 begin
   RemoveBreakGuard;
+  MouseHideNow;   { no pointer blob left on the screen we are about to tear down }
   { Restore the original video mode, then clear the screen with a visible
     attribute ($07) so the BIOS prints the C:\> prompt visibly. }
   HideCursor;
@@ -4393,6 +4824,7 @@ begin
   FlushVideo;
   SetCursor(1, 1);
   ShowCursor;
+  DoneMouse;   { the driver had the pointer visible at the prompt; leave it that way }
   Halt;
 end;
 
@@ -4690,6 +5122,7 @@ begin
   TapeInit;
   InitVideo;
   InstallBreakGuard;
+  InitMouse;    { one IVT read when there is no driver, and that is the whole cost }
   ShowCursor;   { once; RenderAll only repositions, never re-shows }
   NewDoc;
   RenderAll;
@@ -4716,7 +5149,14 @@ begin
   end;
   repeat
     NextKey;
-    if InBrowser then
+    if KeyScan = KEY_MOUSE then
+    begin
+      HandleMouseEvent;
+      { Clear it here, not in the producer: a UI state that ignores the event must
+        still leave the next NextKey able to block, or the loop spins. }
+      MouseEvt := ME_NONE;
+    end
+    else if InBrowser then
     begin
       HandleBrowserKey;
       if not InBrowser then

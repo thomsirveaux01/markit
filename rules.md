@@ -213,6 +213,18 @@ separately.
 **Everything listed below is NOT done.**
 
 ### Open — container-testable, no VM needed
+* **Mouse support — text area shipped in the working tree (NOT yet deployed); UI surfaces not started.**
+  Built and container-verified: INT 33h core (IVT-vector judged before any call, `AX=0000` reset then the
+  pre-reset position restored with `AX=0004`), text-area click, drag-select, double-click **word select**,
+  drag auto-scroll at the top/bottom text rows, and **wheel** on both injection paths. Events ride the
+  existing keyboard dispatcher as one synthetic record (`KEY_MOUSE`) and are polled **only from `NextKey`'s
+  idle loop**, so typing pays zero INT 33h calls. **Remaining:** double-click **open file** (only the
+  word-select half exists), then menu bar / popdowns / scrollbars, then browser and dialogs, then the
+  Display/Tabs windows. Right button stays **unclaimed** (EDIT gives it context help). On-target behaviour
+  is a **hand test** — 86Box never receives synthetic pointer events.
+  **⚠ `ME_DRAG` fires once per motion, so holding the button still at the top or bottom row does NOT keep
+  scrolling** — a continuous edge-scroll needs a timer, which this design deliberately has none of; EDIT
+  keeps scrolling while held. Open UX gap, not a fault.
 * **`Ctrl+Ins` is unbound and the mechanism is still open.** Measured twice on two boots: it is delivered
   (the BIOS ring head advances) and does **nothing** — it reaches neither branch of the scan `$52` case.
   `keydump` reads the record as correct (`AL=$00`, `sc=$52`) but the post-`Intr()` `0040:17` sample goes
@@ -358,10 +370,8 @@ the native reference · HTML export byte-compared · mode set and restore · the
 `Alt+F`/`Alt+H`, F10) · Shift+Tab walk · clean exit restoring a normal prompt.
 
 ### Parked — ready, no work without an order
-* **Clipboard remainder (T33) — PARKED 2026-12-02 by user order.** (a) `CLIPBOARD.TXT` disk interop, which
-  needs a decision about where to write it. (b) mouse-drag selection is **not blocked**: it is in scope of
-  the mouse work now in progress and is container-testable (*Harnesses & validation*). Line-mode copy and
-  the `Ctrl+Ins` binding are the open items above.
+* **Clipboard remainder (T33) — PARKED 2026-12-02 by user order.** `CLIPBOARD.TXT` disk interop, which needs
+  a decision about where to write it. Line-mode copy and the `Ctrl+Ins` binding are the open items above.
 * **MARKIT-vs-`EDIT.COM` snappiness** — not measured. `EDIT.COM` runs in the `dos622-test` container (MS-DOS
   6.22) and typed keys reach it reliably there; the keystroke-rate comparison itself still needs a VM.
 ### Theming — deployed in build 25 (2026-12-03)

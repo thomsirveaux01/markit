@@ -217,8 +217,20 @@ feel questions need a VM.
   (ms, scheduled on the PIC timer). A **409 Conflict** means a sequence is still in flight — space POSTs
   out, do not treat it as "mouse unsupported".
 - **XTEST also works** — `libXtst` via Python `ctypes`, no installs:
-  `tools/container/xmouse.py` (`move dx dy n` / `abs x y` / `click btn n` / `keys "text"` / `query`) on
-  `DISPLAY=:99`. **X buttons 4/5 are wheel up/down.** Use it when the REST API is busy.
+  `tools/container/xmouse.py` (`move dx dy n` / `abs x y` / `click btn n` / `down btn` / `up btn` /
+  `keys "text"` / `query`) on `DISPLAY=:99`. **X buttons 4/5 are wheel up/down.** Use it when the REST API
+  is busy. `down`/`up` hold a button, which is the only way to make a drag: `down 1`, `move`, `up 1`.
+- **`abs` does NOT move the guest pointer** `[MEAS 2026-12-03]` — an XTEST absolute warp leaves the driver
+  reading `80,25` unchanged, because a DOS driver integrates **relative** mickeys and never learns where the
+  X cursor is. Only `move` walks it, so a scripted drag must **dead-reckon from where the pointer already
+  is**. Over-clamping parks it at cell `80,25`, off the text area, where the app correctly ignores every
+  click — which reads as "the mouse is dead" and is not.
+- **Drag calibration on this display `[MEAS 2026-12-03]`: 4 X-pixels per text COLUMN, 8 per ROW**, so
+  `move -4 0 N` shifts the highlighted cell N columns left. Verified by dragging and reading the inverse run
+  back off the attribute plane (a 10-cell drag selected exactly the predicted 5 cells after the row offset).
+- **The wheel reaches the app, not just a probe** `[MEAS 2026-12-03]` (CTMOUSE `/O`, MARKIT `/P`):
+  XTEST buttons 4/5 and REST `mouse_wheel` both scroll the view and raise the `/P` wake counter. Under
+  MS MOUSE alone the app stays **inert** to the wheel (`wheelapi=N wheeldev=N` measured) — no phantom scroll.
 - **⚠⚠ THE PROBE TRAP.** `INT 33h AX=0000` is **Reset Mouse System**: it zeroes the motion counters,
   recentres the cursor **and restores the default cursor range**, so a probe that calls it can neither see
   prior motion nor observe a range some earlier program set. `AX=000C` **writes** the position.
@@ -233,6 +245,11 @@ feel questions need a VM.
   (press / release counts), `AX=0026` (max virtual coords), `AX=0011` (wheel capability — unassigned in
   RBIL, so a driver that lacks it echoes `AX` back and is unharmed). **A change in a mutable field is not
   evidence of motion unless the probe provably did not write it.**
+- **Cell size is 8×8 on BOTH drivers here** `[MEAS 2026-12-03]`, measured in `N` mode so nothing was
+  written: MS MOUSE 9.01 and CTMOUSE 2.1b4 both answer `AX=0026` with `maxx=027F maxy=00C7` → 8×8. Do **not**
+  write down "the MS driver gives 8×16": that claim was made and is wrong. Deriving the cell from `AX=0026`
+  is still mandatory — it is what makes the app correct on a driver that answers differently — but the
+  container cannot exercise that case, only confirm the two drivers it has.
 - **`AX=000B` mickeys are not dependable evidence of motion** — they read 0 on MS Mouse 9.01 while the
   position was changing. Position and the press counters are the evidence.
 - **A driver that is installed and answering is NOT evidence a mouse works** — every driver here answered

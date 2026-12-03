@@ -78,6 +78,16 @@ def main():
             x11.XFlush(d)
             time.sleep(0.05)
         print("XCLICK btn%d x%d sent" % (btn, n))
+    elif cmd == "down":          # hold a button down (for a drag: down, move, up)
+        btn = int(sys.argv[2]) if len(sys.argv) > 2 else 1
+        xtst.XTestFakeButtonEvent(d, btn, 1, 0)
+        x11.XFlush(d)
+        print("XDOWN btn%d sent" % btn)
+    elif cmd == "up":
+        btn = int(sys.argv[2]) if len(sys.argv) > 2 else 1
+        xtst.XTestFakeButtonEvent(d, btn, 0, 0)
+        x11.XFlush(d)
+        print("XUP btn%d sent" % btn)
     elif cmd == "query":
         scr = x11.XDefaultScreen(d)
         # root window of the screen
