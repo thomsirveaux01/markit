@@ -8,9 +8,25 @@
   a T1 source in the first place (skill known-bad 9).
 
   The books say F000:AA55 was never the card test anyway:
-  * Dyck/Dyck/Kliewer, "EGA & VGA Programmer's Reference Guide" 2nd ed, section
-    "Presence Test": try INT 10h AX=1A00 for VGA; if unsupported, fall to
-    INT 10h AH=12h AL=10h, "unique to the EGA", which returns installed memory.
+  * IBM "PS/2 and PC BIOS Interface Technical Reference" (May88) p.2-32 and the
+    same book's "Video Function Compatibility / Video Presence Test" (p.4-14):
+    AH=12H, **(BL) = 10H - Return EGA information**; if on return BL = 10H an
+    EGA is NOT present, otherwise it is. The selector is BL, NOT AL.
+  * Dyck/Dyck/Kliewer, "EGA & VGA Programmer's Reference Guide" 2nd ed,
+    "Presence Test": AX=1A00 for VGA, else AH=12h with "BL must be set to 10h to
+    return the EGA information"; "if BL remains set to 10h, an EGA is not
+    installed (if installed, the value will be between 0 and 3)".
+  * RBIL release 61, AH=12h/BL=10h: BH = video state (00 colour /ports 3Dx/,
+    01 mono /3Bx/), BL = installed memory (00=64K 01=128K 02=192K 03=256K),
+    CH = feature connector bits, CL = switch settings. **AH is destroyed by at
+    least the Tseng ET4000 BIOS v8.00n, so never test AH after the call.**
+    RBIL's own presence check is BH=FFh (unchanged on return if absent); the
+    alternate is CX=FFFFh and testing whether it changed.
+  * Epson DBIOS: "subfunctions for function 12h are called by (BL) register
+    values, and not (AL) register values as in other functions" -- the trap this
+    probe fell into first time: an AL=10h call is an unknown subfunction, the
+    BIOS leaves the registers alone, and the probe reports "no EGA" on a real
+    EGA. A test that can only ever answer "no" looks exactly like a working one.
   * Ferraro, "Programmer's Guide to the EGA, VGA and Super VGA Cards" 3rd ed:
     EGA identity lives in the VIDEO BIOS at C000:0000 (55 AA), copyright at
     C000:0009, an IBM identifier at C000:001E -- nowhere near F000.
@@ -22,7 +38,6 @@
   ladder) -- so one screenshot shows whether the fix would correct EGA without
   breaking the three machines that already work. Output is sized to fit one 80x25
   screen: the VM tester takes ONE screenshot, so nothing may scroll off.
-
   Prints to the SCREEN, not a file (a lost file write once made a probe look like
   it had run and printed nothing). Run on ALL FOUR machines -- the CGA column is
   what proves AX=1210h does not lie the other way.
@@ -92,18 +107,20 @@ begin
   VgaAnswered := (r.AL = $1A) and (r.BX <> 0);
 end;
 
-{ AX=1210h: EGA/VGA static function table. Sentinels so "the call did something"
-  is visible -- an unsupported INT 10h echoes the registers back unchanged. }
+{ AH=12h BL=10h: Return EGA information (EGA and later). Sentinels on BL (the
+  selector itself, Dyck's positive test) and BH (RBIL's own check) so "the call
+  did nothing" is visible; CX=FFFFh is RBIL's third check. Do not read AH back. }
 procedure AskEgaInfo(var bh, bl, ch, cl: Byte; var changed: Boolean);
 var r: Registers;
 begin
   FillChar(r, SizeOf(r), 0);
-  r.AX := $1210;
-  r.BX := $BEEF;
-  r.CX := $BEEF;
+  r.AH := $12;
+  r.BL := $10;
+  r.BH := $FF;
+  r.CX := $FFFF;
   Intr($10, r);
   bh := r.BH; bl := r.BL; ch := r.CH; cl := r.CL;
-  changed := (r.BX <> $BEEF) or (r.CX <> $BEEF);
+  changed := (r.BL <> $10) or (r.BH <> $FF) or (r.CL <> $FF);
 end;
 
 { 0 = unknown, 1 = MDA/mono, 2 = CGA, 3 = EGA, 4 = VGA-class. }
@@ -145,21 +162,23 @@ begin
   if (reg.AL = $1A) and (reg.BX <> 0) then WriteLn('   => VGA-class')
   else WriteLn('   => echoed, NOT VGA');
 
-  { 4. THE TEST: AH=12h AL=10h, EGA and VGA only }
+  { 4. THE TEST: AH=12h BL=10h, EGA and VGA only. BL is the selector. }
   AskEgaInfo(reg.BH, reg.BL, reg.CH, reg.CL, b_tmp);
   egaOk := b_tmp;
-  Write('AX=1210 -> BX='); HexByte(reg.BH); HexByte(reg.BL);
-  Write('  CX='); HexByte(reg.CH); HexByte(reg.CL);
-  if egaOk then WriteLn('   => EGA/VGA INFO')
-  else WriteLn('   => sentinels SURVIVED, no EGA BIOS');
+  Write('AH=12 BL=10 -> BH='); HexByte(reg.BH);
+  Write(' BL='); HexByte(reg.BL);
+  Write(' CH='); HexByte(reg.CH);
+  Write(' CL='); HexByte(reg.CL);
+  if egaOk then WriteLn('  => EGA INFO')
+  else WriteLn('  => sentinels SURVIVED, no EGA');
   { Two lines, not one: one line carrying both decodings measured 89 columns
-    and wrapped on the 80-column screen. } 
+    and wrapped on the 80-column screen. }
   if egaOk then
   begin
-    Write('     BH mem 64K blocks '); HexByte(reg.BH);
+    Write('     BH video state '); HexByte(reg.BH);
+    WriteLn('  (0=colour 3Dx  1=mono 3Bx)');
+    Write('     BL installed mem '); HexByte(reg.BL);
     WriteLn('  (0=64K 1=128K 2=192K 3=256K)');
-    Write('     BL display code '); HexByte(reg.BL);
-    WriteLn('  (4=EGA colour 5=EGA mono)');
   end;
 
   { 5. the test currently in the app, and where its string really is. The hex
@@ -237,7 +256,7 @@ begin
     else vNew := 2;
   end
   else if mono then vNew := 1;
-  Write('PROPOSED 40:63+1A00+1210  => ');
+  Write('PROPOSED 40:63+1A00+12/BL10 => ');
   WriteLn(VerdictName(vNew, mono));
   WriteLn('press ENTER to exit');
   ReadLn;

@@ -334,20 +334,33 @@ begin
   Result := (reg.AH and $30) = $30;
 end;
 
-function EgaVgaRom: Boolean;
-const Sig: array[0..17] of Char = 'IBM RUNTIME CONFIG';
-var p: PChar; q: PChar; i: Integer;
+{ INT 10h AH=12h, **BL=10h** = "Return EGA information" (EGA and later). The
+  selector is BL, NOT AL: IBM "PS/2 and PC BIOS Interface Technical Reference"
+  p.2-32 and its Video Presence Test p.4-14, RBIL, and Dyck/Dyck/Kliewer 2nd ed
+  ("BL must be set to 10h to return the EGA information... if BL remains set to
+  10h, an EGA is not installed (if installed, the value will be between 0 and 3)").
+  Epson DBIOS states the trap outright: "subfunctions for function 12h are called
+  by (BL) register values, and not (AL) register values as in other functions".
+  Passing the selector in AL makes it an unknown subfunction, the BIOS leaves the
+  registers alone, and the test can only ever answer "no EGA" -- a false negative
+  that looks exactly like a working test. Returns BH = video state (00 colour
+  /3Dx/, 01 mono /3Bx/) and BL = installed memory (0..3). Require the POSITIVE
+  shape plus a moved BH sentinel: a BIOS that destroys registers on an unsupported
+  call could otherwise fake a change. **Never test AH after this call** -- the
+  Tseng ET4000 BIOS v8.00n destroys it [RBIL]. monoState carries BH, the only
+  display-class signal this call makes available.
+  Replaces EgaVgaRom ('IBM RUNTIME CONFIG' at F000:AA55): a system-BIOS string, so
+  never a card test, and measured FALSE on the EGA machine. }
+function EgaBiosPresent(out monoState: Boolean): Boolean;
+var reg: Registers;
 begin
-  { F000 is the SYSTEM BIOS, so this string describes the motherboard ROM, not the
-    card: measured FALSE on the EGA VM (About reads [CGA]). See rules.md + EGAID. }
-  p := Ptr($F000, $AA55);
-  Result := True;
-  q := p;
-  for i := 0 to 17 do
-  begin
-    if q^ <> Sig[i] then begin Result := False; Break; end;
-    Inc(q);
-  end;
+  FillChar(reg, SizeOf(reg), 0);
+  reg.AH := $12;
+  reg.BL := $10;
+  reg.BH := $FF;          { RBIL's own presence sentinel: must not survive }
+  Intr($10, reg);
+  monoState := (reg.BH = 1);
+  Result := (reg.BL <= 3) and (reg.BH <> $FF);
 end;
 
 procedure WaitTick;
@@ -520,14 +533,14 @@ begin
   Result := (reg.AL = $1A) and (reg.BX <> 0);
 end;
 
-{ Mono/colour from 40:63, VGA-class from AX=1A00, then F000:AA55 splits EGA from
-  CGA. PROVISIONAL PART: that signature has never been measured on target and
-  has no T1 source (pc-video-adapters known-bad 9), so vkCga vs vkEga is the one
-  unproven edge; vkMono / colour / vkVga are measured. fallbackMono inherits
-  whatever the existing probe chain decided when 40:63 holds neither known port.
-  Deliberately does NOT touch IsMono yet -- classification only. }
+{ Mono/colour from 40:63, VGA-class from AX=1A00, then AH=12h/BL=10h to split EGA
+  from CGA. vkEga therefore means "EGA with a COLOUR display": a mono display
+  already returned vkMono above, which is the locked "the display decides" rule.
+  fallbackMono inherits whatever the existing probe chain decided when 40:63 holds
+  neither known port. Deliberately does NOT touch IsMono yet -- classification
+  only. }
 function DetectVideoKind(fallbackMono: Boolean): TVideoKind;
-var port: Word; mono: Boolean;
+var port: Word; mono, egaMono: Boolean;
 begin
   port := BdaCrtcPort;
   if port = $3B4 then mono := True
@@ -535,7 +548,7 @@ begin
   else mono := fallbackMono;
   if mono then Result := vkMono
   else if VgaClass then Result := vkVga
-  else if EgaVgaRom then Result := vkEga
+  else if EgaBiosPresent(egaMono) then Result := vkEga
   else Result := vkCga;
 end;
 
@@ -752,7 +765,7 @@ begin
 end;
 
 procedure InitVideo;
-var useColor: Boolean;
+var useColor, egaMono: Boolean;
 begin
   { Mode 7 mono at $B000 when a mono display is attached, color mode 3 at $B800
     when a colour one is. CGA-class has no mode 7 and no $B000 at all, so it can
@@ -765,22 +778,24 @@ begin
     EGA or VGA nearly always has a colour monitor on it, and that preference
     left the colour path unreachable on 2 of the 4 machines. /M and /C still
     override everything.
-    The probe chain survives only as the fallback for a BIOS that leaves 40:63
-    at neither known port -- note EgaVgaRom there is still display-blind, so it
-    is a last resort, not the primary test. Live CRTC probes outrank INT 11h in
-    that fallback because XT-class BIOSes misreport the equipment word (86Box
-    genxt/CGA returns AX=$006D): only $3DA proves CGA. }
+    The probe chain survives only as the fallback for a BIOS that leaves 40:63 at
+    neither known port. There the EGA call's BH video-state byte is the one
+    remaining display signal (0 colour /3Dx/, 1 mono /3Bx/), so it leads; the live
+    CRTC probes follow them because XT-class BIOSes misreport the equipment word
+    (86Box genxt/CGA returns AX=$006D): only $3DA proves CGA. EgaPlusAdapter is
+    display-blind and stays a last resort, as is treating an EGA-or-later BIOS
+    that gave no state answer as colour -- the overwhelmingly common case. }
   case BdaCrtcPort of
     $3B4: useColor := False;
     $3D4: useColor := True;
   else
-    if EgaPlusAdapter then
-      useColor := False
-    else if EgaVgaRom then
-      useColor := False
+    if EgaBiosPresent(egaMono) then
+      useColor := not egaMono
     else if CgaPortPresent then
       useColor := True
     else if MdaPortPresent then
+      useColor := False
+    else if EgaPlusAdapter then
       useColor := False
     else
       useColor := not MonoAdapter;
