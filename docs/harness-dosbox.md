@@ -209,6 +209,12 @@ feel questions need a VM.
   device — and wheel events produce nothing (`maxwhl=0`). With `/O`: `CX=1` and both injection paths
   produce real deltas. `CTMOUSE` is GPL-2.0: the published `WHEELAPI.TXT` is the interface contract, no
   code is copied (clean-room, same rule as FreeDOS EDIT).
+- **⚠⚠ `disks/CTMOUSE.DSK` holds CuteMouse v1.9, which is NOT the wheel driver.** v1.9 answers
+  `CTMOUSE /O` with **`Error: Invalid option`** and loads nothing, so every wheel injection then does
+  nothing and it looks like an app bug. The **2.1b4** binary is the one with `/O` (`/root/ctmouse.exe`,
+  5,829 B, banner *CuteMouse v2.1 beta4 [FreeDOS]*, installs as *PS/2 port (wheel present)*); the v1.9 on
+  the DSK is 4,848 B. **Always read CTMOUSE's banner off the guest screen before believing a wheel
+  result** `[MEAS 2026-12-03]`.
 - **REST `/input/sequence` mouse events work** (`tools/container/rmouse.py` → `/root/rmouse.py`,
   `move|click|wheel`). Schema is in `/openapi.json`: `{"events":[…]}` of
   `{"type":"mouse_move","x_rel":N,"y_rel":N}` — **relative only, there is no absolute positioning** —
@@ -225,9 +231,12 @@ feel questions need a VM.
   X cursor is. Only `move` walks it, so a scripted drag must **dead-reckon from where the pointer already
   is**. Over-clamping parks it at cell `80,25`, off the text area, where the app correctly ignores every
   click — which reads as "the mouse is dead" and is not.
-- **Drag calibration on this display `[MEAS 2026-12-03]`: 4 X-pixels per text COLUMN, 8 per ROW**, so
-  `move -4 0 N` shifts the highlighted cell N columns left. Verified by dragging and reading the inverse run
-  back off the attribute plane (a 10-cell drag selected exactly the predicted 5 cells after the row offset).
+- **⚠ CALIBRATE THE POINTER EVERY BOOT — the X-px-per-cell ratio is not stable.** Measure it against the
+  app's own `/P` telemetry (`M col,row …` on the menu row) rather than trusting a recorded figure: move a
+  known amount, read the cell, divide. Two boots, same container, same conf: **4 X-px per column and 8 per
+  row** on one, **8 per column and 16 per row** on another `[MEAS 2026-12-03, both]` — exactly 2×, which is
+  a window-scale difference, not a driver difference. Dead-reckon from the cell the telemetry reports,
+  never from where the last script assumed the pointer was.
 - **The wheel reaches the app, not just a probe** `[MEAS 2026-12-03]` (CTMOUSE `/O`, MARKIT `/P`):
   XTEST buttons 4/5 and REST `mouse_wheel` both scroll the view and raise the `/P` wake counter. Under
   MS MOUSE alone the app stays **inert** to the wheel (`wheelapi=N wheeldev=N` measured) — no phantom scroll.

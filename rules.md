@@ -226,12 +226,11 @@ before F2 can land, F3's scanner before F2 because spellcheck consumes it.
   **Gate: measure mid-document keystroke latency on the 8088 floor VM before committing to a scheme** —
   Batch 6b was faster at end-of-document and 63× slower mid-document.
 * **F2 Spellcheck** — `Tools` menu. **A size-60 word list is ≈ 1.2 MB and cannot be loaded in 640 KB**
-  (SCOWL/ESDB cumulative: 35 ≈ 50,044 · 50 ≈ 101,362 · 60 ≈ 123,248 · 70 ≈ 166,430 words), which decides
-  the architecture: **prebuilt Bloom filter** as the locked "hash flag" (size 60 ≈ 148 KB at p≈0.01),
-  suggestions by **generating edit-distance-1 variants and probing the filter** (~450 candidates ≈ 1 ms
-  on an 8088) rather than looking words up. Expanded tier = a second filter OR-ed in. **User dictionary
-  must be plain sorted text, not a Bloom** (no delete, accumulates false positives). Base and user files
-  stay separate. WordPerfect-style interactive flow, not live squiggles.
+  (SCOWL/ESDB cumulative: 35 ≈ 50,044 · 50 ≈ 101,362 · 60 ≈ 123,248 · 70 ≈ 166,430 words), so "load the
+  dictionary" is off the table at the base tier and the lookup mechanism is **undecided**. **Research
+  direction set by the user: examine how the classic DOS word processors did their spellcheck** before
+  proposing one; discuss before building. Base and user dictionary stay **separate files** (they may live
+  on different disks). WordPerfect-style interactive flow, not live squiggles.
 * **F3 Syntax highlighting** — **text-mode DOS has no bold and no italic glyph**; the channels are
   intensity, reverse video, and **underline on a mono adapter only** (on colour, foreground RGB `001` is
   a colour, not an underline). **Crux: "dim the markers" works on colour and is impossible on mono-dark
@@ -246,20 +245,45 @@ before F2 can land, F3's scanner before F2 because spellcheck consumes it.
   and a menu letter beats an item hotkey. Three functions key off item index. ~2–3 KB DGROUP for the
   table growth. `Ctrl+<letter>` chords are safe (AL carries the modifier); avoid backtick/punctuation
   chords.
+  **Menu bar order is the user's, and it is DECIDED: File (F) · Edit (E) · Paragraph (P) · Format (M) ·
+  View (V) · Tools (T) · Options (O) · Help (H)** — `Format` is `Alt+M`, because `Alt+F` is File's and a
+  menu letter beats an item hotkey. Four menus today, so this is five additions and every item index in
+  `MenuHasFlyout` / `MenuIsEnabled` / `ExecuteMenuItem` moves with them.
+  **Shortcut display is DECIDED too: MS-Edit style — the shortcut letter is shown as a REVERSE-VIDEO
+  character inside the label** (**N**ew, Save **A**s), replacing the right-hand shortcut column that
+  `DrawPopdown` draws today. Not built.
 
 ### Open — container-testable, no VM needed
-* **Mouse support — text area shipped in the working tree (NOT yet deployed); UI surfaces not started.**
-  Built and container-verified: INT 33h core (IVT-vector judged before any call, `AX=0000` reset then the
-  pre-reset position restored with `AX=0004`), text-area click, drag-select, double-click **word select**,
-  drag auto-scroll at the top/bottom text rows, and **wheel** on both injection paths. Events ride the
-  existing keyboard dispatcher as one synthetic record (`KEY_MOUSE`) and are polled **only from `NextKey`'s
-  idle loop**, so typing pays zero INT 33h calls. **Remaining:** double-click **open file** (only the
-  word-select half exists), then menu bar / popdowns / scrollbars, then browser and dialogs, then the
-  Display/Tabs windows. Right button stays **unclaimed** (EDIT gives it context help). On-target behaviour
-  is a **hand test** — 86Box never receives synthetic pointer events.
-  **⚠ `ME_DRAG` fires once per motion, so holding the button still at the top or bottom row does NOT keep
-  scrolling** — a continuous edge-scroll needs a timer, which this design deliberately has none of; EDIT
-  keeps scrolling while held. Open UX gap, not a fault.
+* **Mouse support — text area and chrome shipped in the working tree (NOT yet deployed); browser and
+  dialogs not started.** Built and container-verified: INT 33h core (IVT-vector judged before any call,
+  `AX=0000` reset then the pre-reset position restored with `AX=0004`), text-area click, drag-select,
+  double-click **word select**, drag auto-scroll at the top/bottom text rows, and **wheel** on both
+  injection paths. Events ride the existing keyboard dispatcher as one synthetic record (`KEY_MOUSE`) and
+  are polled **only from `NextKey`'s idle loop**, so typing pays zero INT 33h calls.
+  **Chrome:** a caption click opens its menu, another caption switches, the open caption closes it, and
+  **dragging along the bar tracks the pointer**; a popdown row commits on the **PRESS** (a drag only moves
+  the cursor, so dragging across an item cannot run it twice), a divider row and the box border are inert,
+  a disabled item moves the cursor and runs nothing exactly as `Enter` does, the Tabs flyout commits a
+  click on a row, and a click clear of every box dismisses the menu outright — the mouse does not walk back
+  to the armed bar the way `Esc` does. **Scrollbars:** arrows step, a track click jumps to the fraction it
+  marks, and **drag-repeat on an arrow or along the track works** — `ME_DRAG` fires once per motion, so
+  jiggling a held button scrolls; **holding it perfectly still still does nothing, because this design has
+  no timer** (EDIT keeps scrolling while held). Every hit box is the same arithmetic as the draw code that
+  paints it, kept side by side rather than shared — the mirroring `PlaceCaretAtCell` already does for
+  `DrawTextArea` — so a title-width change has to be reflected in both. `TAB_FLY_W` is a shared constant
+  precisely because the painted flyout and the hit-tested flyout must be one box.
+  **A view moved by the mouse carries the caret with it** (`SetVScroll` / `SetHByte`): `UpdateScroll` runs
+  after every event and snaps the scroll back to keep the caret visible, so a view change that leaves the
+  caret behind is silently undone. `WheelScroll` still keeps its own copy of that caret-carry; deduping it
+  is a candidate for the optimisation pass, not done here.
+  **Remaining:** double-click **open file**, then the file browser and the dialogs (Yes/No/Cancel, the name
+  field, the Files and Dirs lists, the Display and Tabs windows). Right button stays **unclaimed** (EDIT
+  gives it context help). On-target behaviour is a **hand test** — 86Box never receives synthetic pointer
+  events.
+  **Cost, three fresh arms, one flag set:** HEAD (mouse text area, no word fix) 179,452 B / DGROUP
+  `0x9B3A` 39,738 B → +word fix **+80 B** → +phase 3 **+1,616 B EXE, +16 B DGROUP**, to **181,148 B /
+  `0x9B4A` 39,754 B** (25,782 B DGROUP headroom). The shipped mouse code as a whole is **+3,784 B** over
+  the deployed build 25 binary.
 * **`Ctrl+Ins` is unbound and the mechanism is still open.** Measured twice on two boots: it is delivered
   (the BIOS ring head advances) and does **nothing** — it reaches neither branch of the scan `$52` case.
   `keydump` reads the record as correct (`AL=$00`, `sc=$52`) but the post-`Intr()` `0040:17` sample goes
