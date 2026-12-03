@@ -8,11 +8,16 @@ Apple `container` CLI v1.7.1 — **not** Docker/Colima/OrbStack. Ubuntu 26.04, a
 4 CPU / 1 GB, host port 8386. Main process `sleep infinity`; drive it with `container exec`. No
 `container ps` — use `container list`; `container stop` prints a spurious `options.json` error but works. Stop it when not needed; GUI-stack
 shutdown procedure is in `rules.md`.
-- **Two containers.** `dosbox-test` (host port 8386) = MS-DOS 3.30, the long-standing build/test box.
-  `dos622-test` = MS-DOS **6.22** (`/dos/dos622.img`), built 2026-12-02 from the repo's `dos-622.vhd`; it
-  carries EDIT.COM / QBASIC / EDIT.HLP, so it is the only place EDIT can be run as a reference. No port
-  published — every helper runs through `container exec`. **Both are shared with other agents**: never
-  build from the shared `/root/stage` (see Building).
+- **Two containers.** `dosbox-test` (host port 8386) = MS-DOS 3.30 (`/dos/dos33.img`), the long-standing
+  build/test box. `dos622-test` = MS-DOS **6.22** (`/dos/dos622.img`); it carries EDIT.COM / QBASIC /
+  EDIT.HLP, so it is the only place EDIT can be run as a reference. No port published — every helper runs
+  through `container exec`. **Both are shared with other agents**: never build from the shared
+  `/root/stage` (see Building).
+- **Both guests come from the repo's `disks/*.vhd` base images** (`322-base-mouse.vhd`,
+  `622-base-mouse.vhd`), converted to raw with `qemu-img` (see *Files and disk images*). Both ship
+  **Microsoft Mouse Driver 9.01** at `C:\MOUSE\` with `AUTOEXEC.BAT` running `C:\MOUSE\mouse.exe /Q`,
+  `set mouse=C:\MOUSE`, and a `MOUSE.INI` of `MouseType=SERIAL1`, `PhysicalButtons=2`,
+  `ActiveAccelerationProfile=4` (Unaccelerated). `C:\CONFIG.SYS` has **no** mouse device line.
 - **Cloning a container:** `container create` takes the image **positionally** with `--name` and defaults
   to **arm64** — pass `-a amd64` or the copied amd64 binaries will not run. Rootfs files are all the same
   sparse 550,829,555,712 B size, so swaps are size-compatible:
@@ -37,24 +42,21 @@ shutdown procedure is in `rules.md`.
   **Token regenerated on every DOSBox start, deleted on clean shutdown** — missing token file = "not
   running", not "auth broken". The tool pipeline redacts `$(cat …/api_token)` to `***`; read it inside a
   Python helper (`open(path).read().strip()`).
-- **Guest:** MS-DOS 3.30 on C: (`/dos/322-raw.img`), mounted `-t hdd -fs none -chs 64,2,40`, `boot -l c`.
-  Source media `~/Downloads/Microsoft MS-DOS 3.30 (5.25)/`. The **6.22** guest is `/dos/dos622.img`
-  (83,993,600 B raw, partition at **LBA 17**), mounted `-t hdd -fs none -chs 965,10,17`, `boot -l c`;
-  confirmed booting to `C:\>` and launching EDIT.COM (menu bar + Untitled box, by readback).
-- **Boot with `bash /root/bootc.sh`** — it waits for `Z:`, mounts C: with the right geometry, verifies
-  "Drive number 2 mounted", retries, and issues `boot -l c`. It is **not executable**: run it through `bash`
-  (`Permission denied` otherwise). Its closing echo names a stale test program; ignore the wording. Use
-  `boot.sh` instead when A: is wanted too. **⚠ Run it ONLY on a freshly-started DOSBox sitting at the `Z:`
-  prompt.** If the guest is already booted it never sees `Z:`, and after its wait it **types the `mount`
-  commands as keystrokes into whatever is in the foreground** — measured 2026-12-02: a detached `bootc.sh`
-  fired three `mount c /dos/322-raw.img …` lines into a running MARKIT, which typed them into the open
-  document (3 lines + Enters, cursor at 4:1). That looks exactly like a startup-paint bug and is not one.
-  Its log is empty because stdout buffers until it exits, so `ps` shows nothing by the time you look.
-  If a screen shows unexpected echoed text, rule out a stray `bootc.sh` before believing the app.
-- **Reboot cycle:** `POST /control/shutdown` → ~8 s → confirm no
-  non-`Z` dosbox row → `container exec -d dosbox-test /root/start-stack.sh` → token reappears in 10–40 s →
-  `bash /root/bootc.sh`. It can stall at "Booting from drive C…" on the first try after a fresh stack: shut
-  down cleanly and repeat.
+- **Guests:** both images are **83,993,600 B raw**, single partition **active `0x80` at LBA 17**, and
+  **`-chs 965,10,17` is exact for both** (965 × 10 × 17 × 512 = 83,993,600). mtools offset `@@8704`.
+  Boot sectors read `MSDOS3.3` / `MSDOS5.0`, `hidden=17`. Mounted `-t hdd -fs none`; both confirmed
+  booting to `C:\>` (6.22 also launches EDIT.COM, by readback).
+- **Boot is done by the conf's `[autoexec]`, not by a script.** Both containers' confs carry
+  `imgmount 2 /dos/<image> -t hdd -fs none -chs 965,10,17` then `boot -l c`, so `start-stack.sh` alone
+  boots straight to `C:\>` — **there is no `Z:` prompt to catch and the `boot*.sh` scripts must NOT be
+  run** (they wait for `Z:`, never see it, and then type `mount` lines as keystrokes into whatever is in
+  the foreground; measured 2026-12-02 against a running MARKIT — it looks exactly like a startup-paint
+  bug and is not one). `boot.sh` / `bootc.sh` / `boot622.sh` are **obsolete**; `boot.sh` is still the
+  reference for mounting an A: image at boot.
+- **Reboot cycle:** `POST /control/shutdown` → ~8 s → confirm no non-`Z` dosbox row →
+  `container exec -d <c> /root/start-stack.sh` → token reappears in 10–40 s → guest is at `C:\>` within
+  ~20 s. It can stall at "Booting from drive C…" on the first try after a fresh stack: shut down cleanly
+  and repeat.
 - **Helpers:** `/root/dostype.py "cmd"` (types + Enter; never hand-roll curl JSON) ·
   `/root/doskey.py <key>…` (raw keys, **no Enter** — the tool for menus; unknown names exit silently
   sending nothing; `pagedown` invalid → `pgdn`) · `/root/doslowsype.py "<text>" <cps>` (10 cps no drops,
@@ -167,6 +169,58 @@ shutdown procedure is in `rules.md`.
   on C:** (`Rewrite`/`Append` + `WriteLn` + `Close` per line), read host-side with `mtype`. Short prompt
   output is fine; long output is not.
 
+## Mouse
+
+**Status: no injected pointer motion reaches a guest mouse driver in this headless setup.** Recorded so
+the next session does not re-burn itself; the evidence is at the end.
+
+- **Settings that matter.** `[serial] serial1 = mouse` enables the COM1 mouse; `[mouse] com_mouse_model`
+  sets the serial model (`2button` = Microsoft); `[mouse] mouse_capture = onstart` captures at startup
+  (`onclick` is the default and a headless Xvfb never clicks). **`dos_mouse_driver` is the deprecated
+  name — it silently does nothing;** the live name is **`builtin_dos_mouse_driver`**. Setting it `true`
+  leaves no other driver to blame, so use it to test the built-in path and nothing else.
+- **⚠ The built-in DOS mouse driver cannot be used here.** Per the DOSBox Staging manual it **is
+  auto-disabled when booting real MS-DOS**, which is exactly what `boot -l c` does. Measured: with
+  `builtin_dos_mouse_driver = true` and `MOUSE.EXE` removed from `AUTOEXEC.BAT`, the guest has **no
+  driver at all** — INT 33h vector `0019:40D2`, `AX=0000` → `AX=0`. The log still prints
+  `MOUSE (DOS): Built-in driver is simulating a 2 buttons model`, which means nothing. **A real DOS
+  driver must be loaded** (`MOUSE.EXE`, or `CTMOUSE.EXE`, which auto-detects and installs at the PS/2
+  port). `[MEAS 2026-12-03]`
+- **`/input/sequence` does accept mouse events** — `{"type":"mouse_move","x_rel":…,"y_rel":…}` (also
+  `x_abs`/`y_abs`), `{"type":"mouse_button","button":"left","pressed":true}`, `{"type":"mouse_wheel",
+  "delta":…}`. It answers `events_scheduled: N, status ok`, which **proves nothing** — the events are
+  accepted and go nowhere. **There is no mouse or capture REST endpoint** (checked `/openapi.json`).
+- **XTEST works and is the better injection path** — `libXtst` via Python `ctypes`, no installs:
+  `tools/container/xmouse.py` (`move dx dy n` / `abs x y` / `click btn n` / `keys "text"` / `query`) on
+  `DISPLAY=:99`. **Keyboard XTEST is proven** (`keys "echo-xyz"` rendered at the `C:\>` prompt), so X →
+  SDL → DOSBox event delivery is fine. `query` shows the pointer **clamped to the DOSBox window corner**
+  after motion, i.e. the emulator is receiving and consuming it.
+- **The negative result.** Motion never reaches the guest, across every combination tried:
+  Microsoft Mouse Driver 9.01 on COM1, CuteMouse 1.9 on PS/2, and the DOSBox built-in driver — crossed
+  with REST-API relative, REST-API absolute, XTEST relative, XTEST absolute and XTEST clicks. Also ruled
+  out one at a time, each by measurement: `mouse_raw_input` on/off, `ps2_mouse_model = standard`,
+  `mouse_capture = onstart / onclick / seamless`, `builtin_dos_mouse_driver = on / no-tsr / off`, giving
+  the DOSBox window explicit `XSetInputFocus` (it already had it), warping the pointer in from outside in
+  small steps to force an enter event, and releasing the grab with a middle-click then re-capturing.
+  **`[MEAS 2026-12-03]`**
+- **⚠⚠ THE PROBE TRAP — this is what makes the result trustworthy, and it produced a false "it works"
+  reading first.** `INT 33h AX=0000` is **Reset Mouse System**: it zeroes the motion counters and
+  recentres the cursor. Any probe that calls `AX=0000` on the way in **resets the thing it is about to
+  measure**, so it reads the post-reset default forever and can never see motion. `AX=000C` also
+  **writes** (it sets the cursor position). A probe that reports position and motion must use
+  **`AX=0003` / `0007` / `0008` / `0026` only** — those are read-only. `tools/vmprobes/mchk7.pas` is the
+  read-only probe and the only valid instrument; `mchk1`–`mchk6` are all defective. **A change in a
+  mutable field is not evidence of motion unless the probe provably did not write it** — the one apparent
+  "movement" seen so far (`320,96 → 0,0`) was `mchk6`'s own `AX=000C` moving the cursor. `[MEAS 2026-12-03]`
+- **Readback staleness is still a live hazard**, independent of the above: `mchk7` prints the BIOS tick
+  (`0040:006C`) inside its own output, so a moved tick is what separates "no motion" from "stale screen".
+  **A driver that is installed and answering is NOT evidence a mouse works** — every driver here answered
+  `AX=0000` with `FFFF` and still never saw a packet.
+- **⚠ Probe program names must be 8.3.** `MOUSECHK2` (9 chars) is silently **not run** by DOS 6.22, and
+  the failure looks exactly like "the probe printed nothing" — it cost a whole false "no movement"
+  reading. Also `mtype`/`sed` pipelines that build `AUTOEXEC.BAT` **must** `test -s` the file before
+  `mcopy`: a failed `sed` once wrote a **0-byte `AUTOEXEC.BAT`** to the guest image.
+
 ## Files and disk images
 - **No `container cp`.** Push: `container exec -i <c> bash -c "cat > /abs/path" < local` — **`-i` is
   mandatory** (without it stdin is not forwarded: destination empty, and `bash -s <<'EOF'` runs *nothing*
@@ -230,12 +284,18 @@ shutdown procedure is in `rules.md`.
   MARKIT loaded nothing and sat at "Untitled" with **no error message**, so a drive-redirect trick is not a
   stand-in for a real second drive, and a silent no-load is itself worth knowing.
 - **VHD → DOSBox-usable raw:** `qemu-img` is already installed in the container (10.2.1) —
-  `qemu-img convert -O raw in.vhd out.img`. The repo's `dos-622.vhd` is a **dynamic** VHD (`cxsparse`,
-  80.1 MiB virtual); convert it, then `imgmount` the **whole disk** with `-fs none` and the right geometry
-  or DOSBox will not find the partition. Working line for `dos622.img`:
-  `imgmount 2 /dos/dos622.img -t hdd -fs none -chs 965,10,17` (partition at LBA 17 → mtools offset
-  `@@8704`). Put `imgmount` + `boot -l c` in the conf's **`[autoexec]`**, never in typed keys — typing at
-  the `Z:` prompt is unreliable. Original conf kept as `dosbox-automation.conf.orig`.
+  `qemu-img convert -O raw in.vhd out.img`. The `disks/*.vhd` base images are **dynamic** VPC (`cxsparse`,
+  80.1 MiB virtual); convert, then `imgmount` the **whole disk** with `-fs none` and `-chs 965,10,17` or
+  DOSBox will not find the partition (partition at LBA 17 → mtools offset `@@8704`). Put `imgmount` +
+  `boot -l c` in the conf's **`[autoexec]`**, never in typed keys — typing at the `Z:` prompt is
+  unreliable. Conf backups in each container: `dosbox-automation.conf.orig` and
+  `dosbox-automation.conf.pre-mouse.bak`.
+- **`POST /api/v1/drive/swap` is gated by `mount_allowed_bases` / `mount_allowed_image_roots`** — both are
+  `/dos` in these confs, so **a swap image must live under `/dos`** or you get `Blocked by mount policy`.
+  **⚠ A runtime swap of a drive the guest has touched wedged DOS 6.22 outright** (BIOS tick at `0040:6C`
+  frozen, screen frozen on the last frame, keys still reporting DELIVERED). Two swaps in quick succession
+  was enough. **Stage probes on C: with mtools while DOSBox is down** — that is both safer and faster than
+  the swap cycle. `[MEAS 2026-12-03]`
 - No `MEM.COM` on the guest C:, and `CHKDSK` on the 32 MB FAT16 image takes >60 s (it ate a whole boot in
   `AUTOEXEC.BAT`) — never put `CHKDSK` in a batch other steps depend on. RAM size: BIOS word `0040:0013`
   via the memory API (reads 640 KB, no code). Free memory: `MemAvail` inside the program.

@@ -259,8 +259,12 @@ the native reference · HTML export byte-compared · mode set and restore · the
 
 ### Parked — ready, no work without an order
 * **Clipboard remainder (T33) — PARKED 2026-12-02 by user order.** (a) `CLIPBOARD.TXT` disk interop, which
-  needs a decision about where to write it; (b) mouse-drag selection, which needs a mouse driver, of which
-  there is still none at all. Line-mode copy and the `Ctrl+Ins` binding are the open items above.
+  needs a decision about where to write it; (b) mouse-drag selection, which is **blocked on input, not on a
+  driver**: DOS mouse drivers install fine in the container (Microsoft 9.01 on COM1, CuteMouse 1.9 on PS/2,
+  both answering INT 33h) but **no injected pointer motion ever reaches the guest** — see the Mouse section
+  of `docs/harness-dosbox.md` for the full negative matrix before anyone re-opens this. Mouse-drag selection
+  therefore needs a real VM, not the container. Line-mode copy and the `Ctrl+Ins` binding are the open
+  items above.
 * **MARKIT-vs-`EDIT.COM` snappiness** — not measured. `EDIT.COM` runs in the `dos622-test` container (MS-DOS
   6.22) and typed keys reach it reliably there; the keystroke-rate comparison itself still needs a VM.
 
@@ -415,6 +419,16 @@ DNS but no outbound HTTPS** (`curl` → `000`), so `apt` cannot be used: downloa
   guest-written file: DOSBox flushes guest writes only on a graceful exit (**SIGTERM, never SIGKILL first**).
 - **Never "fix" display attributes to look right in DOSBox** — it does not reproduce adapter rendering and
   doing that has broken real hardware. Display ground truth = a real 86Box VM.
+- **The container is NOT a mouse-capable target.** A DOS mouse driver installs and answers INT 33h, but
+  injected pointer motion (REST API or XTEST, relative or absolute) never reaches it, and the built-in
+  DOS driver is auto-disabled on a real-MS-DOS boot. **Mouse work is VM-only.** Settings, the driver
+  matrix and the anti-staleness probe are in the Mouse section of `docs/harness-dosbox.md`.
+- **⚠ `INT 33h AX=0000` is Reset Mouse System — it zeroes the counters and recentres the cursor.** A probe
+  that calls it on the way in **resets the thing it is about to measure** and can never see motion;
+  `AX=000C` also writes (it sets the position). Read-only mouse probing uses `AX=0003/0007/0008/0026`
+  only — `tools/vmprobes/mchk7.pas`. This trap manufactured a false "the mouse works" reading before it
+  was caught. **Never accept a changed mutable field as evidence of motion unless the probe provably did
+  not write it.**
 - **⚠ Our mono target renders `$07` and `$70` at DIFFERENT luminances — measure the pixels, do not read the
   IBM table.** Pixel-measured from a user capture of the mono VM (2026-12-02): a space at `$70` (menu bar,
   status bar, open-menu field) is `rgb(13,193,46)`; a glyph **or a solid `█`** at `$07` (body text, both
