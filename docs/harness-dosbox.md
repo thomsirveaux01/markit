@@ -51,8 +51,9 @@ shutdown procedure is in `rules.md`.
   boots straight to `C:\>` — **there is no `Z:` prompt to catch and the `boot*.sh` scripts must NOT be
   run** (they wait for `Z:`, never see it, and then type `mount` lines as keystrokes into whatever is in
   the foreground; measured 2026-12-02 against a running MARKIT — it looks exactly like a startup-paint
-  bug and is not one). `boot.sh` / `bootc.sh` / `boot622.sh` are **obsolete**; `boot.sh` is still the
-  reference for mounting an A: image at boot.
+  bug and is not one). `boot.sh` / `bootc.sh` / `boot622.sh` are **obsolete**, including for A: —
+  **never mount a floppy at boot** (see the A: bullet: boot-time `imgmount 1` gives an unreadable A:;
+  swap it in at runtime instead).
 - **Reboot cycle:** `POST /control/shutdown` → ~8 s → confirm no non-`Z` dosbox row →
   `container exec -d <c> /root/start-stack.sh` → token reappears in 10–40 s → guest is at `C:\>` within
   ~20 s. It can stall at "Booting from drive C…" on the first try after a fresh stack: shut down cleanly
@@ -306,17 +307,22 @@ the next session does not re-burn itself; the evidence is at the end.
   crashed** — re-run anything resting on one. Have probes also print their verdict to the screen (no flush
   needed) — built into `tests/psprobe.pas`. `[MEAS 2026-12-02]`
 - **A: reads fine, writes are ERRATIC** (a probe write once landed on the user's hand-test floppy). Never
-  write to A:. `POST /api/v1/drive/swap {"drive":"A","image":"/abs/path"}` swaps A: at runtime — put
+  write to A:. **⚠ A floppy `imgmount`ed at BOOT is unreadable: `imgmount 1 /dos/x.DSK -t floppy` in
+  `[autoexec]` booted DOS 3.3 to an A: where every read died with `General Failure` — the same image
+  swapped in at runtime read clean and ran `A:\MARKIT.EXE` fine (measured 2026-12-03). To boot-test a
+  staged floppy: boot C: normally, `drive/swap` it in, run it from `C:\>`.**
+  `POST /api/v1/drive/swap {"drive":"A","image":"/abs/path"}` swaps A: at runtime — put
   throwaway binaries on a fresh 1.44 MB image and swap it in, skipping the ~90 s
   shutdown→`mcopy`→restart cycle; only the image swapped in must not be open. **An empty B: with A:
   unmounted loops "Insert diskette… strike any key" forever** (reboot-only) — never switch to an absent
   drive in a script. The `/dos/tl*.DSK` floppies read back `General Failure error reading drive B` in-guest
   despite byte-identical BPBs: **don't debug the floppy, stage probes on C:**.
-- **To test cross-drive behaviour (document on `A:` while the current drive is `C:`):** `boot.sh` mounts
-  `/dos/markit35.DSK` as A: — **never use it for this**, that is the hand-test deploy floppy. Copy the script
-  with the image path swapped (`sed 's#/dos/markit35.DSK#/dos/p1t30.DSK#' /root/boot.sh > …`), put the test
-  doc on a fresh 1,474,560 B `mkfs.fat -F 12 -s 1 -r 224` image, and launch the app from `AUTOEXEC.BAT` with
-  an `A:\` path. Reads from A: are reliable (measured 2026-12-02). **`ASSIGN A: C:` is NOT a substitute** —
+- **To test cross-drive behaviour (document on `A:` while the current drive is `C:`):** put the test
+  doc on a fresh 1,474,560 B `mkfs.fat -F 12 -s 1 -r 224` image under `/dos`, boot C: normally, and
+  `drive/swap` it in — **never `imgmount 1` at boot** (unreadable, above) and **never
+  `/dos/markit35.DSK`**, that is the hand-test deploy floppy. Launch the app with an `A:\` path.
+  Reads from A: are reliable once swapped in at runtime (re-measured 2026-12-03: full 13-file listing +
+  MARKIT loaded and painted off a rebuilt mktest image). **`ASSIGN A: C:` is NOT a substitute** —
   MARKIT loaded nothing and sat at "Untitled" with **no error message**, so a drive-redirect trick is not a
   stand-in for a real second drive, and a silent no-load is itself worth knowing.
 - **VHD → DOSBox-usable raw:** `qemu-img` is already installed in the container (10.2.1) —
