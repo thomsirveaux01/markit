@@ -293,13 +293,12 @@ access records while reading. Previous images are backed up locally in `~/markit
   at 0–7) — hierarchy comes from ink level vs field, never from two fields. **`$F0` does blink** — observed
   live on the mono VM (a static capture cannot show it), which is exactly why `InvOf` masks bit 7 and no
   theme emits a bit-7 byte.
-* **Real-BIOS re-confirm — residue only.** Key encodings, the drive list and the `Ctrl-C` hazard are now
-  measured on real BIOSes on both machines (see *Harnesses & validation* and the `keydump` records).
-  Still unverified: **`Ctrl-Break`** (no Pause key on this host, so the break key is not injectable at all)
-  and **INT 21h/36h against a present-but-empty A: on DOS 3.3** — that DOS system has no `CHKDSK`, so
-  exercising it needs a purpose-built 36h probe staged on the floppy (a disk rebuild ⇒ the user's word).
-  `dir a:` on a present-but-empty diskette is clean on both (`File not found`, no INT 24h), but with no
-  matching file DOS may not reach the free-space query, so it is not by itself a 36h test.
+* **Real-BIOS re-confirm — one residue.** Key encodings, the drive list, the `Ctrl-C` hazard, and INT 21h/36h
+  against a present-but-empty diskette are all now measured on real BIOSes on both machines (see *Harnesses &
+  validation*, *Drive enumeration*, and the `keydump` records).
+  Still unverified: **`Ctrl-Break`** — this host has no Pause key, so it cannot be injected by any route here.
+  **`CHKDSK` is on the DOS 3.3 machine but not reachable from `A:\>`** — `PATH` does not cover it, so run it as
+  `c:` then `chkdsk a:`.
 
 **Video detection — the DISPLAY decides, not the card (changed 2026-12-03; deployed in build 25):**
 `InitVideo` picks mono/colour from **BDA `40:63`** (`$3B4` mono, `$3D4` colour — measured correct on all four
@@ -626,14 +625,20 @@ value can exceed 32,767 route it to `cmarkutil.IntToStrLocal(LongInt)`; blanket-
 rejected — `LongInt` arithmetic is emulated on the 8086. Measured widths, `tools/vmprobes/itest.pas` and
 `szprobe.pas`: 415,448 → `22232`, 65,536 → `0`, 32,768 → a **lone `-`** (the negate overflows, so no digits are
 emitted).
-**Drive enumeration — measured negatives, expensive to relearn.** **INT 21h/36h is NOT a safe presence probe:**
-on a present-but-empty diskette drive it raised **INT 24h** ("General Failure error reading drive A / Abort,
-Retry, Fail?") and wedged the browser. This **contradicts the `msdos-programming` skill**; the `FFFF`
-invalid-drive return is correct and multi-sourced (MS-DOS PR 3.3, RBIL, R. Brown's book) but its "with no INT
-24h prompt" claim is not, and is corrected at source. RBIL/PR say nothing either way about a hard error here,
-so rely on the mechanism the skill already cites: answering 36h needs the BPB, which means reading the disk,
-which is exactly what prompts. **INT 21h/32h rejected** (reads the disk to update the DPB, and returns `FFh`
-for **network** drives, so it would hide them). **INT 21h/0Eh rejected** (DOS 3.0+ returns the greatest of 5 /
+**Drive enumeration — measured negatives, expensive to relearn.** **INT 21h/36h is NOT a safe presence probe.**
+**The trigger is MEDIA, not the drive number** `[MEAS 2026-12-03, real BIOS, DOS 3.30, driven through DOS's own
+36h caller CHKDSK]`: a **valid drive with no diskette** raises **INT 24h** ("Not ready error reading drive B /
+Abort, Retry, Fail?"); a **formatted diskette holding zero files** answers cleanly on both machines
+(DOS 3.30/MDA → `1457664 bytes available`, no prompt; DOS 6.22/VGA likewise), so the old phrase
+"present-but-empty" meant an empty **drive**, not an empty **disk**. **The `msdos-programming` skill is not
+contradicted after all** — its `FFFF`-with-no-`INT 24h` return is for an **invalid drive number** (correct and
+multi-sourced: MS-DOS PR 3.3, RBIL, R. Brown's book); a valid drive with no media is a different case, which
+RBIL/PR leave silent. **One thing still unreproduced:** the original app-side failure read **"General Failure
+error reading drive A"**, a *different* INT 24h code from the "Not ready" that no-media produces, and neither
+condition reproduces it through DOS's own callers — if it ever returns, capture the INT 24h **error code and
+drive number** rather than assuming the cause. Rely on the mechanism the skill already cites: answering 36h
+needs the BPB, which means reading the disk, which is exactly what prompts. **INT 21h/32h rejected** (reads the
+disk to update the DPB, and returns `FFh` for **network** drives, so it would hide them). **INT 21h/0Eh rejected** (DOS 3.0+ returns the greatest of 5 /
 `LASTDRIVE` / drives present — it invents letters). **What works:** **INT 11h** diskette count (bits 7–6 =
 count−1, only when bit 0 is set — the AT-era encoding uses bits 1–0; both agree on all four VMs) + **INT
 13h/08h** on `80h`/`81h` through `DrivePresent` (reset + params, the proven-safe probe) + always the current
