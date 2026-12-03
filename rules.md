@@ -343,15 +343,25 @@ the native reference · HTML export byte-compared · mode set and restore · the
   cursor and apply it immediately** — the editor behind the window is the preview, which is the only honest
   preview of a theme — and **Esc/Cancel restores the theme the window was opened with** (a saved `orig`, not
   `ThemeIndex`, which the preview has already overwritten).
-* **Three themes: `Dark`, `Blue`, `Light`.** `Dark` is the old hard-coded screen and is the one theme on all
+* **Nine themes: `Dark`, `Blue`, `Light`, `RED`, `PINK`, `TERMINAL`, `SPRING`, `AUTUMN`, `WINTER`.**
+  The last six are the user's own designs (2026-12-03), all **colour-only field themes** — each says
+  something by tinting the page, and on MDA a bg nibble is only lit or dark, so each would decode as
+  plain white-on-black and look broken rather than different. They set no bg nibble above `$07`, so
+  nothing blinks. **`WINTER`'s inverse chrome/dialog/status byte is `$71`** (foreground RGB `001`), so it
+  carries the same second, independent reason to stay off mono that `Blue` does. `dimMono` is recorded on
+  them but never read — `ApplyTheme` only takes it on a mono display, where they are never listable.
+  `Dark` is the old hard-coded screen and is the one theme on all
   four classes — it is "the mono theme shipped on colour" (user). `Blue` is colour-only: on MDA a bg nibble of
   `$01` is not reverse video, so a "blue page" would decode as ordinary white-on-black and look broken rather
   than different. **`Light` is mono-only**: black ink on a lit field for the document, mid green ink on black
   for the chrome and status bar, bright green ink on black for dialogs. **No "gray"** (user) — the measured
   target has three levels, not the four the IBM write-ups describe, and a grey-on-grey theme is not one of the
   things they buy.
-  Mono shows `{Dark, Light}`, colour shows `{Dark, Blue}` — **a theme never appears on a class it was not
-  designed for**, which is how `EDIT.COM` does it (user).
+  Mono shows `{Dark, Light}` (2 entries), colour shows `{Dark, Blue, RED, PINK, TERMINAL, SPRING, AUTUMN,
+  WINTER}` (8) — **a theme never appears on a class it was not designed for**, which is how `EDIT.COM` does
+  it (user). **The Display window's box is sized from `ThemeCount` and then centred** — the old fixed
+  `BT`/`BB` were designed around two entries and eight ran the list straight out through the buttons. Two
+  entries still land on exactly the rows they always did (box 7–18, measured); eight give 3–20 (measured).
   **`DefaultThemeIndex` picks the default by display class** — **Dark on mono, Blue on colour** (user,
   2026-12-03) — and is the only caller that may name a theme index. It asks the table whether `Blue` is
   listable rather than testing `IsMono`, so the default cannot drift from the sets; `Dark` is on every class,
@@ -445,9 +455,11 @@ the native reference · HTML export byte-compared · mode set and restore · the
   `$B0` LIGHT SHADING in the surface's normal attr (`aBody`); thumb = **one space carrying the inverse attr**
   (`iBody`), one row / one column, marking **position** rather than extent — `scroll × (track−1) ÷
   (total − visible)`, clamped inside the arrows, at the track head when the content fits (as EDIT is on an
-  empty file). No proportional-length thumb and no `G_THUMB` constant; our arrows stay the solid triangles
-  `$1E/$1F/$11/$10`. Verified on the attribute plane at head, tail and mid-scroll (Blue: track `$17`,
-  thumb `$71`): cell-for-cell identical to EDIT's bar geometry, arrows and corner cells included.
+  empty file). No proportional-length thumb and no `G_THUMB` constant. **The scrollbar arrows are EDIT's
+  thin `$18 ↑ $19 ↓ $1A → $1B ←`**; the solid triangle `$10` survives only as `G_PTR`, the Options submenu
+  pointer, which is a different sign ("this opens", not "scroll") and must not be conflated with the arrows.
+  Verified on the attribute plane at head, tail and mid-scroll (Blue: track `$17`, thumb `$71`): cell-for-cell
+  identical to EDIT's bar geometry, arrows and corner cells included.
 * **Table invariants, both from the attribute layout the four adapters share:** every `bg` nibble stays 0–7 so
   **bit 7 is never set and nothing blinks** on CGA/EGA/VGA (no blink-disable needed anywhere), and no theme may
   emit a byte whose **foreground RGB is `001`** — that is the underline case.
@@ -469,9 +481,9 @@ the native reference · HTML export byte-compared · mode set and restore · the
   `/M` opens **Dark** (`$00/$07/$70` only); no bit-7 byte and no `$01` in either. Esc restores the theme the
   window was opened with. Gates green: **652/652**, corpus
   **IDENTICAL** to golden, `undo_test` 109/109, `ls_test` 61/61, `punct_test` OK, comparison warnings 0.
-* **Cost:** 175,262 B EXE / DGROUP `0x9A22` = 39,458 B (26,082 B headroom), against the deployed 171,822 B /
-  39,016 B. The build is byte-reproducible: two fresh directories produced md5 `65ed4416033678ec145ebd40659bf6b1`
-  identically (that figure is the pre-`Light` table; `Light` adds +56 B EXE / +24 B DGROUP, measured above).
+* **Current working-tree size** (nine-theme table, thin arrows): **175,668 B EXE, DGROUP `0x9AA8` = 39,592 B**
+  (25,944 B headroom under the 64 KB segment limit), against the deployed 171,822 B / 39,016 B. Re-measure
+  whole — sizes do not add up linearly.
 * **Still open:** the table is keyed by `VideoKind` **for visibility only** — every theme's *ink values* are
   still one CGA-legal set shared by all four classes, so per-`VideoKind` palettes (and the EGA/VGA
   palette-redefinition work) are unstarted. **`Blue`'s palette was the agent's design**; the user has since

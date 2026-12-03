@@ -496,14 +496,26 @@ const KINDS = [
 ];
 const ALL_KINDS = KINDS.map(x => x.k);
 
-/* Mirrors TThemes in dos/markit.pas. Light was retired on 2026-12-03 (user
-   order: not wanted on any display) and is deliberately NOT provided here, so
-   nothing new can be designed against a row the app no longer ships.
+/* Mirrors TThemes in dos/markit.pas ROW FOR ROW, in table order. The whole-array
+   export below is meant to be pasted straight back over TThemes, so a row missing
+   here is a row silently DELETED from the app -- that is why this list carries
+   Light even though it is mono-only. Keep it in step with the table.
    Visibility stays a set per row because the next theme need not be either
    "everywhere" or "colour-only". */
 const BUILTIN = {
   Dark:  { name: "Dark",  kinds: ["mono","cga","ega","vga"], body: [7, 0], chrome: [0, 7], dialog: [0, 7], status: [0, 7], dim: [8, 7], dimMono: [8, 7] },
-  Blue:  { name: "Blue",  kinds: ["cga","ega","vga"],         body: [7, 1], chrome: [0, 7], dialog: [0, 7], status: [0, 3], dim: [8, 7], dimMono: [8, 7] }
+  Blue:  { name: "Blue",  kinds: ["cga","ega","vga"],         body: [7, 1], chrome: [0, 7], dialog: [0, 7], status: [0, 3], dim: [8, 7], dimMono: [8, 7] },
+  Light: { name: "Light", kinds: ["mono"],                    body: [0, 7], chrome: [7, 0], dialog: [15, 0], status: [7, 0], dim: [8, 7], dimMono: [7, 0] },
+  /* The six colour-only themes added to TThemes on 2026-12-03. All are field themes
+     (they tint the page), and on MDA a bg nibble is only lit or dark, so each would
+     decode as plain white-on-black -- the lab's own monoLegal agrees, which is what
+     "not visible on MDA" means in decoding terms. */
+  Red:      { name: "RED",      kinds: ["cga","ega","vga"], body: [7, 4], chrome: [0, 7], dialog: [0, 7], status: [0, 5], dim: [8, 7], dimMono: [8, 7] },
+  Pink:     { name: "PINK",     kinds: ["cga","ega","vga"], body: [7, 5], chrome: [0, 7], dialog: [0, 7], status: [7, 4], dim: [8, 7], dimMono: [8, 7] },
+  Terminal: { name: "TERMINAL", kinds: ["cga","ega","vga"], body: [2, 0], chrome: [0, 2], dialog: [0, 2], status: [0, 2], dim: [8, 2], dimMono: [8, 2] },
+  Spring:   { name: "SPRING",   kinds: ["cga","ega","vga"], body: [0, 2], chrome: [7, 6], dialog: [7, 6], status: [7, 6], dim: [8, 6], dimMono: [8, 6] },
+  Autumn:   { name: "AUTUMN",   kinds: ["cga","ega","vga"], body: [0, 6], chrome: [7, 4], dialog: [7, 4], status: [7, 4], dim: [8, 4], dimMono: [8, 4] },
+  Winter:   { name: "WINTER",   kinds: ["cga","ega","vga"], body: [0, 3], chrome: [7, 1], dialog: [7, 1], status: [7, 1], dim: [8, 1], dimMono: [8, 1] }
 };
 
 /* A design starting point, deliberately NOT a BUILTIN row: BUILTIN feeds the library

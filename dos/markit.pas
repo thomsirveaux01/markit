@@ -59,10 +59,13 @@ const
   G_H   = $C4; G_V  = $B3;
   G_LT  = $C3; G_RT = $B4;
   G_BLK = $FF;
-  { Arrows. CP437: $1E/$1F are the up/down TRIANGLES, $11/$10 the left/right ones.
-    (These are OUR choice, not EDIT's -- see G_TRACK below for what EDIT actually
-    draws, and note it uses the thin $18/$19/$1A/$1B arrows instead.) }
-  G_UP  = $1E; G_DN = $1F; G_LF = $11; G_RR = $10;
+  { Scrollbar arrows: EDIT's THIN arrows, measured off its video RAM ($18 up, $19
+    down, $1A right, $1B left). The solid triangles $1E/$1F/$11/$10 were here first
+    and are still the submenu pointer below -- see G_PTR. }
+  G_UP  = $18; G_DN = $19; G_LF = $1B; G_RR = $1A;
+  { Submenu pointer in the Options flyout: the SOLID triangle, which is a different
+    sign from a scrollbar arrow (it marks "this opens", not "scroll"). }
+  G_PTR = $10;
   { Track = $B0 LIGHT SHADING (the sparse half-filled checkerboard), MEASURED off
     EDIT.COM reading its video RAM, not guessed from a screenshot: EDIT's bar column
     is $B0 with the bar's normal attr, and its thumb is a single SPACE carrying the
@@ -661,7 +664,7 @@ const
   THEME_BLUE  = 1;
   THEME_LIGHT = 2;
 
-  TThemes: array[0..2] of TTheme = (
+  TThemes: array[0..8] of TTheme = (
     { Dark is today's screen: the all-adapters white-on-black decision, so its
       values are exactly what the old per-adapter constants were on EVERY
       adapter -- which is why the old mono and colour branches of
@@ -699,7 +702,35 @@ const
       chrome, $0F dialog.) }
     (Name: 'Light'; onKinds: [vkMono];
      ink: ((fg:$00; bg:$07), (fg:$07; bg:$00), (fg:$0F; bg:$00), (fg:$07; bg:$00));
-     dim: (fg:$08; bg:$07); dimMono: (fg:$07; bg:$00)));
+     dim: (fg:$08; bg:$07); dimMono: (fg:$07; bg:$00)),
+    { ---- the six colour-only themes below (user, 2026-12-03) -----------------
+      All are [vkCga, vkEga, vkVga]: every one of them is a FIELD theme -- it says
+      something by tinting the page -- and on MDA a bg nibble is only lit or dark,
+      so each would decode as plain white-on-black and look broken rather than
+      different.  None sets a bg nibble above $07, so nothing blinks on any of them.
+      dimMono is recorded but never read, because ApplyTheme only takes it on a
+      mono display and these rows are never listable there.
+      WINTER's inverse chrome/dialog/status byte is $71, i.e. foreground RGB 001 --
+      underline on MDA, blue on colour -- so it must stay off mono for the same
+      second, independent reason Blue does (see the invariant note above). }
+    (Name: 'RED'; onKinds: [vkCga, vkEga, vkVga];
+     ink: ((fg:$07; bg:$04), (fg:$00; bg:$07), (fg:$00; bg:$07), (fg:$00; bg:$05));
+     dim: (fg:$08; bg:$07); dimMono: (fg:$08; bg:$07)),
+    (Name: 'PINK'; onKinds: [vkCga, vkEga, vkVga];
+     ink: ((fg:$07; bg:$05), (fg:$00; bg:$07), (fg:$00; bg:$07), (fg:$07; bg:$04));
+     dim: (fg:$08; bg:$07); dimMono: (fg:$08; bg:$07)),
+    (Name: 'TERMINAL'; onKinds: [vkCga, vkEga, vkVga];
+     ink: ((fg:$02; bg:$00), (fg:$00; bg:$02), (fg:$00; bg:$02), (fg:$00; bg:$02));
+     dim: (fg:$08; bg:$02); dimMono: (fg:$08; bg:$02)),
+    (Name: 'SPRING'; onKinds: [vkCga, vkEga, vkVga];
+     ink: ((fg:$00; bg:$02), (fg:$07; bg:$06), (fg:$07; bg:$06), (fg:$07; bg:$06));
+     dim: (fg:$08; bg:$06); dimMono: (fg:$08; bg:$06)),
+    (Name: 'AUTUMN'; onKinds: [vkCga, vkEga, vkVga];
+     ink: ((fg:$00; bg:$06), (fg:$07; bg:$04), (fg:$07; bg:$04), (fg:$07; bg:$04));
+     dim: (fg:$08; bg:$04); dimMono: (fg:$08; bg:$04)),
+    (Name: 'WINTER'; onKinds: [vkCga, vkEga, vkVga];
+     ink: ((fg:$00; bg:$03), (fg:$07; bg:$01), (fg:$07; bg:$01), (fg:$07; bg:$01));
+     dim: (fg:$08; bg:$01); dimMono: (fg:$08; bg:$01)));
 
 { ---- the listable theme set: keyed by the MEASURED kind, not by mono/colour --
   VideoKind must already be set before any of these is called (see InitVideo and
@@ -3673,7 +3704,7 @@ begin
       end;
     end;
     if MenuHasFlyout(MenuSel, i) then
-      PutCell(left+w-2, top+1+i, G_RR, iDialog);  { $10: verified right-pointing pointer }
+      PutCell(left+w-2, top+1+i, G_PTR, iDialog);  { solid triangle, not a scrollbar arrow }
   end;
   if SubOpen and (MenuSel = MENU_OPTIONS) then DrawTabFlyout(left, w, top);
 end;
@@ -4146,16 +4177,28 @@ end;
 procedure ShowDisplayDialog;
 const
   DF_LIST = 0; DF_OK = 1; DF_CANCEL = 2;
-  BL = 21; BR = 60; BT = 7;
-  BB = 18;   { one row shorter since the help line was dropped }
+  BL = 21; BR = 60;
+  { Everything the box needs that is NOT a theme row: top border, title, 'Theme:'
+    label, the blank under it, the list's two borders, the gap above the buttons,
+    the button row, the gap below it and the bottom border. }
+  OUTSIDE_LIST = 10;
 
 var
   n, sel, focus, i, idx, listBot, orig: Integer;
+  BT, BB, boxH: Integer;      { computed: the box GROWS with the theme list }
   res: Char;
   lab: string;
   attr: Byte;
 begin
   n := ThemeCount;
+  { The box is sized from the list and then centred, because eight colour themes
+    do not fit the box that two were designed in -- the old fixed BT/BB let the
+    list run straight out through the buttons. Centring keeps the editor behind it
+    visible for as long as it can be, since that editor IS the preview. Two themes
+    still land on exactly the rows they always did (BT 7, BB 18). }
+  boxH := n + OUTSIDE_LIST;
+  BT := (ROWS - boxH) div 2 + 1;
+  BB := BT + boxH - 1;
   sel := ThemeIndex;
   { Saved BEFORE the first preview: ApplyTheme overwrites ThemeIndex on every
     cursor move, so ThemeIndex is the theme being PREVIEWED by the time the user
