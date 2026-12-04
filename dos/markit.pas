@@ -2425,16 +2425,20 @@ function HandleMouseChrome: Boolean; forward;
 { The modal layers own their own hit boxes, defined beside the code that paints them. }
 procedure HandleMouseBrowser; forward;
 procedure HandleMouseDialog; forward;
+procedure WheelBrowser; forward;
 
 { One place where a mouse event meets the UI state, mirroring the keyboard
-  dispatch in the main loop. The wheel stays with the text area only: no modal layer
-  scrolls with it yet. }
+  dispatch in the main loop. }
 procedure HandleMouseEvent;
 begin
   if MouseEvt = ME_WHEEL then
   begin
-    if InBrowser or InMenu or InMenuBar or InHelp or InAbout then Exit;
-    WheelScroll;
+    { Whatever takes the wheel must CONSUME MouseWheelAcc. The poll re-raises ME_WHEEL
+      for as long as the accumulator is non-zero, so a count left behind by a layer that
+      does not scroll bursts through the text the moment that layer closes. }
+    if InBrowser then WheelBrowser
+    else if InMenu or InMenuBar or InHelp or InAbout then MouseWheelAcc := 0
+    else WheelScroll;
     Exit;
   end;
   { Modal layers first: a click must never reach the menu bar or the text THROUGH a box.
@@ -4540,6 +4544,26 @@ begin
   Result := (MouseCol >= c) and (MouseCol < c + 4 + Length(cap));
 end;
 
+{ Wheel over the browser. The list UNDER THE POINTER scrolls, and focus goes with it: a
+  wheel that left focus in the File Name field would have Enter accept that field's stale
+  text instead of the entry just scrolled to. Moving the SELECTION and letting
+  BrowserClampTop move the window is deliberate -- with the selection always in view the two
+  look the same to the user, and moving the window instead would yank a mid-list highlight
+  to the edge. Column ranges mirror DrawBrowser's two list boxes. }
+procedure WheelBrowser;
+var overFile, overDir: Boolean;
+begin
+  overFile := (MouseRow >= BROW_TOP) and (MouseRow < BROW_TOP + BROWS) and
+              (MouseCol >= 11) and (MouseCol <= 47);
+  overDir  := (MouseRow >= BROW_TOP) and (MouseRow < BROW_TOP + BROWS) and
+              (MouseCol >= 53) and (MouseCol <= 69);
+  if not (overFile or overDir) then begin MouseWheelAcc := 0; Exit; end;
+  if overFile then BFocus := 1 else BFocus := 2;
+  { WheelAPI sign: positive = rolled away from the user = later entries. }
+  while MouseWheelAcc > 0 do begin Dec(MouseWheelAcc); BrowserDown; end;
+  while MouseWheelAcc < 0 do begin Inc(MouseWheelAcc); BrowserUp; end;
+end;
+
 { The file browser. A click focuses what is under the pointer and a second click on a list
   row runs it: the keyboard contract (Tab to it, Enter) with the Tab done by pointing. The
   browser is MODAL, so a click outside the box is ignored, not a dismissal. }
@@ -4990,6 +5014,7 @@ begin
   focus := DF_LIST;
   listBot := BT + 4 + n + 1;
   res := #0;
+  MousePressTick := -1000;   { the click that opened this box is not half a double-click }
   repeat
     ApplyTheme(sel);          { live preview }
     RenderAll;                { whole screen in the previewed theme }
@@ -5028,7 +5053,44 @@ begin
     SetCursor(1, STATUS_ROW);
 
     NextKey;
-    if IsExtKey then
+    { A mouse record IS an extended key (KeyCh=#0), so it must be tested before the
+      IsExtKey branch below. Hit boxes repeat the Draw arithmetic above rather than
+      sharing it: a theme row is clickable across the FillRect the row paints, and a
+      press on a button is exactly the answer Enter gives with that button focused. }
+    if KeyScan = KEY_MOUSE then
+    begin
+      { Nothing in this box scrolls -- the box GROWS with the theme list -- so the
+        wheel is discarded here. Every loop that eats a KEY_MOUSE record must drain
+        MouseWheelAcc or it bursts through the text when the loop exits. }
+      if MouseEvt = ME_WHEEL then MouseWheelAcc := 0
+      else if (MouseEvt = ME_PRESS) and (MouseCol >= BL) and (MouseCol <= BR) and
+              (MouseRow >= BT) and (MouseRow <= BB) then
+      begin
+        if (MouseRow = BB - 2) and ButtonHit(BL + 6, 'OK') then
+          res := 'O'
+        else if (MouseRow = BB - 2) and ButtonHit(BL + 23, 'Cancel') then
+          res := 'C'
+        else if (MouseRow >= BT + 5) and (MouseRow <= BT + 4 + n) and
+                (MouseCol >= BL + 3) and (MouseCol <= BR - 3) then
+        begin
+          { A second click on the same row is that row's OK, as a double on a file
+            row is that file's Open in the browser. }
+          if (MousePressTick >= 0) and (BiosTicks - MousePressTick <= DBL_TICKS) and
+             (MousePressRow = MouseRow) and (Abs(MousePressCol - MouseCol) <= DBL_COLS) then
+            res := 'O'
+          else
+          begin
+            i := MouseRow - (BT + 5);   { dense list, sparse table: see ThemeIndexAt }
+            sel := ThemeIndexAt(i);
+            focus := DF_LIST;           { arrow keys keep working from the clicked row }
+            MousePressTick := BiosTicks;
+            MousePressCol := MouseCol;
+            MousePressRow := MouseRow;
+          end;
+        end;
+      end;
+    end
+    else if IsExtKey then
     begin
       case KeyScan of
         $48: if (focus = DF_LIST) then sel := ThemeStep(sel, -1);
@@ -5089,7 +5151,13 @@ begin
       anywhere else is ignored -- the box is modal, so it is not a dismissal. }
     if KeyScan = KEY_MOUSE then
     begin
-      if (MouseEvt = ME_PRESS) and (MouseRow = 13) then
+      { This box has nothing to scroll, so the wheel is discarded. Every loop that eats
+        a KEY_MOUSE record must drain MouseWheelAcc: it re-raises ME_WHEEL while the
+        count is non-zero, so a leftover escapes the moment this box closes and scrolls
+        the text behind it. Measured -- a 5-notch wheel at a prompt moved the view 5
+        lines before this drain existed. }
+      if MouseEvt = ME_WHEEL then MouseWheelAcc := 0
+      else if (MouseEvt = ME_PRESS) and (MouseRow = 13) then
       begin
         if ButtonHit(27, 'Yes') then res := 'Y'
         else if ButtonHit(36, 'No') then res := 'N'
