@@ -257,16 +257,6 @@ before F2 can land, F3's scanner before F2 because spellcheck consumes it.
   pointer at all and a big relative move is clipped) and `aruns.py` (attribute runs). **The "inverse == bit 7"
   test is blind here** — a `$70` field's inverse is `$07`, so a selected row shows no bit 7; verify selection
   by the before/after differential on the same row.
-* **`Ctrl+Ins` is unbound and the mechanism is still open.** Measured twice on two boots: it is delivered (the
-  BIOS ring head advances) and does **nothing** — it reaches neither branch of the scan `$52` case. `keydump`
-  reads the record correctly (`AL=$00`, `sc=$52`) but the post-`Intr()` `0040:17` sample goes `84`→`02`: Ctrl
-  gone, a shift bit present. **That is a correct read, not a broken one** — the `Ptr()^` and `Mem[seg:ofs]`
-  idioms are proven by disassembly to emit the same far access through `ES`, so the hardware really does drop
-  Ctrl from the flag byte by the time `Intr()` returns. **Derive nothing from the flag byte after `Intr()` —
-  use the scan code.** Line-mode copy (Ctrl+Ins copying the current line, as EDIT.COM does) is unbuilt for the
-  same reason; character-wise copy with no selection refuses with `Nothing selected`. **A VM cannot close
-  this:** `Ctrl+Ins` is not injectable from a Mac keyboard — it vanishes or arrives as Ctrl+Backspace, since
-  fn+Delete+Ctrl is a macOS system combination. Closing it needs ring-stuffing or a PC-layout keyboard.
 * **`Shift+<arrow>` selection cannot be verified by injection here:** Shift+arrows arrive **byte-identical to
   the plain arrow** (`AL=$00`, scans `4B/4D/48/50`, `f17=$00`) in every sample on both VMs and both DOS
   versions, while Shift+F1 (`sc=$54, f17=$02`) and Shift+A (`AL=$41, f17=$02`) prove the modifier and the flag
@@ -368,6 +358,10 @@ has `MemAvail` 415,448 / `MaxAvail` 410,124 (SAMPLE.MD) and 378,192 / 345,812 (a
 segment. Baseline and caveats: `tools/vmprobes/memprobe.pas` header.
 
 ### DECLINED or CLOSED — do not re-open
+**Ctrl+Ins / Shift+Ins — declined (user, 2026-12-04):** Copy stays Ctrl-C, Paste Ctrl-V, Cut Ctrl-X; the
+Insert-key modifiers are deliberately unbound, so there is no line-mode copy (EDIT.COM's Ctrl+Ins-copies-the-line)
+either. Character-wise copy with no selection still refuses with `Nothing selected`. (It was never hand-testable
+here anyway: Ctrl+Ins is not injectable from a Mac keyboard — fn+Delete+Ctrl is a macOS system combo.) ·
 **T17** hand-rolled command line (quoting changes; PSP format needs a primary source) · **T18** closed size-audit
 items, `-G*` (fails on i8086), UPX (RAM unchanged, unverified for 16-bit MZ) · **T24** · **T5** `bothfull`
 (invalid on target) · **T6** `-O2 -Os` hardware debt (retired) · **Batch 6a** block I/O · **Batch 7b** aliases
