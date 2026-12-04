@@ -5151,11 +5151,14 @@ const
     'Vibe-coded locally with open-weight',
     'Apache 2.0 models on Apple Silicon Macs');
 begin
-  { 57 columns: the credit lines need 39 and the old 41-column box had room for 36. }
-  FillRect(12, 8, 68, 18, 32, aDialog);
-  DrawBox(12, 8, 68, 18, aDialog);
+  { 57 columns: the credit lines need 39 and the old 41-column box had room for 36.
+    Every line is centred on the box: start = 12 + (57 - len) div 2. The box is one
+    row taller than the text needs: the row above the border is a blank, so the key
+    prompt does not sit on the credit block. }
+  FillRect(12, 8, 68, 19, 32, aDialog);
+  DrawBox(12, 8, 68, 19, aDialog);
   for r := 0 to High(txt) do
-    PutStr(15, 10+r, txt[r], aDialog);
+    PutStr(12 + (57 - Length(txt[r])) div 2, 10+r, txt[r], aDialog);
   { Int16ToStr, not Str(): this was the program's only Str() call and Str() pulls
     the RTL value-to-string machinery. Two appends, never a `+` chain. }
   vs := APP_VERSION + ' build ';
@@ -5163,8 +5166,8 @@ begin
   { The adapter kind on the version line: the only way to read the measured
     class off a VM screenshot, which is how the four machines get verified. }
   vs := vs + '  [' + VideoKindName + ']';
-  PutStr(15, 11, vs, aDialog);
-  PutStr(32, 17, '< Press any key >', iDialog);
+  PutStr(12 + (57 - Length(vs)) div 2, 11, vs, aDialog);
+  PutStr(32, 18, '< Press any key >', iDialog);
 end;
 
 { ---- mouse over the modal layers ------------------------------------------------
