@@ -4410,7 +4410,10 @@ begin
       SelSpanFor(j, Length(line), selLo, selHi);
       b := 1;
       vcol := 0;
-      while (painted < RowCnt[j]) and (row < VScroll + visH) and (b <= Length(line)) do
+      { (painted = 0) or: an empty line has b = 1 > Length(line) from the start,
+        so without it the row is never painted and keeps stale Shadow pixels. }
+      while (painted < RowCnt[j]) and (row < VScroll + visH)
+        and ((painted = 0) or (b <= Length(line))) do
       begin
         PaintWrappedLineRow(row - VScroll + EDIT_TOP,
           (row - VScroll + EDIT_TOP - 1) * COLS + EDIT_LEFT - 1,
@@ -4632,18 +4635,35 @@ end;
 
 function FormatPos: string;
 var s: string;
-  v, i: LongInt;
+  v, i, col: LongInt;
 begin
   { Builds "NNNNN:NNN" digit by digit: IntToStr + PadLeft allocated a new string
     per digit, and this runs on every keystroke. }
-  SetLength(s, 9);
   v := CurLine + 1;
-  for i := 5 downto 1 do
-  begin s[i] := Chr(48 + (v mod 10)); v := v div 10; end;
-  s[6] := ':';
-  v := VCols(Lines[CurLine], CurCol) + 1;   { screen column, so TABs count }
-  for i := 9 downto 7 do
-  begin s[i] := Chr(48 + (v mod 10)); v := v div 10; end;
+  col := VCols(Lines[CurLine], CurCol) + 1;   { screen column, so TABs count }
+  if col < 1000 then
+  begin
+    SetLength(s, 9);
+    for i := 5 downto 1 do
+    begin s[i] := Chr(48 + (v mod 10)); v := v div 10; end;
+    s[6] := ':';
+    for i := 9 downto 7 do
+    begin s[i] := Chr(48 + (col mod 10)); col := col div 10; end;
+  end
+  else
+  begin
+    { Wrapped rows are window-wide, but logical lines are not: past column 999
+      the 3-digit field silently truncated (col 1500 printed as 500). Widen to
+      4 digits only when needed so the common case stays byte-identical to the
+      classic format -- the Phase 4 wrap-off gate depends on that. Ceiling is
+      9999; a longer line truncates as the classic format did past 999. }
+    SetLength(s, 10);
+    for i := 5 downto 1 do
+    begin s[i] := Chr(48 + (v mod 10)); v := v div 10; end;
+    s[6] := ':';
+    for i := 10 downto 7 do
+    begin s[i] := Chr(48 + (col mod 10)); col := col div 10; end;
+  end;
   FormatPos := s;
 end;
 

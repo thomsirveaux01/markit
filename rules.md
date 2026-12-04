@@ -190,13 +190,11 @@ That doc holds the reasoning; this list holds only what is not done. **Work them
 Recommended execution order is **F1 → F4 → F3 → F2**, which is *not* the list order: F1 first because
 it is the structural risk and the others sit on its row map, F4 second because `Tools` must exist
 before F2 can land, F3's scanner before F2 because spellcheck consumes it.
-* **F1 Soft wrap** — default on, toggle in Options, display-only (document bytes untouched). Biggest of
-  the four: the display model assumes *display row == line* (`VScroll + (row - EDIT_TOP)`) at **34
-  `VScroll` and 22 `HScroll` sites**. `VCols`/`ByteAtCol` already give the visual-column primitive a wrap
-  needs, and the flush layer is already per screen row, which is why it is feasible. **The row index goes
-  on the heap, never in DGROUP** (worst case 2 B × 32,767 lines = 64 KB vs ~25.8 KB DGROUP headroom).
-  **Gate: measure mid-document keystroke latency on the 8088 floor VM before committing to a scheme** —
-  Batch 6b was faster at end-of-document and 63× slower mid-document.
+* **F1 Soft wrap** — display-only (document bytes untouched); the heap row map (never DGROUP),
+  wrapped paint, keys/PgUp/PgDn/mouse through the map, and the display-row v-scroll thumb are built
+  and container-verified (Phases 1–3). **Left: Phase 4 — the `Options ▸ Wrap` toggle, where wrap-off
+  must reproduce the pre-wrap screen byte-for-byte** (the legacy paint path is kept intact for that
+  gate). The 8088 floor VM latency confirmation is parked in the VM block.
 * **F2 Spellcheck** — `Tools` menu. **A size-60 word list is ≈ 1.2 MB and cannot be loaded in 640 KB**
   (SCOWL/ESDB cumulative: 35 ≈ 50,044 · 50 ≈ 101,362 · 60 ≈ 123,248 · 70 ≈ 166,430 words), so "load the
   dictionary" is off the table at the base tier and the lookup mechanism is **undecided**. **Research
