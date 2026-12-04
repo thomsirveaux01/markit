@@ -2049,6 +2049,23 @@ begin
   Result := c;
 end;
 
+{ The visual column where row `rowIdx` of the line begins: walk the breaks
+  rowIdx times. O(rowIdx) -- a click or a caret hop, never the per-keystroke map
+  maintenance. The inverse of RMCaretPos (which maps byte col -> row). }
+function RMRowStartCol(const line: string; rowIdx: Integer): Integer;
+var b, v, nextV: Integer;
+begin
+  b := 1; v := 0;
+  while rowIdx > 0 do
+  begin
+    b := RMNextBreak(line, b, v, RMWrapWidth, nextV);
+    if b > Length(line) then Break;
+    v := nextV;
+    Dec(rowIdx);
+  end;
+  Result := v;
+end;
+
 { The display row (within the line) holding byte col, and the caret's visual
   column inside that row. The walk stops at the caret, so it costs O(col) like
   the VCols the caret maths already paid. }
@@ -2341,9 +2358,35 @@ begin
   StatusMsg := 'Redo';
 end;
 
+{ Move the caret by `delta` display rows, keeping its x-position (the column
+  within its row). Up/Down pass +-/1; PgUp/PgDn pass +-/visH. The caret's current
+  display row is the line's start row plus its in-line row; the target row's
+  start column plus the current in-row column is the target's visual column, which
+  ByteAtCol turns back into a byte (clamping at the line end). }
+procedure MoveToRow(delta: LongInt);
+var rowIdx, colInRow, L, newRowIdx, rowStartV: Integer;
+  targetRow: LongInt;
+  line: string;
+begin
+  CaretPos(rowIdx, colInRow);
+  targetRow := RMLineStart(CurLine) + rowIdx + delta;
+  if targetRow < 0 then targetRow := 0;
+  if targetRow >= RowTotal then targetRow := RowTotal - 1;
+  L := RMLineAt(targetRow);
+  newRowIdx := targetRow - RMLineStart(L);
+  rowStartV := RMRowStartCol(Lines[L], newRowIdx);
+  line := Lines[L];
+  CurLine := L;
+  CurCol := ByteAtCol(line, rowStartV + colInRow) - 1;
+  if CurCol < 0 then CurCol := 0;   { an empty target line: ByteAtCol is 0 }
+  if CurCol > Length(line) then CurCol := Length(line);
+end;
+
 procedure MoveUp;
 begin
-  if CurLine > 0 then
+  if WrapOn then
+    MoveToRow(-1)
+  else if CurLine > 0 then
   begin
     Dec(CurLine);
     if CurCol > Length(Lines[CurLine]) then CurCol := Length(Lines[CurLine]);
@@ -2352,7 +2395,9 @@ end;
 
 procedure MoveDown;
 begin
-  if CurLine < High(Lines) then
+  if WrapOn then
+    MoveToRow(1)
+  else if CurLine < High(Lines) then
   begin
     Inc(CurLine);
     if CurCol > Length(Lines[CurLine]) then CurCol := Length(Lines[CurLine]);
@@ -2406,20 +2451,30 @@ procedure MovePgUp;
 var visH: Integer;
 begin
   visH := EDIT_BOTTOM - EDIT_TOP + 1;
-  if CurLine >= visH then
-    Dec(CurLine, visH)
+  if WrapOn then
+    MoveToRow(-visH)
   else
-    CurLine := 0;
-  if CurCol > Length(Lines[CurLine]) then CurCol := Length(Lines[CurLine]);
+  begin
+    if CurLine >= visH then
+      Dec(CurLine, visH)
+    else
+      CurLine := 0;
+    if CurCol > Length(Lines[CurLine]) then CurCol := Length(Lines[CurLine]);
+  end;
 end;
 
 procedure MovePgDn;
 var visH: Integer;
 begin
   visH := EDIT_BOTTOM - EDIT_TOP + 1;
-  Inc(CurLine, visH);
-  if CurLine > High(Lines) then CurLine := High(Lines);
-  if CurCol > Length(Lines[CurLine]) then CurCol := Length(Lines[CurLine]);
+  if WrapOn then
+    MoveToRow(visH)
+  else
+  begin
+    Inc(CurLine, visH);
+    if CurLine > High(Lines) then CurLine := High(Lines);
+    if CurCol > Length(Lines[CurLine]) then CurCol := Length(Lines[CurLine]);
+  end;
 end;
 
 { The selection is a range, not a copy: an anchor and the cursor, rendered inverse.
@@ -2586,18 +2641,41 @@ const
   the wrong glyph as soon as a TAB or a horizontal scroll is in play. }
 procedure PlaceCaretAtCell(col, row: Integer);
 var j, cell, vcol: Integer;
+  drow: LongInt;
+  newRowIdx, rowStartV: Integer;
   line: string;
 begin
-  j := VScroll + (row - EDIT_TOP);
-  if j < 0 then j := 0;
-  if j > High(Lines) then j := High(Lines);
-  CurLine := j;
-  line := Lines[CurLine];
-  cell := col - EDIT_LEFT;
-  if cell < 0 then cell := 0;
-  vcol := VCols(line, HScroll) + cell;
-  CurCol := ByteAtCol(line, vcol) - 1;   { ByteAtCol is 1-based, CurCol counts bytes before }
-  if CurCol > Length(line) then CurCol := Length(line);
+  if WrapOn then
+  begin
+    { display row -> line, then the row's start column + the clicked cell is the
+      clicked visual column (HScroll is inert when wrapped). }
+    drow := VScroll + (row - EDIT_TOP);
+    if drow < 0 then drow := 0;
+    if drow >= RowTotal then drow := RowTotal - 1;
+    j := RMLineAt(drow);
+    CurLine := j;
+    line := Lines[CurLine];
+    newRowIdx := drow - RMLineStart(j);
+    rowStartV := RMRowStartCol(line, newRowIdx);
+    cell := col - EDIT_LEFT;
+    if cell < 0 then cell := 0;
+    CurCol := ByteAtCol(line, rowStartV + cell) - 1;
+    if CurCol < 0 then CurCol := 0;   { an empty target line: ByteAtCol is 0 }
+    if CurCol > Length(line) then CurCol := Length(line);
+  end
+  else
+  begin
+    j := VScroll + (row - EDIT_TOP);
+    if j < 0 then j := 0;
+    if j > High(Lines) then j := High(Lines);
+    CurLine := j;
+    line := Lines[CurLine];
+    cell := col - EDIT_LEFT;
+    if cell < 0 then cell := 0;
+    vcol := VCols(line, HScroll) + cell;
+    CurCol := ByteAtCol(line, vcol) - 1;   { ByteAtCol is 1-based, CurCol counts bytes before }
+    if CurCol > Length(line) then CurCol := Length(line);
+  end;
 end;
 
 function WordChar(b: Byte): Boolean;
