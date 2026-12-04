@@ -3338,7 +3338,9 @@ begin
   Result := 0;
   i := 1;
   while (i <= Length(s)) and (s[i] = '#') do Inc(i);
-  if (i > 1) and (i <= 6) and ((i > Length(s)) or (s[i] = ' ')) then
+  { i-1 is the hash count; CommonMark allows 1..6. (i-1 <= 6), not (i <= 6):
+    a six-hash line ends the scan at i=7, and the old form misread H6 as plain. }
+  if (i > 1) and (i - 1 <= 6) and ((i > Length(s)) or (s[i] = ' ')) then
     Result := i - 1;
 end;
 
