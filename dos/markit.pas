@@ -340,8 +340,8 @@ const
   MenuDefs: array[0..3] of TMenuDef = (
     (Title: 'File';    Start: 0;  Count: 8; Width: 18; RightAlign: False; ShowKeys: False),
     (Title: 'Edit';    Start: 8;  Count: 6; Width: 18; RightAlign: False; ShowKeys: True),
-    (Title: 'Options'; Start: 14; Count: 2; Width: 20; RightAlign: False; ShowKeys: False),
-    (Title: 'Help';    Start: 16; Count: 2; Width: 18; RightAlign: True;  ShowKeys: False));
+    (Title: 'Options'; Start: 14; Count: 3; Width: 20; RightAlign: False; ShowKeys: False),
+    (Title: 'Help';    Start: 17; Count: 2; Width: 18; RightAlign: True;  ShowKeys: False));
 
   { A DIVIDER is a menu row whose MenuTxt entry is the EMPTY STRING. It is a row in
     every sense -- it occupies a line and counts toward Count -- but it is never
@@ -349,12 +349,12 @@ const
     ONLY test for one; navigation skips it, DrawPopdown paints G_H across the row
     instead of a label, and MenuIsEnabled reports False so ExecuteMenuItem no-ops.
     Adding one is table data: insert an '' entry and bump that menu's Count. }
-  MenuTxt: array[0..17] of string =
+  MenuTxt: array[0..18] of string =
     ('New', 'Open...', 'Save', 'Save As...', '', 'Export HTML...', '', 'Exit',
      'Undo', 'Redo', '', 'Cut', 'Copy', 'Paste',
-     'Display', 'Tabs',
+     'Display', 'Tabs', 'Wrap',
      'Help', 'About...');
-  MenuDescs: array[0..17] of string =
+  MenuDescs: array[0..18] of string =
     ('Removes currently loaded file from memory',
      'Opens an existing file',
      'Saves the current file',
@@ -371,18 +371,19 @@ const
      'Inserts the clipboard at the cursor',
      'Chooses the color theme applied to the whole display',
      'Sets the tab stop used to display and insert tabs',
+     'Turns word wrap on or off',
      'Shows the help screen',
      'About this program');
   { Hotkeys are scoped to their own menu, so File's 'X' (Exit) and Edit's 'X' (Cut)
     coexist -- only the menu LETTERS are global. }
-  MenuHot: array[0..17] of Char =
-    ('N','O','S','A', #0,'E', #0,'X', 'U','R', #0,'X','C','V', 'D','T', 'H','A');
+  MenuHot: array[0..18] of Char =
+    ('N','O','S','A', #0,'E', #0,'X', 'U','R', #0,'X','C','V', 'D','T','W', 'H','A');
   { What the popdown's shortcut column shows: the letter of the control chord the app
     actually binds, caret-prefixed. #0 = no chord, so the menu accelerator letter shows.
     The chord letters differ from the accelerators (Undo is Ctrl+Z, not the 'U' that opens
     it), so printing MenuHot here would advertise a key that does nothing. }
-  MenuChord: array[0..17] of Char =
-    (#0,#0,#0,#0, #0,#0, #0,#0, 'Z','Y', #0,'X','C','V', #0,#0, #0,#0);
+  MenuChord: array[0..18] of Char =
+    (#0,#0,#0,#0, #0,#0, #0,#0, 'Z','Y', #0,'X','C','V', #0,#0,#0, #0,#0);
   { FreeDOS Edit's list: raw tabs, then four widths. Name and value in one string so
     the flyout is one PutStr per row. 0 means no expansion: the tab draws as one cell
     holding the CP437 tab glyph, exactly as FreeDOS Edit shows it. }
@@ -4219,6 +4220,36 @@ begin
   if WrapOn then RMRebuild;
 end;
 
+{ Options > Wrap: flip the display model. The document never changes -- only the
+  scroll state, which means different things in the two modes: VScroll counts
+  display rows with wrap on and LINES with it off, and HScroll is inert under
+  wrap. Convert BEFORE flipping, in the mode the value still belongs to; the
+  row map must be rebuilt on the way back, because edits made with wrap off
+  never maintained it. UpdateScroll then snaps the caret into view. }
+procedure ToggleWrap;
+begin
+  if WrapOn then
+  begin
+    VScroll := RMLineAt(VScroll);   { first visible row -> the line that owns it }
+    WrapOn := False;
+    StatusMsg := 'Wrap off';
+  end
+  else
+  begin
+    WrapOn := True;
+    RMRebuild;
+    VScroll := RMLineStart(VScroll);   { first visible line -> its display row }
+    StatusMsg := 'Wrap on';
+  end;
+  HScroll := 0;
+  { The chrome layers cache their inputs (HScroll, MaxLineLen, RowTotal), and a
+    toggle changes none of those while changing what the bars must draw: the
+    h-scroll row blanks or fills, and the v-bar's total switches between rows
+    and lines. Force a chrome repaint, the same way a theme change does. }
+  ChromeStaticOk := False;
+  MarkAllDirty;
+end;
+
 { Left column of menu i's caption: captions pack from column 1 with a one-column gap, and a
   RightAlign menu pins to the right edge. Recomputed per call (four iterations) so there is no
   cached layout to invalidate when a title changes. }
@@ -4797,6 +4828,14 @@ begin
   TabItemLabel := s;
 end;
 
+{ Same idiom for the Wrap toggle: "Wrap (on)" / "Wrap (off)" -- the state is the
+  label, so reopening the menu shows what a toggle will do. }
+function WrapItemLabel: string;
+begin
+  if WrapOn then WrapItemLabel := 'Wrap (on)'
+  else WrapItemLabel := 'Wrap (off)';
+end;
+
 { ---- Mouse on the chrome -------------------------------------------------------
   Every box below is the SAME arithmetic as the draw code that paints it, kept side by
   side rather than shared: the same mirroring the caret placement does for DrawTextArea.
@@ -5024,8 +5063,12 @@ begin
     if i = MenuItem then attr := iDialog
     else if not MenuIsEnabled(MenuSel, i) then attr := aDim
     else attr := aDialog;
-    { A flyout item is a setting, not a command: its label carries the live " (N)" value. }
-    if MenuHasFlyout(MenuSel, i) then lab := TabItemLabel else lab := MenuTxt[idx];
+    { A flyout item is a setting, not a command: its label carries the live " (N)" value.
+      The Wrap toggle (Options item 2, an ITEM INDEX like MenuHasFlyout's) shows its
+      state the same way. }
+    if MenuHasFlyout(MenuSel, i) then lab := TabItemLabel
+    else if (MenuSel = MENU_OPTIONS) and (i = 2) then lab := WrapItemLabel
+    else lab := MenuTxt[idx];
     PutStr(left+2, top+1+i, lab, attr);
     if MenuDefs[MenuSel].ShowKeys then
     begin
@@ -5614,10 +5657,11 @@ begin
   else if MenuSel = MENU_OPTIONS then
   begin
     { Display is 0 and opens its own window; Tabs is 1, the flyout, and was
-      handled above before this case ran. Indices follow the table order --
-      Display was moved above Tabs (user). }
+      handled above before this case ran; Wrap is 2, a plain toggle. Indices
+      follow the table order -- Display was moved above Tabs (user). }
     case MenuItem of
       0: ShowDisplayDialog;
+      2: ToggleWrap;
     end;
   end
   else if MenuSel = MENU_HELP then

@@ -187,14 +187,8 @@ separately.
 **Feasibility analysis, measured constraints and open questions for F1–F4:
 [docs/features-0.9.md](docs/features-0.9.md).**
 That doc holds the reasoning; this list holds only what is not done. **Work them one at a time.**
-Recommended execution order is **F1 → F4 → F3 → F2**, which is *not* the list order: F1 first because
-it is the structural risk and the others sit on its row map, F4 second because `Tools` must exist
+**F1 is done (2026-12-04).** Remaining order: **F4 → F3 → F2** — F4 first because `Tools` must exist
 before F2 can land, F3's scanner before F2 because spellcheck consumes it.
-* **F1 Soft wrap** — display-only (document bytes untouched); the heap row map (never DGROUP),
-  wrapped paint, keys/PgUp/PgDn/mouse through the map, and the display-row v-scroll thumb are built
-  and container-verified (Phases 1–3). **Left: Phase 4 — the `Options ▸ Wrap` toggle, where wrap-off
-  must reproduce the pre-wrap screen byte-for-byte** (the legacy paint path is kept intact for that
-  gate). The 8088 floor VM latency confirmation is parked in the VM block.
 * **F2 Spellcheck** — `Tools` menu. **A size-60 word list is ≈ 1.2 MB and cannot be loaded in 640 KB**
   (SCOWL/ESDB cumulative: 35 ≈ 50,044 · 50 ≈ 101,362 · 60 ≈ 123,248 · 70 ≈ 166,430 words), so "load the
   dictionary" is off the table at the base tier and the lookup mechanism is **undecided**. **Research
@@ -287,6 +281,9 @@ one over; **compare the files, never the image hash** — a DOS-mounted image dr
 because DOS updates FAT/dir records while reading.
 
 **Open VM work:**
+* **F1 wrap latency confirmation on the 8088 floor** — the chunked row index was picked as the
+  conservative default from container evidence (known-good ~11 ms mid-document keystroke baseline vs
+  the 691.7 ms Batch 6b cautionary tale); confirm mid-document keystroke latency on the DOS 3.30/MDA VM.
 * **On-target mouse hand test** — 86Box never receives synthetic pointer events, so every mouse behaviour
   (click, drag, double-click, wheel, the Display window, the browser lists) is container-verified only and
   needs a human at a VM.
