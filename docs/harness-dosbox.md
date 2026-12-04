@@ -101,6 +101,12 @@ shutdown procedure is in `rules.md`.
 - Better than vision: read 4000 B from `0xB800` (colour) or `0xB000` (mono) over the memory API, take every
   even byte — no GPU, no vision calls. Frame pulls via `container exec … cat f.png > local` get banner junk
   prepended: strip to the magic bytes.
+- **Scrollbar rows read back as `°` (`$B0`) in text readback, with invisible arrows** `[MEAS 2026-12-04]`:
+  the track is light shading (`$B0`, which prints as `°`) and the arrows are `$1B`/`$1A` — ESC/SUB control
+  characters that `vread.py` prints as nothing — so the h-scrollbar row looks like `³°°°…°³` and the thumb
+  (a space) is indistinguishable from track gaps in a text readback. Verify scrollbar geometry from the
+  attribute plane (odd bytes of the `0xB800` dump: track `$B0:aBody`, thumb `20:iBody`, arrows `$1B`/`$1A`),
+  never from the text.
 - **For an attribute question, scan for runs of one attribute rather than reading text.** A ~15-line script
   over `GET /memory/0xB800/0/4000` that prints every maximal run of a given attr inside a cell range —
   `aread.py` prints `char:attr` for a rectangle; the run variant prints
@@ -188,6 +194,10 @@ shutdown procedure is in `rules.md`.
   Enters, so the delivery check lies). **Anything that must run goes in `AUTOEXEC.BAT` and boot** — zero
   keystrokes, `ECHO … DONE` confirms completion, restore `AUTOEXEC.BAT` to a single `\r` afterwards. Never
   fire two `doslowsype` bursts back to back (they collided into `mount c …boot -l c`).
+- **Key-injection batches > ~9 keys can hang the shell call** `[MEAS 2026-12-04]`: a 25-key `doskey.py`
+  batch timed out the `container exec` and two agents then looped re-running it. Keep batches ≤ ~9 keys;
+  after any timeout, read the screen (`python3 /root/vread.py`) before sending more keys — the guest may
+  have consumed part of the batch.
 - **Test binaries need 8.3 names** on DOS 3.3. `dir /p` and `more` swallow injected keystrokes — use plain
   `dir`. **A program that prints and exits beats one that waits for a key.**
 - Headless DOSBox's CON device fails: a `WriteLn` program dies after ~a dozen lines with `General Failure
