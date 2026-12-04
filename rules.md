@@ -352,45 +352,8 @@ because DOS updates FAT/dir access records while reading. Previous images are ba
 * **`CHKDSK` is on the DOS 3.3 machine but not reachable from `A:\>`** — `PATH` does not cover it, so run `c:`
   then `chkdsk a:`.
 
-**Measured VM facts:**
-* **`40:84` is a BYTE and only some BIOSes maintain it** `[MEAS 2026-12-03, rows84 → ROWS.TXT read off the
-  disk, not OCR]`: DOS-6.22/VGA in mode 3 → `$18` (25 rows), neighbour `40:85`=`$10`; the old "unreadable
-  `0E18`/`1018`" was HWPROBE reading a **word**. DOS-3.30/MDA in mode 7 → **`$00`** (and `40:85`=`$00`, word
-  `$0000`), i.e. **the field is not maintained on a PC/XT-class BIOS**, where reading it as rows−1 yields 1
-  row. **Never derive a row count from `40:84` on a pre-AT BIOS** — mode + INT 11h are the row source.
-  `tools/vmprobes/rows84.pas` prints byte, neighbour and the word side by side.
-* **Video detection — the DISPLAY decides, not the card.** `InitVideo` picks mono/colour from **BDA `40:63`**
-  (`$3B4` mono, `$3D4` colour — measured correct on all four machines), so a colour EGA or VGA gets **mode 3**
-  rather than being forced into mono mode 7. The `F000:AA55` signature is present on EGA *and* VGA whatever
-  monitor is attached, so a card-based chain is display-blind; it survives only as the fallback when `40:63`
-  holds neither known port. INT 11h still discriminates nothing (`AX=446D` on CGA/EGA/VGA, `447D` on MDA,
-  `AH=$44` and video field `11b` on all four), so `EgaPlusAdapter`/`MonoAdapter` are fallback-only.
-  **`VideoKind`** (`vkMono/vkCga/vkEga/vkVga`) = `40:63` for the display, then **`AX=1A00` answered with
-  `BX≠0`** ⇒ VGA-class (mono/CGA/EGA echo it as an IRET stub), then **`AH=12h BL=10h`** to split EGA from CGA.
-  The kind prints on the About version line so a VM screenshot can confirm it. `/M` `/C` override everything.
-* **⚠ `AH=12h` subfunctions are selected by `BL`, NOT `AL`** — IBM PS/2 & PC BIOS Interface TR p.2-32 and its
-  Video Presence Test p.4-14, RBIL, Dyck/Dyck/Kliewer 2nd ed, Epson DBIOS ("subfunctions for function 12h are
-  called by (BL) register values, and not (AL) register values as in other functions"). Returns **`BH` = video
-  state** (00 colour /3Dx/, 01 mono /3Bx/) and **`BL` = installed memory** (00=64K 01=128K 02=192K 03=256K),
-  `CH` feature connector, `CL` switch settings; presence = `BL≤3` and the `BH=$FF` sentinel moved. **Never test
-  `AH` after the call** — the Tseng ET4000 BIOS v8.00n destroys it `[RBIL]`. The 04/05 "EGA colour/mono" codes
-  are **Display Combination Codes from `AX=1A00` BX** (RBIL table 00039: 1 MDA, 2 CGA, 4 EGA colour, 5 EGA
-  mono, 7 VGA mono, 8 VGA colour), *not* returns of `AH=12h`.
-* **⚠ A `12h` call with the selector in `AL` is an unknown subfunction: the BIOS leaves the registers alone,
-  so such a test can only ever answer "no EGA"** — a false negative that looks exactly like a working test, and
-  the reason a wrong-register probe once "measured" that DOSBox does not implement this call at all.
-  `EGAID.EXE` carries the correct call. The `F000:AA55` system-BIOS string is **not a card test**.
-* **Measured adapter labels.** Container as CGA negative control `[MEAS 2026-12-03]`: with the correct call
-  `machine=cga` gives `BH=FF BL=10` (sentinels survive ⇒ CGA) and `AX=1A00` echoes, while the default machine
-  gives `BH=00 BL=03` with `AX=1A00` answering VGA first — so About reads **`[CGA]`** under `machine=cga` and
-  **`[VGA]`** by default, making the CGA half of the ladder container-checkable. The **EGA positive** is
-  `[MEAS 2026-12-03]` on the EGA VM: About reads **`[EGA]`** with Blue as its default theme. That is agreement
-  with **86Box's EGA BIOS implementation**, not a measurement of a physical IBM EGA card. The label is
-  **self-evidencing**: a wrong-register `12h` call leaves the registers untouched so the sentinel survives and
-  the answer is always "no EGA", so `[EGA]` cannot have come from the pre-`9d52b17` code.
-* **`VerifyBuffer`** write-reads one cell at startup (**8** attempts — CGA snow makes a single failed read-back
-  meaningless) and follows whichever buffer is really there, because EGA can relocate its text buffer and a
-  misdetected combo card otherwise paints perfectly into RAM nothing scans.
+**Measured VM facts** — the video-detection ladder, the `AH=12h` selector trap, adapter labels,
+`VerifyBuffer`, mono luminance, real-BIOS key encodings → `docs/harness-86box.md`.
 
 ### T21 — full-feature pre-deploy checklist
 **Executed `[MEAS 2026-12-03]` on the two granted machines — DOS 3.30/MDA and DOS 6.22/VGA — every line below
@@ -410,29 +373,6 @@ exactly the single stray newline that was in the buffer and nothing else.
   a decision about where to write it. Line-mode copy and the `Ctrl+Ins` binding are the open items above.
 * **MARKIT-vs-`EDIT.COM` snappiness** — not measured. `EDIT.COM` runs in the `dos622-test` container (MS-DOS
   6.22) and typed keys reach it reliably there; the keystroke-rate comparison itself still needs a VM.
-
-### Mono display truth — pixel-measured on the mono VM (sole source; do not re-state elsewhere)
-* **Three levels only:** black `rgb(0,0,0)` · **mid green `rgb(11,188,43)`** (L=140) · **bright green
-  `rgb(57,255,96)`** (L=201). Reachable cells: `$07` mid ink on black · **`$0F` bright ink on black** (44%
-  above `$07` — a real second ink level, and one no theme uses yet) · `$70` black ink on the lit field ·
-  `$78` mid ink on the lit field (a 31%-below-field dim, so `AT_DIM` is sound) · `$00`/`$08` black
-  (**non-display = invisible text**).
-* **One lit field, and the background has no intensity bit** (bit 7, where it would live, is BLINK) ⇒
-  **a "dim green field" is unconstructible**, not merely unsupported — dithering cannot rescue it either,
-  because black ink requires that cell's field to be lit and a dithered cell is not lit. **Hierarchy on mono
-  comes from ink level vs field, never from two fields.** `$70` ≡ `$F0` and `$78` ≡ `$F8` (bit 7 buys nothing
-  on a field, and **`$F0` does blink**, observed live — a static capture cannot show it). A lit field needs
-  foreground RGB `000`: `$7F`/`$FF` fields are **BLACK**, and **`$77` is white on BLACK**, not white-on-white.
-* **`$07` and `$70` are at DIFFERENT luminances — measure the pixels, do not read the IBM table.** A `$70`
-  space (menu/status bar) is `rgb(13,193,46)`; a `$07` glyph or solid `█` (body text, scrollbars) is
-  `rgb(3,148,22)` — **body text 23% dimmer than the UI field**, both 100%-coverage cells. IBM's four-decoding
-  table and the `pc-video-adapters` skill both say 2/3 and 2/3, i.e. **equal — the table does not predict our
-  accepted target.** Probe: `tools/vmprobes/attrswatch.pas` → `SWATCH.EXE` (8.3 name required), off a user
-  capture, blink-disabled frame, grid calibrated on the probe's own bands and cross-checked against the `$01`
-  underline landing on scanline 12.
-* **In 80×25 text every adapter shows 16 colours at once.** CGA's are fixed RGBI; EGA picks 16 of 64 hardware
-  colours (`[OA2]`, attribute controller `3C0h`); VGA's palette is redefinable. An EGA-vs-VGA split buys a
-  *redefinable* palette and 43/50-row text, **never more simultaneous colours**.
 
 ### Theming — invariants a change must not break (in `dos/markit.pas`; the implementation is the code)
 * Four surfaces `sfBody / sfChrome / sfDialog / sfStatus` + `DimInk`, each an `fg`/`bg` **nibble** pair in
@@ -620,18 +560,8 @@ one contiguous 24,576-byte block looks like. Suspect the growable arrays before 
 **Route B2 (a different compiler) is CLOSED:** FPC 3.0.4 is clean on the fatal construct but the app will not
 link on it (`SYSTEM_TEXT` over 64k by 1,182 B, `DGROUP` over by 11,476 B, probes +26 % size). Nothing newer
 than 3.2.2 exists for i8086 and the 3.3.1 trunk snapshot is **rejected by the user** as too unstable — do not
-re-propose it.
-**Toolchain (measured on the download server):** `ppcross8086 -iV` is **3.2.2 [2021-05-17]**, as is
-Homebrew's native `fpc` — the **newest published i8086 cross-compiler**: `dist/` stops at 3.2.2 and neither
-`beta/3.2.4-rc1` nor `beta/3.2.4-rc2` has a `cross.i8086-msdos` package, so **3.2.4 has no i8086 build** and
-"upgrade the DOS compiler" is unavailable. Cross-packages exist for **3.0.4**, **3.2.0**, **3.2.2** only.
-**3.0.4 cannot build this app:** its i8086 port predates FPC's internal assembler/linker and needs **`nasm`**
-(Debian `nasm_2.16.01` deb works) plus Watcom **`wlib`**, and no current Open Watcom Linux URL resolves —
-every 3.0.4 build dies with `Error: Util wlib not found`. Its published x86_64 cross-package is **corrupt
-upstream** (xz decode fails at `units/msdos/8086-large`); units are host-independent, so `ppcross8086` from
-the intact archive plus `8086-large` units from the **i386** package extracts cleanly. **The container has
-DNS but no outbound HTTPS** (`curl` → `000`), so `apt` cannot be used: download on the Mac, push in with
-`container exec -i … bash -c "cat > /abs/path"`.
+re-propose it. The toolchain measurements behind that (published i8086 cross-packages, the 3.0.4 `nasm`/`wlib`
+and corrupt-archive traps, the container's DNS-but-no-HTTPS limit) → *Building* in `docs/harness-dosbox.md`.
 
 ## Harnesses & validation
 - **Container work** (compile, size, link maps, conformance, corpus, guest logic, disk images, mouse/wheel
@@ -643,41 +573,29 @@ DNS but no outbound HTTPS** (`curl` → `000`), so `apt` cannot be used: downloa
   Mac `fpc -Cr -Co -Ci` build is the fastest engine check. VM cost: ~30 s to a prompt, ~14 s to launch from
   floppy, and it holds the user's keyboard for the whole burst.
 - **Modifier keys CAN be injected in the container**, so selection keys, the clipboard/undo bindings and the
-  whole menu contract are container-testable; VM-only is re-confirming encodings on a real BIOS. Encodings,
-  delivery checks and the `f17` caveats: *Input* in `docs/harness-dosbox.md`. **Never bind a new key on a
+  whole menu contract are container-testable; VM-only is re-confirming encodings on a real BIOS. Container
+  delivery checks: *Input* in `docs/harness-dosbox.md`; the real-BIOS `AL`/scan table and why the `f17` flag
+  byte cannot be trusted: *Key encodings on a real BIOS* in `docs/harness-86box.md`. **The `AL`/scan pair is
+  the only dependable half of a key record — it is what the app matches on.** **Never bind a new key on a
   post-`Intr()` Ctrl sample without measuring it** — for an extended key carrying a modifier the AFTER sample
   can lose it (harmless for Ctrl+letter, which AL carries, and for Shift+arrows).
-- **Re-confirmed on a real BIOS `[MEAS 2026-12-03]`** (`tools/vmprobes/keydump.pas`, log written to the floppy
-  and read back with mtools — never OCR'd): Tab `AL=$09 sc=$0F` · Shift+Tab `AL=$00 sc=$0F f17=$02` · plain
-  arrows/Home/End `sc 4B/4D/48/50/47/4F f17=$00` · `Ctrl+Z/Y/X/C/V` = `1A/19/18/03/16`, scans
-  `2C/15/2D/2E/2F` · Alt+letter `AL=$00` + the letter's scan. **Ins and Shift+Ins are indistinguishable**
-  (`AL=$00 sc=$53`, `f17=$00` for both) — the BIOS reports no shift for Ins, so a Shift+Ins binding cannot be
-  distinguished from plain Ins by the record alone. **The `f17` flag byte is unreliable from injection, in
-  both directions** (`Ctrl+V` read `$04` on one machine and `$00` on the other; `Alt+F`/`Alt+H` arrived with
-  `$00` twice out of three sends yet `Alt+E` carried `$08`; `Ctrl+Z` has been seen with `$00`) — the
-  **`AL`/scan pair is the only dependable half**, which is what the app matches on. **`0040:26` is inside the
-  keyboard ring buffer** (`0040:1E..3F`), not a flag byte: `keydump`'s `f26` column merely tracked the last
-  word written there, which is why "`0040:26` is unchanged by Ctrl-C" holds.
 - **Injection limits and the guest-side ring-stuffing fallback are in the harness docs** (both of them);
   `Shift+<arrow>`, `Ctrl+Ins` and `Ctrl-Break` are the three keys this host cannot inject as themselves.
-- **Never call something a hang without a control build in the same boot**, and never believe a 0-byte
-  guest-written file: DOSBox flushes guest writes only on a graceful exit (**SIGTERM, never SIGKILL first**).
+- **Never call something a hang without a control build in the same boot.** Guest-written files are only
+  flushed on a graceful exit — dosbox doc, *Files and disk images*.
 - **Never "fix" display attributes to look right in DOSBox** — it does not reproduce adapter rendering and
-  doing that has broken real hardware. Display ground truth = a real 86Box VM.
-- **The container is a mouse + wheel testbed** (motion, clicks and wheel deltas reach a guest driver over both
-  XTEST and REST `/input/sequence`; driver stack, `CTMOUSE /O`, pointer calibration and the INT 33h
-  read-only probe rules are in its *Mouse* section — including **`AX=0007`/`AX=0008` being cursor-range
-  WRITES**, the trap that manufactured a false "DOSBox implements nothing"). **An 86Box VM is the opposite
-  case — synthetic pointer events never reach a guest there, even with capture active** `[MEAS 2026-12-03]`,
-  while keystroke injection into the same VM works fine — so on-target mouse behaviour is a **hand test**.
-- **Mono attribute behaviour: see *Mono display truth* — it is the sole source.** The headline: our target
-  renders `$07` and `$70` at **different** luminances, so **measure the pixels, do not read the IBM table**.
-- **Never build a floppy image with `mkfs.fat` defaults** — real DOS 3.3 reports "Error in EXE file" while
-  every host-side check passes. Blessed geometry and verification standard: dosbox doc.
-- **Build recipe** (DOS + native conformance, all flags): dosbox doc, "Building". Non-negotiables:
-  **`-WmLarge` LOCKED**, `-CX -XX` smartlink, stack from `{$M $2000,$0}` in the source (no `-Cs`), **fresh
-  directory per variant**, **re-stage before every compile**, `sb.sh` takes its optimisation flags as
-  arguments, and the i8086 log stays warning-clean by the gate under *Fault families*.
+  doing that has broken real hardware. Display ground truth = a real 86Box VM, and on our mono target `$07`
+  and `$70` render at **different** luminances: **measure the pixels, do not read the IBM table** — *Mono
+  display truth* in `docs/harness-86box.md`.
+- **The container is a mouse + wheel testbed** (driver stack, `CTMOUSE /O`, pointer calibration and the INT 33h
+  read-only probe rules: its *Mouse* section, including **`AX=0007`/`AX=0008` being cursor-range WRITES**).
+  **An 86Box VM is the opposite case — synthetic pointer events never reach a guest there, even with capture
+  active** `[MEAS 2026-12-03]`, while keystroke injection into the same VM works fine — so on-target mouse
+  behaviour is a **hand test**.
+- **Build recipe, blessed floppy geometry, size/DGROUP measurement, crash symbolisation and the deploy steps**
+  all live in `docs/harness-dosbox.md`. What outranks it: **`-WmLarge` LOCKED**, stack from `{$M $2000,$0}` in
+  the source, **a fresh directory per variant**, **re-stage and md5-verify before every compile**, and the
+  i8086 log warning gate under *Fault families*.
 
 ### Validation bar for ANY change to the engine or the export path
 1. native conformance **652/652** with `-Cr -Co -Ci`; 2. the **187-case corpus** byte-identical to the
@@ -690,92 +608,6 @@ proves nothing (that is how the arena bug passed a first reading).
 proves spec conformance, not identical behaviour**: extend the differential corpus *before* refactoring,
 never after. Before believing any target corruption, **re-extract under a fresh filename and re-run** —
 stale-cluster readbacks have manufactured whole sessions. A deploy needs the user's explicit word.
-
-## Symbolising a DOS crash address (PROVEN — use this instead of guessing)
-1. Rebuild the **exact** crashing binary with **`-Xm`**; verify the output size matches byte-for-byte (that
-   proves the map belongs to that binary).
-2. Parse the map's symbol table (`SEG:OFF name` lines after the section table). Map segments are link-time;
-   the loader relocates by **whole paragraphs**, so **the offset inside a segment is preserved** and only the
-   segment number shifts by a constant.
-3. The trace gives two segments; find the map-segment pair whose difference matches — that fixes the delta
-   and identifies both unambiguously.
-4. Worked example (`Runtime error 217 at $2820:2AEF`): the only pair with the right delta was
-   `18B1`/`1120` → `SYSTEM_$$_DOUNHANDLEDEXCEPTION` (+0x85) ← `fpc_reraise` (+0x20) ← `_main` (+0x5E2), i.e.
-   an exception escaping `main`. **217 = unhandled exception; `try..finally` does NOT catch.**
-
-## Size/RAM measurement method (PROVEN — use this instead of guessing)
-
-**DGROUP has a hard 64 KB ceiling and this app lives close to it.** Failure is a link error,
-`Data segment "DGROUP" too large (exceeds 64k by N bytes)`. RODATA/DATA/BSS growth can break the link even
-when the `.EXE` would still fit, so **check headroom after any change that adds static data.** DGROUP =
-`_NULL`+`_AFTERNULL`+`DATA`+`RODATA`+`BSS`, read from the `-Xm` map's `Segments list`. The entity blob is the
-only large shrinkable DGROUP consumer we own.
-
-**Measured i8086 / LARGE-model constants** (probe + map; docs give 32/64-bit values): `SizeInt` = **2** ·
-**`Length()` returns `SizeInt` for strings AND for dynamic arrays**, so on this port a string length or an
-array length **cannot exceed 32,767 by construction** — re-measured both ways (`tools/vmprobes/szprobe.pas`)
-·
-`Pointer`/`PtrInt` = **4** (far) · AnsiString header `TAnsiRec` = **8**, not 12 (the FPC wiki's "3
-pointerfuls / 24 B" is a 32/64-bit statement). The linked heap manager is the **tiny heap** (map has
-`REGISTERTINYHEAPBLOCK`, no `GrowHeap`), so a string of length L costs **`align(L + 13, 8)`** per allocation.
-**"Tiny" is not a 64 KB cap** — measured 12 × 16 KB (196,608 B) held at once with a document loaded, and
-single blocks to 49,152 B obtainable. Do not size a buffer off the manager's name.
-
-**Binary composition:** compile with `-Xm` (~40 s, no guest), aggregate the map by unit/segment. CODE lists
-size/owner on the *following* line, RODATA/DATA/BSS on the *same* line; symbol size = next symbol's address
-− its own within a segment. The reference graph is in the **`Removing unreferenced sections`** block
-(`Keeping … N references` / `References …`), *not* in `Archive member included because of file`. Symbol case
-is mixed — compare case-insensitively. Structurally: engine ~43% of code, FPC RTL ~28% (long strings + heap +
-exception tables, not features); most of the data segment is the engine's constant tables — the price of
-652/652 (−42 KB available if dropped; declined).
-
-**Rules:**
-* **Fresh directory per build:** stale `.ppu`/`.o` makes FPC silently link units built with different
-  options. Proof of a real rebuild: `Compiling …/cmark.pas` and ~8,048 lines compiled in the log.
-* **Report NET, not gross** — de-classing looked like −4,756 B gross, was **−267 B net** (constructors
-  reappear under mangled names).
-* **An unreachable duplicate is already free** — smartlinking drops it (`TParser.FindRef` never appears in
-  the map). Test before estimating any "duplicated code" saving.
-* `-Xm` takes **no filename** (writes `<output>.map`); `-vmm` is not a valid option here.
-* **⚠ Tick-based timings are machine-relative** — the bench counts the emulated timer: immune to host
-  slowdown, comparable only within one machine. **Never divide one machine's figure by an *assumed* figure
-  for another to conclude "N× slower".**
-* Type sizes: measure with a probe + map, never from documentation.
-* Host BSD `awk`: no `strtonum`, and `/* … */` comments in a script file are a syntax error — use `#`.
-* `container exec … bash -lc '…'` still expands `$M`, `$1` inside single quotes — quote or escape Pascal
-  directives like `{$M}`.
-* Entity blob format: `&semi;` contains `0x3B`, so `;` can never be a name/value separator.
-* try/except size is the **`except` clause**, not the `try` block (all five sites measured −336 B).
-* **A control that changes two things measures nothing.** Emptying a typed-const initializer also deletes its
-  static literal, and a smaller load block raises `MemAvail` by exactly that much — which is what a published
-  "+18.6 KB startup copy" actually measured. Change one thing; check the arithmetic against the map. A
-  typed-const `string` is already an AnsiString in RODATA (blob = `Length(S) + 9`), so a 4-byte symbol
-  pointing at a RODATA blob is **zero copy**, not evidence of a startup copy.
-* **Price both columns** — app size *and* DGROUP (`RODATA` is in DGROUP) — and before accepting a trade,
-  check the encoding width: page-biased `Word`s took 648 B off the binary **and** 664 B off DGROUP where a
-  `LongInt` table had been priced as unavoidable. Let the generator prove the bound and refuse to write if it
-  breaks. Don't bit-pack a hot path: the 8086 has **no barrel shifter**, so unpacking is a loop.
-* **Gate a helper's removal on the map, not a source grep** (`fpc_ansistr_concat_multi` count in
-  `MARKIT.map` = 0): one intermediate that is still multi-operand keeps the call alive.
-* **Measure edit latency on a mid-document insert**, not at the end: the refactor that was faster at
-  end-of-document was **63× slower** mid-document.
-
-**Sources:** [Size Matters](https://wiki.freepascal.org/Size_Matters) ·
-[FPC §$M and string memory](https://www.freepascal.org/daily/doc/prog/progsu104.html) ·
-[TSystemCodePage = Word](https://www.freepascal.org/docs-html/rtl/system/tsystemcodepage.html) ·
-[FPC `fixes_3_2` rtl/inc](https://gitlab.com/freepascal.org/fpc/source/-/tree/fixes_3_2/rtl/inc) ·
-[TDE 5.1v (PD) on the FreeDOS mirror](https://ibiblio.org/pub/micro/pc-stuff/freedos/files/edit/tde/5.1v/)
-— PD ⇒ no clean-room restriction, unlike GPL FreeDOS EDIT / Blocek.
-
-## Deploy workflow (PROVEN) — ONLY on the user's explicit word
-1. Increment `APP_BUILD` in the app source. 2. Rebuild with the container recipe
-(`docs/harness-dosbox.md`).
-3. Graceful-shutdown DOSBox so the image flushes: `POST /api/v1/control/shutdown`, wait for exit.
-4. `mcopy -ov -i /dos/markit35.DSK /root/tui/markit-large.exe ::/MARKIT.EXE`; verify with `mdir -i`.
-5. Restart the stack, mount C: + A:, `boot -l c`, **run the app and confirm About shows the new build**.
-6. Sync back: `container exec dosbox-test base64 /dos/markit35.DSK > /tmp/img.b64`, then
-   `base64 -D -i /tmp/img.b64 -o <workingdir>/markit35.DSK`; verify md5. (**`cat` returns 0 bytes for
-   binary — use `base64`.**)
 
 ## Comment standard (house law)
 

@@ -118,7 +118,7 @@ shutdown procedure is in `rules.md`.
   `[dosbox]` newline `machine=cga|hercules|svga_s3` to the **container's**
   `.config/dosbox-automation/dosbox-automation.conf` (back up first), then full stack restart — a conf edit
   needs DOSBox to restart, not just a guest reboot. This DOSBox still does not reproduce adapter *rendering*
-  (see `rules.md`); use a VM for how an attribute looks.
+  (see *Harnesses & validation* in `rules.md`); use a VM for how an attribute looks.
 - **DOSBox does implement INT 10h `AH=12h BL=10h`** (the EGA info call) — `tools/vmprobes/egaid.pas`,
   `[MEAS 2026-12-03]`: default machine answers `BH=00 BL=03 CH=00 CL=09`; `machine=cga` leaves the sentinels
   alone (`BH=FF BL=10`) and echoes `AX=1A00`, i.e. **a correct CGA negative**. So the EGA-vs-CGA ladder IS
@@ -127,7 +127,7 @@ shutdown procedure is in `rules.md`.
   86Box's EGA BIOS; the VMs are the project's hardware stand-in — there are no physical machines). An earlier
   note here claimed DOSBox did not implement the call at all;
   that was measured with the selector in `AL` and `BL=$EE`, an undefined subfunction, so it was measuring a
-  call that was never made — see `rules.md` Video detection. Same probe, still true: DOSBox's `F000` has no
+  call that was never made — see *Video detection* in `docs/harness-86box.md`. Same probe, still true: DOSBox's `F000` has no
   `'IBM RUNTIME CONFIG'` anywhere in the segment (full-segment scan), and on the default machine its `C000`
   video ROM is 32,768 B with `C000:001E=49` (absent entirely under `machine=cga`).
 
@@ -294,8 +294,9 @@ feel questions need a VM.
 - **`mlabel` with no volume-label argument goes INTERACTIVE and on EOF WRITES AN EMPTY LABEL.** Read a label
   with `mdir -i IMG ::` (the `Volume in drive` line); re-md5 after **any** command that touches the image;
   if it changed, discard and re-copy from the known-good original rather than repairing it.
-- **`mkfs.fat` defaults are unreadable by DOS 3.3** (see `rules.md`): `mkfs.fat 4.2` on a 1,474,560 B image
-  defaults to spc 2 / rootent 32 / FAT 5, which mtools reads perfectly. Use the blessed
+- **`mkfs.fat` defaults are unreadable by DOS 3.3**: `mkfs.fat 4.2` on a 1,474,560 B image
+  defaults to spc 2 / rootent 32 / FAT 5, which mtools reads perfectly while real DOS 3.3 reports
+  **"Error in EXE file"** and every host-side check passes. Use the blessed
   `markit35.DSK` geometry and DIFF the BPB: `bps 512 · spc 1 · reserved 1 · nfats 2 · rootent 224 ·
   totsec 2880 · media 0xF0 · secsperfat 9 · spt 18 · heads 2 · hidden 0`, i.e.
   `mkfs.fat -F 12 -s 1 -r 224` (verify `fsck.fat -v`). `-S 2` is a trap: "sector size as a power of two",
@@ -462,6 +463,102 @@ fpc -Fu<abs-core> -Fu<abs-tests> -FE/tmp/cm_check <abs>/tests/cm_test.pas && ./c
 ```
 **A stale `cmark.ppu` in any `-Fu` dir is silently picked up and compiles against the OLD unit, faking
 failures** — clean scratch dir + absolute paths.
+
+- **Toolchain versions (measured on the download server):** `ppcross8086 -iV` is **3.2.2 [2021-05-17]**, as is
+  Homebrew's native `fpc` — the **newest published i8086 cross-compiler**: `dist/` stops at 3.2.2 and neither
+  `beta/3.2.4-rc1` nor `beta/3.2.4-rc2` has a `cross.i8086-msdos` package, so **3.2.4 has no i8086 build** and
+  "upgrade the DOS compiler" is unavailable. Cross-packages exist for **3.0.4**, **3.2.0**, **3.2.2** only.
+- **3.0.4 cannot build this app:** its i8086 port predates FPC's internal assembler/linker and needs **`nasm`**
+  (Debian `nasm_2.16.01` deb works) plus Watcom **`wlib`**, and no current Open Watcom Linux URL resolves —
+  every 3.0.4 build dies with `Error: Util wlib not found`. Its published x86_64 cross-package is **corrupt
+  upstream** (xz decode fails at `units/msdos/8086-large`); units are host-independent, so `ppcross8086` from
+  the intact archive plus `8086-large` units from the **i386** package extracts cleanly. **The container has
+  DNS but no outbound HTTPS** (`curl` → `000`), so `apt` cannot be used: download on the Mac, push in with
+  `container exec -i … bash -c "cat > /abs/path"`.
+
+## Size and DGROUP measurement (PROVEN — use this instead of guessing)
+
+**DGROUP has a hard 64 KB ceiling and this app lives close to it.** Failure is a link error,
+`Data segment "DGROUP" too large (exceeds 64k by N bytes)`. RODATA/DATA/BSS growth can break the link even
+when the `.EXE` would still fit, so **check headroom after any change that adds static data.** DGROUP =
+`_NULL`+`_AFTERNULL`+`DATA`+`RODATA`+`BSS`, read from the `-Xm` map's `Segments list`. The entity blob is the
+only large shrinkable DGROUP consumer we own.
+
+**Measured i8086 / LARGE-model constants** (probe + map; docs give 32/64-bit values): `SizeInt` = **2** ·
+**`Length()` returns `SizeInt` for strings AND for dynamic arrays**, so on this port a string length or an
+array length **cannot exceed 32,767 by construction** — re-measured both ways (`tools/vmprobes/szprobe.pas`)
+·
+`Pointer`/`PtrInt` = **4** (far) · AnsiString header `TAnsiRec` = **8**, not 12 (the FPC wiki's "3
+pointerfuls / 24 B" is a 32/64-bit statement). The linked heap manager is the **tiny heap** (map has
+`REGISTERTINYHEAPBLOCK`, no `GrowHeap`), so a string of length L costs **`align(L + 13, 8)`** per allocation.
+**"Tiny" is not a 64 KB cap** — measured 12 × 16 KB (196,608 B) held at once with a document loaded, and
+single blocks to 49,152 B obtainable. Do not size a buffer off the manager's name.
+
+**Binary composition:** compile with `-Xm` (~40 s, no guest), aggregate the map by unit/segment. CODE lists
+size/owner on the *following* line, RODATA/DATA/BSS on the *same* line; symbol size = next symbol's address
+− its own within a segment. The reference graph is in the **`Removing unreferenced sections`** block
+(`Keeping … N references` / `References …`), *not* in `Archive member included because of file`. Symbol case
+is mixed — compare case-insensitively. Structurally: engine ~43% of code, FPC RTL ~28% (long strings + heap +
+exception tables, not features); most of the data segment is the engine's constant tables — the price of
+652/652 (−42 KB available if dropped; declined).
+
+**Rules:**
+* **Report NET, not gross** — de-classing looked like −4,756 B gross, was **−267 B net** (constructors
+  reappear under mangled names).
+* **An unreachable duplicate is already free** — smartlinking drops it (`TParser.FindRef` never appears in
+  the map). Test before estimating any "duplicated code" saving.
+* `-Xm` takes **no filename** (writes `<output>.map`); `-vmm` is not a valid option here.
+* **⚠ Tick-based timings are machine-relative** — the bench counts the emulated timer: immune to host
+  slowdown, comparable only within one machine. **Never divide one machine's figure by an *assumed* figure
+  for another to conclude "N× slower".**
+* Type sizes: measure with a probe + map, never from documentation.
+* Host BSD `awk`: no `strtonum`, and `/* … */` comments in a script file are a syntax error — use `#`.
+* `container exec … bash -lc '…'` still expands `$M`, `$1` inside single quotes — quote or escape Pascal
+  directives like `{$M}`.
+* Entity blob format: `&semi;` contains `0x3B`, so `;` can never be a name/value separator.
+* try/except size is the **`except` clause**, not the `try` block (all five sites measured −336 B).
+* **A control that changes two things measures nothing.** Emptying a typed-const initializer also deletes its
+  static literal, and a smaller load block raises `MemAvail` by exactly that much — which is what a published
+  "+18.6 KB startup copy" actually measured. Change one thing; check the arithmetic against the map. A
+  typed-const `string` is already an AnsiString in RODATA (blob = `Length(S) + 9`), so a 4-byte symbol
+  pointing at a RODATA blob is **zero copy**, not evidence of a startup copy.
+* **Price both columns** — app size *and* DGROUP (`RODATA` is in DGROUP) — and before accepting a trade,
+  check the encoding width: page-biased `Word`s took 648 B off the binary **and** 664 B off DGROUP where a
+  `LongInt` table had been priced as unavoidable. Let the generator prove the bound and refuse to write if it
+  breaks. Don't bit-pack a hot path: the 8086 has **no barrel shifter**, so unpacking is a loop.
+* **Gate a helper's removal on the map, not a source grep** (`fpc_ansistr_concat_multi` count in
+  `MARKIT.map` = 0): one intermediate that is still multi-operand keeps the call alive.
+* **Measure edit latency on a mid-document insert**, not at the end: the refactor that was faster at
+  end-of-document was **63× slower** mid-document.
+
+**Sources:** [Size Matters](https://wiki.freepascal.org/Size_Matters) ·
+[FPC §$M and string memory](https://www.freepascal.org/daily/doc/prog/progsu104.html) ·
+[TSystemCodePage = Word](https://www.freepascal.org/docs-html/rtl/system/tsystemcodepage.html) ·
+[FPC `fixes_3_2` rtl/inc](https://gitlab.com/freepascal.org/fpc/source/-/tree/fixes_3_2/rtl/inc) ·
+[TDE 5.1v (PD) on the FreeDOS mirror](https://ibiblio.org/pub/micro/pc-stuff/freedos/files/edit/tde/5.1v/)
+— PD ⇒ no clean-room restriction, unlike GPL FreeDOS EDIT / Blocek.
+
+## Symbolising a crash address (PROVEN — use this instead of guessing)
+1. Rebuild the **exact** crashing binary with **`-Xm`**; verify the output size matches byte-for-byte (that
+   proves the map belongs to that binary).
+2. Parse the map's symbol table (`SEG:OFF name` lines after the section table). Map segments are link-time;
+   the loader relocates by **whole paragraphs**, so **the offset inside a segment is preserved** and only the
+   segment number shifts by a constant.
+3. The trace gives two segments; find the map-segment pair whose difference matches — that fixes the delta
+   and identifies both unambiguously.
+4. Worked example (`Runtime error 217 at $2820:2AEF`): the only pair with the right delta was
+   `18B1`/`1120` → `SYSTEM_$$_DOUNHANDLEDEXCEPTION` (+0x85) ← `fpc_reraise` (+0x20) ← `_main` (+0x5E2), i.e.
+   an exception escaping `main`. **217 = unhandled exception; `try..finally` does NOT catch.**
+
+## Deploy workflow (PROVEN) — ONLY on the user's explicit word
+1. Increment `APP_BUILD` in the app source. 2. Rebuild with the container recipe
+(`docs/harness-dosbox.md`).
+3. Graceful-shutdown DOSBox so the image flushes: `POST /api/v1/control/shutdown`, wait for exit.
+4. `mcopy -ov -i /dos/markit35.DSK /root/tui/markit-large.exe ::/MARKIT.EXE`; verify with `mdir -i`.
+5. Restart the stack, mount C: + A:, `boot -l c`, **run the app and confirm About shows the new build**.
+6. Sync back: `container exec dosbox-test base64 /dos/markit35.DSK > /tmp/img.b64`, then
+   `base64 -D -i /tmp/img.b64 -o <workingdir>/markit35.DSK`; verify md5. (**`cat` returns 0 bytes for
+   binary — use `base64`.**)
 
 ## Probing safely
 - **Run known-fatal probes LAST, or in their own boot:** a fatal probe can *hang* the guest (BIOS tick at

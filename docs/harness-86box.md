@@ -242,8 +242,7 @@ request if hand-testing needs an unambiguous About string; never silently.
   reserved bit — keying on it would be wrong off these machines.
 * `AH = $44` on all four, which is why `MonoAdapter` (`(AH and $30) = $30`) and `EgaPlusAdapter`
   (`(AH and $08)`) are **measured dead**, not merely suspect.
-* What does discriminate: **BDA `40:63`** (`$3B4` mono vs `$3D4` colour), and **`AX=1A00` answered with
-  `BX ≠ 0` ⇒ VGA-class** — mono/CGA/EGA echo the call back unchanged (IRET stub, so `AL` still reads `1A00`).
+* What does discriminate, and the detection ladder built on it → *Video detection* below.
 * **Not yet measured:** the `IBM RUNTIME CONFIG` @ `F000:AA55` signature `EgaVgaRom` relies on — `HWPROBE`
   never reads it. Measure it before rewriting either adapter test.
 * `BDA 40:84` is a **BYTE**, and only some BIOSes maintain it: the DOS 6.22 pair reads `$18` (25 rows, with
@@ -253,6 +252,82 @@ request if hand-testing needs an unambiguous About string; never silently.
   captures of the same frame.
 * The `HWPROBE.EXE` on the four floppies predates the `0859401` fix: blank `Hz=` (the LongInt overflow) and
   the old field name `BDA_10_kbdlen`. The tick counts are still valid; rebuild and re-stage for Hz.
+
+## Video detection: the display decides, not the card
+
+* `InitVideo` picks mono/colour from **BDA `40:63`**
+  (`$3B4` mono, `$3D4` colour — measured correct on all four machines), so a colour EGA or VGA gets **mode 3**
+  rather than being forced into mono mode 7. The `F000:AA55` signature is present on EGA *and* VGA whatever
+  monitor is attached, so a card-based chain is display-blind; it survives only as the fallback when `40:63`
+  holds neither known port. INT 11h still discriminates nothing (`AX=446D` on CGA/EGA/VGA, `447D` on MDA,
+  `AH=$44` and video field `11b` on all four), so `EgaPlusAdapter`/`MonoAdapter` are fallback-only.
+  **`VideoKind`** (`vkMono/vkCga/vkEga/vkVga`) = `40:63` for the display, then **`AX=1A00` answered with
+  `BX≠0`** ⇒ VGA-class (mono/CGA/EGA echo it as an IRET stub), then **`AH=12h BL=10h`** to split EGA from CGA.
+  The kind prints on the About version line so a VM screenshot can confirm it. `/M` `/C` override everything.
+* **⚠ `AH=12h` subfunctions are selected by `BL`, NOT `AL`** — IBM PS/2 & PC BIOS Interface TR p.2-32 and its
+  Video Presence Test p.4-14, RBIL, Dyck/Dyck/Kliewer 2nd ed, Epson DBIOS ("subfunctions for function 12h are
+  called by (BL) register values, and not (AL) register values as in other functions"). Returns **`BH` = video
+  state** (00 colour /3Dx/, 01 mono /3Bx/) and **`BL` = installed memory** (00=64K 01=128K 02=192K 03=256K),
+  `CH` feature connector, `CL` switch settings; presence = `BL≤3` and the `BH=$FF` sentinel moved. **Never test
+  `AH` after the call** — the Tseng ET4000 BIOS v8.00n destroys it `[RBIL]`. The 04/05 "EGA colour/mono" codes
+  are **Display Combination Codes from `AX=1A00` BX** (RBIL table 00039: 1 MDA, 2 CGA, 4 EGA colour, 5 EGA
+  mono, 7 VGA mono, 8 VGA colour), *not* returns of `AH=12h`.
+* **⚠ A `12h` call with the selector in `AL` is an unknown subfunction: the BIOS leaves the registers alone,
+  so such a test can only ever answer "no EGA"** — a false negative that looks exactly like a working test, and
+  the reason a wrong-register probe once "measured" that DOSBox does not implement this call at all.
+  `EGAID.EXE` carries the correct call. The `F000:AA55` system-BIOS string is **not a card test**.
+* **Measured adapter labels.** Container as CGA negative control `[MEAS 2026-12-03]`: with the correct call
+  `machine=cga` gives `BH=FF BL=10` (sentinels survive ⇒ CGA) and `AX=1A00` echoes, while the default machine
+  gives `BH=00 BL=03` with `AX=1A00` answering VGA first — so About reads **`[CGA]`** under `machine=cga` and
+  **`[VGA]`** by default, making the CGA half of the ladder container-checkable. The **EGA positive** is
+  `[MEAS 2026-12-03]` on the EGA VM: About reads **`[EGA]`** with Blue as its default theme. That is agreement
+  with **86Box's EGA BIOS implementation**, not a measurement of a physical IBM EGA card. The label is
+  **self-evidencing**: a wrong-register `12h` call leaves the registers untouched so the sentinel survives and
+  the answer is always "no EGA", so `[EGA]` cannot have come from the pre-`9d52b17` code.
+* **`VerifyBuffer`** write-reads one cell at startup (**8** attempts — CGA snow makes a single failed read-back
+  meaningless) and follows whichever buffer is really there, because EGA can relocate its text buffer and a
+  misdetected combo card otherwise paints perfectly into RAM nothing scans.
+
+## Mono display truth — pixel-measured on the mono VM (sole source; do not re-state elsewhere)
+
+* **Three levels only:** black `rgb(0,0,0)` · **mid green `rgb(11,188,43)`** (L=140) · **bright green
+  `rgb(57,255,96)`** (L=201). Reachable cells: `$07` mid ink on black · **`$0F` bright ink on black** (44%
+  above `$07` — a real second ink level, and one no theme uses yet) · `$70` black ink on the lit field ·
+  `$78` mid ink on the lit field (a 31%-below-field dim, so `AT_DIM` is sound) · `$00`/`$08` black
+  (**non-display = invisible text**).
+* **One lit field, and the background has no intensity bit** (bit 7, where it would live, is BLINK) ⇒
+  **a "dim green field" is unconstructible**, not merely unsupported — dithering cannot rescue it either,
+  because black ink requires that cell's field to be lit and a dithered cell is not lit. **Hierarchy on mono
+  comes from ink level vs field, never from two fields.** `$70` ≡ `$F0` and `$78` ≡ `$F8` (bit 7 buys nothing
+  on a field, and **`$F0` does blink**, observed live — a static capture cannot show it). A lit field needs
+  foreground RGB `000`: `$7F`/`$FF` fields are **BLACK**, and **`$77` is white on BLACK**, not white-on-white.
+* **`$07` and `$70` are at DIFFERENT luminances — measure the pixels, do not read the IBM table.** A `$70`
+  space (menu/status bar) is `rgb(13,193,46)`; a `$07` glyph or solid `█` (body text, scrollbars) is
+  `rgb(3,148,22)` — **body text 23% dimmer than the UI field**, both 100%-coverage cells. IBM's four-decoding
+  table and the `pc-video-adapters` skill both say 2/3 and 2/3, i.e. **equal — the table does not predict our
+  accepted target.** Probe: `tools/vmprobes/attrswatch.pas` → `SWATCH.EXE` (8.3 name required), off a user
+  capture, blink-disabled frame, grid calibrated on the probe's own bands and cross-checked against the `$01`
+  underline landing on scanline 12.
+* **In 80×25 text every adapter shows 16 colours at once.** CGA's are fixed RGBI; EGA picks 16 of 64 hardware
+  colours (`[OA2]`, attribute controller `3C0h`); VGA's palette is redefinable. An EGA-vs-VGA split buys a
+  *redefinable* palette and 43/50-row text, **never more simultaneous colours**.
+
+## Key encodings on a real BIOS — sole source
+
+Measured with `tools/vmprobes/keydump.pas` `[MEAS 2026-12-03]`, log written to the floppy and read back with
+mtools — **never OCR'd**.
+
+* Tab `AL=$09 sc=$0F` · Shift+Tab `AL=$00 sc=$0F f17=$02` · plain arrows/Home/End
+  `sc 4B/4D/48/50/47/4F f17=$00` · `Ctrl+Z/Y/X/C/V` = `1A/19/18/03/16`, scans `2C/15/2D/2E/2F` · Alt+letter
+  `AL=$00` + the letter's scan.
+* **Ins and Shift+Ins are indistinguishable** (`AL=$00 sc=$53`, `f17=$00` for both) — the BIOS reports no
+  shift for Ins, so a Shift+Ins binding cannot be distinguished from plain Ins by the record alone.
+* **The `f17` flag byte is unreliable from injection, in both directions** (`Ctrl+V` read `$04` on one machine
+  and `$00` on the other; `Alt+F`/`Alt+H` arrived with `$00` twice out of three sends yet `Alt+E` carried
+  `$08`; `Ctrl+Z` has been seen with `$00`) — the **`AL`/scan pair is the only dependable half**, which is what
+  the app matches on.
+* **`0040:26` is inside the keyboard ring buffer** (`0040:1E..3F`), not a flag byte: `keydump`'s `f26` column
+  merely tracked the last word written there, which is why "`0040:26` is unchanged by Ctrl-C" holds.
 
 ## What the loop can prove
 Adapter rendering and mode set/restore on **all four adapters — CGA, VGA, EGA and MDA/mono** (mono was the
