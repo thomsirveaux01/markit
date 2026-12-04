@@ -203,19 +203,24 @@ before F2 can land, F3's scanner before F2 because spellcheck consumes it.
   (~1.7 KB, no document-wide cache). Adds *roles* to the theme model; `RefreshTheme` stays the only
   attribute producer. EGA/VGA buy a redefinable palette and more rows, **never more simultaneous
   colours**.
-* **F4 Paragraph + Format menus + chords** — cheapest; formatting is a text transform on the existing
-  undo tape. **Hard limits: a popdown holds ~22 items** (Typora's Paragraph has ~28 → submenus
-  required, and the flyout mechanism exists), **and `Format` cannot be `Alt+F`** because File holds it
-  and a menu letter beats an item hotkey. Three functions key off item index. ~2–3 KB DGROUP for the
-  table growth. `Ctrl+<letter>` chords are safe (AL carries the modifier); avoid backtick/punctuation
-  chords.
-  **Menu bar order is the user's, and it is DECIDED: File (F) · Edit (E) · Paragraph (P) · Format (M) ·
-  View (V) · Tools (T) · Options (O) · Help (H)** — `Format` is `Alt+M`, because `Alt+F` is File's and a
-  menu letter beats an item hotkey. Four menus today, so this is five additions and every item index in
-  `MenuHasFlyout` / `MenuIsEnabled` / `ExecuteMenuItem` moves with them.
-  **Shortcut display is DECIDED too: MS-Edit style — the shortcut letter is shown as a REVERSE-VIDEO
-  character inside the label** (**N**ew, Save **A**s), replacing the right-hand shortcut column that
-  `DrawPopdown` draws today. Not built.
+* **F4 Paragraph + Format menus + chords** — formatting is a text transform on the existing
+  undo tape. **Phase 1 (chrome) is BUILT and container-verified (2026-12-04):** the bar is now
+  **File · Edit · Paragraph · Format · View · Tools · Options · Help** (8 menus, fits in 80 cols), all
+  item tables in place, **MS-Edit in-label accelerator display** (the accelerator letter is a
+  reverse-video character inside the label, replacing the old right-hand shortcut column — chords are
+  keyboard-only and never printed, as in EDIT.COM), **Ctrl+S → Save**, and View/Tools are single
+  disabled placeholder items (View: *Source Code View*, Tools: *Spell Check*). Every new Paragraph/
+  Format item is present but **dimmed ("Not available yet")** until its own phase enables it.
+  **User decisions (2026-12-04):** Paragraph gets **no Ctrl chords** (Alt accelerators only, for nav);
+  Format chords are **Strong Ctrl+B · Emphasis Ctrl+I · Hyperlink Ctrl+K**. Menu layouts are locked to
+  the user's lists (Paragraph: H1-6, Incr/Decr Heading, Paragraph, ─, Quote, ─, Ordered/Unordered/Task
+  List, List Indent [flyout], ─, Horizontal Line; Format: Strong, Emphasis, Strikethrough, Code, ─,
+  Hyperlink, Insert Image, ─, Clear Format). **Ctrl+I collides with Tab** (both AL `$09`) —
+  disambiguate by scan code (Tab `$0F`, I `$15`), which the app already reads. **Remaining: Phase 2**
+  Format ops + chords (enable the Format items) · **Phase 3** Paragraph ops + the List Indent flyout
+  (the flyout machinery is still Tabs-only and must be generalised) · **Phase 4** container verification
+  battery. `Ctrl+<letter>` chords are safe (AL carries the modifier); avoid backtick/punctuation chords.
+  A popdown holds ~22 items (Paragraph is 18, fits).
 * **F5 VIM-style input mode** — requested by the user 2026-12-04, on top of the standard chords, not
   instead of them. Lives under a new **`Options > Keyboard`** menu, which is also **the likely occasion to
   build the `.ini` config system** (already a locked decision, still unbuilt: nothing is persisted today).

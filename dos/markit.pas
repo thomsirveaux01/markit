@@ -202,7 +202,7 @@ var
 
   InMenu:    Boolean;  { dropdown open }
   InMenuBar: Boolean;  { menu bar active, no dropdown (EDIT-style Alt state) }
-  MenuSel:  Integer;   { index into MenuDefs: File, Edit, Options, Help }
+  MenuSel:  Integer;   { index into MenuDefs: File, Edit, Paragraph, Format, View, Tools, Options, Help }
   MenuItem: Integer;
   SubOpen:  Boolean;   { submenu flyout open, to the right of MenuItem }
   SubItem:  Integer;   { cursor inside that flyout -- deliberately NOT the committed
@@ -331,17 +331,24 @@ type
     Count: Integer;
     Width: Integer;      { popdown width in columns }
     RightAlign: Boolean; { pinned to the right edge of the bar (Help) }
-    ShowKeys: Boolean;   { right-align each item's hotkey letter in the popdown }
   end;
 
 const
-  MENU_FILE = 0; MENU_EDIT = 1; MENU_OPTIONS = 2; MENU_HELP = 3;
+  { Bar order is the user's (2026-12-04): File Edit Paragraph Format View Tools
+    Options Help. A menu LETTER beats an item hotkey, so Format opens on Alt+M
+    (Alt+F is File's) and each title's first letter is its Alt opener. }
+  MENU_FILE = 0; MENU_EDIT = 1; MENU_PARAGRAPH = 2; MENU_FORMAT = 3;
+  MENU_VIEW = 4; MENU_TOOLS = 5; MENU_OPTIONS = 6; MENU_HELP = 7;
 
-  MenuDefs: array[0..3] of TMenuDef = (
-    (Title: 'File';    Start: 0;  Count: 8; Width: 18; RightAlign: False; ShowKeys: False),
-    (Title: 'Edit';    Start: 8;  Count: 6; Width: 18; RightAlign: False; ShowKeys: True),
-    (Title: 'Options'; Start: 14; Count: 3; Width: 20; RightAlign: False; ShowKeys: False),
-    (Title: 'Help';    Start: 17; Count: 2; Width: 18; RightAlign: True;  ShowKeys: False));
+  MenuDefs: array[0..7] of TMenuDef = (
+    (Title: 'File';      Start: 0;  Count: 8;  Width: 18; RightAlign: False),
+    (Title: 'Edit';      Start: 8;  Count: 6;  Width: 18; RightAlign: False),
+    (Title: 'Paragraph'; Start: 14; Count: 18; Width: 26; RightAlign: False),
+    (Title: 'Format';    Start: 32; Count: 9;  Width: 18; RightAlign: False),
+    (Title: 'View';      Start: 41; Count: 1;  Width: 18; RightAlign: False),
+    (Title: 'Tools';     Start: 42; Count: 1;  Width: 14; RightAlign: False),
+    (Title: 'Options';   Start: 43; Count: 3;  Width: 20; RightAlign: False),
+    (Title: 'Help';      Start: 46; Count: 2;  Width: 18; RightAlign: True));
 
   { A DIVIDER is a menu row whose MenuTxt entry is the EMPTY STRING. It is a row in
     every sense -- it occupies a line and counts toward Count -- but it is never
@@ -349,12 +356,21 @@ const
     ONLY test for one; navigation skips it, DrawPopdown paints G_H across the row
     instead of a label, and MenuIsEnabled reports False so ExecuteMenuItem no-ops.
     Adding one is table data: insert an '' entry and bump that menu's Count. }
-  MenuTxt: array[0..18] of string =
+  MenuTxt: array[0..47] of string =
     ('New', 'Open...', 'Save', 'Save As...', '', 'Export HTML...', '', 'Exit',
      'Undo', 'Redo', '', 'Cut', 'Copy', 'Paste',
+     'Heading 1', 'Heading 2', 'Heading 3', 'Heading 4', 'Heading 5', 'Heading 6',
+     'Increase Heading Level', 'Decrease Heading Level', 'Paragraph', '',
+     'Quote', '',
+     'Ordered List', 'Unordered List', 'Task List', 'List Indent', '',
+     'Horizontal Line',
+     'Strong', 'Emphasis', 'Strikethrough', 'Code', '',
+     'Hyperlink', 'Insert Image', '', 'Clear Format',
+     'Source Code View',
+     'Spell Check',
      'Display', 'Tabs', 'Wrap',
      'Help', 'About...');
-  MenuDescs: array[0..18] of string =
+  MenuDescs: array[0..47] of string =
     ('Removes currently loaded file from memory',
      'Opens an existing file',
      'Saves the current file',
@@ -369,21 +385,72 @@ const
      'Deletes the selection and places it on the clipboard',
      'Copies the selection to the clipboard',
      'Inserts the clipboard at the cursor',
+     'Formats the line as a level 1 heading',
+     'Formats the line as a level 2 heading',
+     'Formats the line as a level 3 heading',
+     'Formats the line as a level 4 heading',
+     'Formats the line as a level 5 heading',
+     'Formats the line as a level 6 heading',
+     'Raises the heading level of the line',
+     'Lowers the heading level of the line',
+     'Formats the line as plain paragraph text',
+     '',
+     'Toggles a block quote on the selected lines',
+     '',
+     'Toggles an ordered list on the selected lines',
+     'Toggles a bulleted list on the selected lines',
+     'Toggles a task list on the selected lines',
+     'Indents or outdents the list item',
+     '',
+     'Inserts a horizontal rule',
+     'Toggles bold on the selection',
+     'Toggles italics on the selection',
+     'Toggles strikethrough on the selection',
+     'Toggles inline code on the selection',
+     '',
+     'Turns the selection into a hyperlink',
+     'Inserts an image tag',
+     '',
+     'Removes inline formatting from the selection',
+     'Toggles a plain source view',
+     'Checks the document for spelling',
      'Chooses the color theme applied to the whole display',
      'Sets the tab stop used to display and insert tabs',
      'Turns word wrap on or off',
      'Shows the help screen',
      'About this program');
-  { Hotkeys are scoped to their own menu, so File's 'X' (Exit) and Edit's 'X' (Cut)
-    coexist -- only the menu LETTERS are global. }
-  MenuHot: array[0..18] of Char =
-    ('N','O','S','A', #0,'E', #0,'X', 'U','R', #0,'X','C','V', 'D','T','W', 'H','A');
-  { What the popdown's shortcut column shows: the letter of the control chord the app
-    actually binds, caret-prefixed. #0 = no chord, so the menu accelerator letter shows.
-    The chord letters differ from the accelerators (Undo is Ctrl+Z, not the 'U' that opens
-    it), so printing MenuHot here would advertise a key that does nothing. }
-  MenuChord: array[0..18] of Char =
-    (#0,#0,#0,#0, #0,#0, #0,#0, 'Z','Y', #0,'X','C','V', #0,#0,#0, #0,#0);
+  { Accelerators (the MS-Edit highlighted letter) are scoped to their own menu, so
+    File's 'X' (Exit) and Edit's 'X' (Cut) coexist -- only the menu LETTERS are global.
+    #0 = no accelerator; the label then draws with no highlighted letter. }
+  MenuHot: array[0..47] of Char =
+    ('N','O','S','A', #0,'E', #0,'X',
+     'U','R', #0,'X','C','V',
+     #0,#0,#0,#0,#0,#0, #0,#0,'P', #0,
+     'Q', #0,
+     'O','U','T','I', #0,
+     'H',
+     'S','E','T','C', #0,
+     'H','I', #0,'F',
+     #0,
+     #0,
+     'D','T','W',
+     'H','A');
+  { The control chord each item actually binds, for the key handler. #0 = none.
+    Shown nowhere in the popdown (MS-Edit style highlights the accelerator only); this
+    table is the single source the chord case in the key handler is checked against. }
+  MenuChord: array[0..47] of Char =
+    (#0,#0,'S',#0, #0,#0, #0,#0,
+     'Z','Y', #0,'X','C','V',
+     #0,#0,#0,#0,#0,#0, #0,#0,#0, #0,
+     #0, #0,
+     #0,#0,#0,#0, #0,
+     #0,
+     'B','I',#0,#0, #0,
+     'K',#0, #0,#0,
+     #0,
+     #0,
+     #0,#0,#0,
+     #0,#0);
   { FreeDOS Edit's list: raw tabs, then four widths. Name and value in one string so
     the flyout is one PutStr per row. 0 means no expansion: the tab draws as one cell
     holding the CP437 tab glyph, exactly as FreeDOS Edit shows it. }
@@ -664,6 +731,14 @@ end;
 function InvOf(const k: TInk): Byte;
 begin
   Result := Byte(((k.fg and $07) shl 4) or k.bg);
+end;
+
+{ The visual inverse of any attribute byte: swap the ink and field nibbles, masking
+  bit 7 off the promoted ink so nothing blinks (the same rule InvOf applies). Used to
+  draw the MS-Edit accelerator letter reverse-video on top of an item's own attribute. }
+function InvAttr(a: Byte): Byte;
+begin
+  Result := Byte(((a and $07) shl 4) or (a shr 4));
 end;
 
 procedure RefreshTheme;
@@ -4127,10 +4202,10 @@ begin
     BeginBrowser(3, ChangeExt(CurFile, '.htm'));
 end;
 
-{ MenuSel order is File, Edit, Options, Help; the bar draws left to right in that order
-  and Left/Right wrap across MenuCountMenus. }
+{ MenuSel order is File, Edit, Paragraph, Format, View, Tools, Options, Help; the bar
+  draws left to right in that order and Left/Right wrap across MenuCountMenus. }
 const
-  MenuCountMenus = 4;
+  MenuCountMenus = 8;
 
 { Item count per menu. }
 function MenuCount(sel: Integer): Integer;
@@ -4184,7 +4259,15 @@ begin
   { A divider is never enabled: it cannot be run, and reporting False here is what
     makes ExecuteMenuItem a no-op if one is ever reached. }
   if MenuIsDivider(sel, idx) then Exit(False);
-  if sel <> MENU_EDIT then Exit(True);
+  if sel <> MENU_EDIT then
+  begin
+    { F4 Phase 1: the new menus are present but their commands are not built yet, so
+      every item reads "Not available yet" until its own phase enables it. View and
+      Tools are standing placeholders (View for a source view, Tools for F2 spellcheck). }
+    if (sel = MENU_VIEW) or (sel = MENU_TOOLS) then Exit(False);
+    if (sel = MENU_PARAGRAPH) or (sel = MENU_FORMAT) then Exit(False);
+    Exit(True);
+  end;
   case idx of
     0: Result := TapeCanUndo;
     1: Result := TapeCanRedo;
@@ -5033,9 +5116,9 @@ end;
 
 procedure DrawPopdown;
 var
-  left, top, w, h, i, idx: Integer;
+  left, top, w, h, i, idx, pos: Integer;
   attr: Byte;
-  lab, ks: string;
+  lab: string;
 begin
   w := MenuDefs[MenuSel].Width;
   if MenuDefs[MenuSel].RightAlign then left := COLS - w
@@ -5070,20 +5153,17 @@ begin
     else if (MenuSel = MENU_OPTIONS) and (i = 2) then lab := WrapItemLabel
     else lab := MenuTxt[idx];
     PutStr(left+2, top+1+i, lab, attr);
-    if MenuDefs[MenuSel].ShowKeys then
-    begin
-      if MenuChord[idx] <> #0 then
-      begin
-        ks := '^';
-        ks := ks + MenuChord[idx];
-        PutStr(left+w-4, top+1+i, ks, attr);
-      end
-      else
-      begin
-        ks := MenuHot[idx];
-        PutStr(left+w-3, top+1+i, ks, attr);
-      end;
-    end;
+    { MS-Edit style: the accelerator letter is a reverse-video character inside the
+      label, replacing the old right-hand shortcut column. The first occurrence is
+      highlighted; an item with no accelerator (MenuHot #0) shows a plain label. The
+      chord (MenuChord) is keyboard-only and never printed, exactly as in EDIT.COM. }
+    if MenuHot[idx] <> #0 then
+      for pos := 1 to Length(lab) do
+        if UpCase(lab[pos]) = UpCase(MenuHot[idx]) then
+        begin
+          PutCell(left+2+pos-1, top+1+i, Ord(lab[pos]), InvAttr(attr));
+          Break;
+        end;
     if MenuHasFlyout(MenuSel, i) then
       PutCell(left+w-2, top+1+i, G_PTR, iDialog);  { solid triangle, not a scrollbar arrow }
   end;
@@ -5566,6 +5646,10 @@ begin
   case UpCase(c) of
     'F': begin InMenu := True; MenuSel := MENU_FILE; MenuItem := 0; SubOpen := False; end;
     'E': begin InMenu := True; MenuSel := MENU_EDIT; MenuItem := 0; SubOpen := False; end;
+    'P': begin InMenu := True; MenuSel := MENU_PARAGRAPH; MenuItem := 0; SubOpen := False; end;
+    'M': begin InMenu := True; MenuSel := MENU_FORMAT; MenuItem := 0; SubOpen := False; end;
+    'V': begin InMenu := True; MenuSel := MENU_VIEW; MenuItem := 0; SubOpen := False; end;
+    'T': begin InMenu := True; MenuSel := MENU_TOOLS; MenuItem := 0; SubOpen := False; end;
     'O': begin InMenu := True; MenuSel := MENU_OPTIONS; MenuItem := 0; SubOpen := False; end;
     'H': begin InMenu := True; MenuSel := MENU_HELP; MenuItem := 0; SubOpen := False; end;
   else
@@ -5591,6 +5675,14 @@ begin
   begin MenuSel := MENU_FILE; MenuItem := 0; SubOpen := False; end
   else if UpCase(c) = 'E' then
   begin MenuSel := MENU_EDIT; MenuItem := 0; SubOpen := False; end
+  else if UpCase(c) = 'P' then
+  begin MenuSel := MENU_PARAGRAPH; MenuItem := 0; SubOpen := False; end
+  else if UpCase(c) = 'M' then
+  begin MenuSel := MENU_FORMAT; MenuItem := 0; SubOpen := False; end
+  else if UpCase(c) = 'V' then
+  begin MenuSel := MENU_VIEW; MenuItem := 0; SubOpen := False; end
+  else if UpCase(c) = 'T' then
+  begin MenuSel := MENU_TOOLS; MenuItem := 0; SubOpen := False; end
   else if UpCase(c) = 'O' then
   begin MenuSel := MENU_OPTIONS; MenuItem := 0; SubOpen := False; end
   else if UpCase(c) = 'H' then
@@ -6057,6 +6149,8 @@ begin
       #$03: DoCopy;
       #$18: DoCut;
       #$16: DoPaste;
+      { Ctrl+S (0x13) is Save; distinct from Enter (0x0D) -- both plain control bytes. }
+      #$13: DoSave;
       { Esc must never quit the editor (exit is File|Exit -> HandleEsc); here its only
         job is to drop the selection. }
       #$1B: SelClear;
