@@ -13,7 +13,7 @@ uses Dos, cmark, cmarkutil, undotape;
 const
   { APP_BUILD moves only on a deploy (rules.md), never for a test build. }
   APP_VERSION = 'v0.1.0';
-  APP_BUILD   = 25;
+  APP_BUILD   = 26;
 
   COLS = 80;
   ROWS = 25;

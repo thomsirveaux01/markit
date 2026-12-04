@@ -169,13 +169,13 @@
   T1 fault shape, at two far pointers plus ~13 B of allocator overhead per node. Turbo Vision's buffer-gap
   `TEditor` is the unusable one: one undo level, and the clipboard is a whole editor object.
 
-## 🧭 Current state & MASTER TO-DO (2026-12-03)
+## 🧭 Current state & MASTER TO-DO (2026-12-04)
 
-**Deployed: build 25** to `markit35.DSK` (2026-12-03) — **175,668 B**, DGROUP **39,592 B** (25,944 B
+**Deployed: build 26** to `markit35.DSK` (2026-12-04) — **191,146 B**, DGROUP **40,042 B** (25,494 B
 headroom), stack `0x2000`, built with the harness recipe as written, `-Xm` included, so a link map exists for
-that binary. Its gates were green by the bar below.
-
-**The working tree is AHEAD of that floppy:** everything committed since is in git but not on the disk.
+that binary. Fresh blanked image (blessed geometry, label `MARKIT` and serial `0B2F-07BD` preserved),
+every file md5-verified back out, run from A: in the container with About showing the new build. The
+working tree is in sync with that floppy.
 `APP_BUILD` moves only on the user's explicit word; a test-floppy refresh is not a deploy.
 
 **Sizes do not add up linearly:** re-measure whole, never sum deltas. One item at a time, each approved
