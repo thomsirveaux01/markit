@@ -1,8 +1,9 @@
 # --- macOS ---
 .DS_Store
 
-# --- Main-agent-only project law: never in any clone (subagent stream separation) ---
+# --- Main-agent-only docs: never in any clone (subagent stream separation) ---
 rules.md
+subagent_spinup.md
 
 # --- FPC / build artefacts (all reproducible from source) ---
 *.ppu
