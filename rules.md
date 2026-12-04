@@ -101,15 +101,14 @@
   the pre-flight). A past **INT 9** hook wedged input entirely; a bad chain reads as "renders fine, ignores all
   input". **New hooks need explicit approval.** **INT 23h needs no hook and no flag poking:** the break-check
   flag defaults **off**, and INT 23h fires when `03h` is read **by a DOS character-I/O function** — we read via
-  INT 16h, so `03h` never passes through DOS and nothing latches. Measured on DOS 3.30: an `INT 21h AH=40h`
-  write survived consuming Ctrl-C, and survived again with break-check forced on. `0040:26` is **unchanged** by
-  Ctrl-C (the "BIOS latches Ctrl-C there" premise is false); Ctrl-C sets `0040:18` bit 0, while bit 7 (`$80`)
-  is the Ctrl-**Break** bit plain Ctrl-C does not set. **⇒ Ctrl-C is safe to bind to Copy.** Ctrl-Break stays
-  the abort (INT 1Bh, the one hook). **Re-run on the real BIOSes `[MEAS 2026-12-03]`, `keydump` on both
-  machines (DOS 3.30/MDA and DOS 6.22/VGA):** after consuming Ctrl-C with INT 16h, `INT 21h AH=40h` survived
-  twice on each — once with break-check as-found (flag `00`) and once with it **forced ON** — with INT 23h
-  still pointing at the DOS default handler. Ctrl-C → Copy is safe on a real BIOS. Ctrl-Break itself remains
-  unmeasurable here: this host has no Pause key, so the break sequence cannot be injected at all.
+  INT 16h, so `03h` never passes through DOS and nothing latches. **⇒ Ctrl-C is safe to bind to Copy** —
+  measured on DOS 3.30 and **re-confirmed on both real BIOSes `[MEAS 2026-12-03]`**: after consuming Ctrl-C
+  with INT 16h, an `INT 21h AH=40h` write survived on every pass, with break-check as-found (flag `00`) and
+  with it **forced ON**, INT 23h still on the DOS default handler. Ctrl-C sets `0040:18` bit 0, while bit 7
+  (`$80`) is the Ctrl-**Break** bit plain Ctrl-C does not set; `0040:26` is **unchanged** by Ctrl-C (the "BIOS
+  latches Ctrl-C there" premise is false — it is inside the keyboard ring). Ctrl-Break stays the abort (INT
+  1Bh, the one hook) and is unmeasurable here: this host has no Pause key, so the break sequence cannot be
+  injected by any route.
 - **Menu contract (EDIT-style):** bare **Alt arms the menu bar**; ←/→ move; ↓ or Enter opens; Esc backs out;
   Alt disarms; `Alt+F`/`Alt+O`/`Alt+H` open File / Options / Help; `Alt+<hotkey>` executes; `F10` fallback.
   **A menu letter beats an item hotkey** (FreeDOS Edit's rule), so `Alt+O` opens Options and File|Open is
@@ -118,19 +117,14 @@
   value. **`Right` NEVER opens a flyout** — a flyout swallows `Right` by design, so opening one on `Right`
   would dead-end the bar and make later menus unreachable by arrowing. `Right` always moves menus; only
   `Enter` opens. **Export HTML carries no `Alt+` shortcut** — `Alt+E` is Edit's.
-- **Menu dividers are table data, not a parallel list.** A divider is the row whose
-  `MenuTxt` entry is the **empty string**; `MenuIsDivider` tests that and is the only
-  predicate. Such a row occupies a line and counts toward `Count`, but is **never
-  selectable** (`MenuStepItem` skips it on ↑/↓), **never fires** (`MenuIsEnabled` returns
-  False, so `ExecuteMenuItem` no-ops), has no hotkey, no chord, no description (the status
-  row goes blank — checked *before* the enabled test, or a rule would read "Not available
-  yet"), and draws `G_H` across the interior instead of a label, never the inverse attr.
-  **Invariant: no menu may START with a divider** — every open path initialises
-  `MenuItem` to 0 without skipping. Current rules: File has one **above and below**
-  `Export HTML…`, Edit has one between the undo group and the clipboard group.
-  **⚠ Three functions key off ITEM INDEX, so reordering a menu edits all three**:
-  `MenuHasFlyout` (Tabs), `MenuIsEnabled` (Edit's five), `ExecuteMenuItem` (all four
-  menus). Options is now `Display` 0, `Tabs` 1 — Display was moved above Tabs (user).
+- **Menu dividers are table data, not a parallel list:** a divider is the row whose `MenuTxt` entry is the
+  **empty string**, and `MenuIsDivider` is the only predicate. Such a row takes a line and counts toward
+  `Count` but is never selectable, never fires, and carries no hotkey, chord or description (the blank status
+  row is tested *before* the enabled test, or a divider would read "Not available yet"). **Invariant: no menu
+  may START with a divider** — every open path initialises `MenuItem` to 0 without skipping. Current rules:
+  File has one **above and below** `Export HTML…`, Edit has one between the undo group and the clipboard
+  group. **⚠ Three functions key off ITEM INDEX, so reordering a menu edits all three**: `MenuHasFlyout`,
+  `MenuIsEnabled`, `ExecuteMenuItem`. Options is `Display` 0, `Tabs` 1 (user moved Display above Tabs).
 - **Dialog focus contract:** `Yes`/`No`/`Cancel` buttons take focus and Tab/Shift+Tab/←/→ walk them; **Esc
   cancels**. The focused button is drawn `AT_TEXT` (`$07`) on the `AT_INV` (`$70`) field, so the active button
   is the dark rectangle. Shift+Tab arrives as an **extended** key (`AL=$00`, scan `$0F`), never as `#9`, so it
@@ -188,24 +182,23 @@
 
 ## 🧭 Current state & MASTER TO-DO (2026-12-03)
 
-**Deployed: build 25** (`APP_BUILD`, `dos/markit.pas`), deployed 2026-12-03 to `markit35.DSK`. `APP_BUILD`
-moves only on the user's explicit word.
+**Deployed: build 25** (`APP_BUILD`, `dos/markit.pas`), deployed 2026-12-03 to `markit35.DSK`: **175,668 B**,
+DGROUP `0x9AA8` = **39,592 B** (25,944 B headroom under the 64 KB segment limit), stack `0x2000`, against the
+512 KB ceiling; built with the recipe in `docs/harness-dosbox.md` as written, `-O2 -Os -Xm` included — so a
+link map exists for this binary if a crash address ever needs symbolising. Gates green on its source:
+conformance **652/652**, differential corpus **IDENTICAL** to golden, `undo_test` **109/109**, `ls_test`
+**61/61**, `punct_test` OK; comparison-warning gate at zero, total warnings the 3 deliberate
+`NEW`/`DISPOSE`-for-objects hints. Carries the theming engine, the Display window, the Edit menu + undo tape,
+the Tabs dialog and the EDIT-style scrollbars. `APP_BUILD` moves only on the user's explicit word.
 
-**Deployed binary: 175,668 B**, DGROUP `0x9AA8` = **39,592 B** (25,944 B headroom under the 64 KB segment
-limit), stack `0x2000`, against the 512 KB ceiling; built with the recipe in `docs/harness-dosbox.md` as
-written, `-O2 -Os -Xm` included — so a link map exists for this binary if a crash address ever needs
-symbolising. Gates green on its source: conformance **652/652**, differential corpus **IDENTICAL** to
-golden, `undo_test` **109/109**, `ls_test` 61/61, `punct_test` OK; comparison-warning gate at zero, total
-warnings the 3 deliberate `NEW`/`DISPOSE`-for-objects hints. This deploy carries the theming engine (nine
-Title-case themes, per-class defaults), the Display window, Edit menu + undo tape, Tabs dialog, and the
-EDIT-style scrollbars. Confirmed on target before deploying: About reads **`v0.1.0 build 25`** with the
-current credit lines, `A:\SAMPLE.MD` opens and renders, the app exits cleanly to `C:`, and **A: was not
-written** during the boot pass (image md5 unchanged after the run). Image md5 `63291ed7…` (label `MARKIT`,
-serial `0B2F-07BD`, both files contiguous); the `MARKIT.EXE` inside it round-trips byte-identical to the
-boot-tested binary (md5 `8f2b9ee6…`). Pre-deploy image backed up at
-`~/markit-floppy-backup/markit35.DSK.pre-deploy-build24`.
+**The working tree is AHEAD of the deployed floppy:** the mouse work committed since the build-25 deploy is in
+git but **not on `markit35.DSK`**. A deploy needs the user's explicit word; a test-floppy refresh is not a
+deploy.
 
-**Working tree == deployed floppy.** A deploy needs the user's explicit word.
+**Sizes do not add up linearly:** re-measure whole, never sum deltas. One item at a time, each approved
+separately.
+
+**Everything listed below is NOT done.**
 
 **Sizes do not add up linearly:** re-measure whole, never sum deltas. One item at a time, each approved
 separately.
@@ -222,7 +215,7 @@ before F2 can land, F3's scanner before F2 because spellcheck consumes it.
   the four: the display model assumes *display row == line* (`VScroll + (row - EDIT_TOP)`) at **34
   `VScroll` and 22 `HScroll` sites**. `VCols`/`ByteAtCol` already give the visual-column primitive a wrap
   needs, and the flush layer is already per screen row, which is why it is feasible. **The row index goes
-  on the heap, never in DGROUP** (worst case 2 B × 32,767 lines = 64 KB vs 25,798 B DGROUP headroom).
+  on the heap, never in DGROUP** (worst case 2 B × 32,767 lines = 64 KB vs ~25.8 KB DGROUP headroom).
   **Gate: measure mid-document keystroke latency on the 8088 floor VM before committing to a scheme** —
   Batch 6b was faster at end-of-document and 63× slower mid-document.
 * **F2 Spellcheck** — `Tools` menu. **A size-60 word list is ≈ 1.2 MB and cannot be loaded in 640 KB**
@@ -254,56 +247,46 @@ before F2 can land, F3's scanner before F2 because spellcheck consumes it.
   `DrawPopdown` draws today. Not built.
 
 ### Open — container-testable, no VM needed
-* **Mouse support — text area and chrome shipped in the working tree (NOT yet deployed); browser and
-  dialogs not started.** Built and container-verified: INT 33h core (IVT-vector judged before any call,
-  `AX=0000` reset then the pre-reset position restored with `AX=0004`), text-area click, drag-select,
-  double-click **word select**, drag auto-scroll at the top/bottom text rows, and **wheel** on both
-  injection paths. Events ride the existing keyboard dispatcher as one synthetic record (`KEY_MOUSE`) and
-  are polled **only from `NextKey`'s idle loop**, so typing pays zero INT 33h calls.
-  **Chrome:** a caption click opens its menu, another caption switches, the open caption closes it, and
-  **dragging along the bar tracks the pointer**; a popdown row commits on the **PRESS** (a drag only moves
-  the cursor, so dragging across an item cannot run it twice), a divider row and the box border are inert,
-  a disabled item moves the cursor and runs nothing exactly as `Enter` does, the Tabs flyout commits a
-  click on a row, and a click clear of every box dismisses the menu outright — the mouse does not walk back
-  to the armed bar the way `Esc` does. **Scrollbars:** arrows step, a track click jumps to the fraction it
-  marks, and **drag-repeat on an arrow or along the track works** — `ME_DRAG` fires once per motion, so
-  jiggling a held button scrolls; **holding it perfectly still still does nothing, because this design has
-  no timer** (EDIT keeps scrolling while held). Every hit box is the same arithmetic as the draw code that
-  paints it, kept side by side rather than shared — the mirroring `PlaceCaretAtCell` already does for
-  `DrawTextArea` — so a title-width change has to be reflected in both. `TAB_FLY_W` is a shared constant
-  precisely because the painted flyout and the hit-tested flyout must be one box.
-  **A view moved by the mouse carries the caret with it** (`SetVScroll` / `SetHByte`): `UpdateScroll` runs
-  after every event and snaps the scroll back to keep the caret visible, so a view change that leaves the
-  caret behind is silently undone. `WheelScroll` still keeps its own copy of that caret-carry; deduping it
-  is a candidate for the optimisation pass, not done here.
-  **Remaining:** double-click **open file**, then the file browser and the dialogs (Yes/No/Cancel, the name
-  field, the Files and Dirs lists, the Display and Tabs windows). Right button stays **unclaimed** (EDIT
-  gives it context help). On-target behaviour is a **hand test** — 86Box never receives synthetic pointer
-  events.
-  **Cost, three fresh arms, one flag set:** HEAD (mouse text area, no word fix) 179,452 B / DGROUP
-  `0x9B3A` 39,738 B → +word fix **+80 B** → +phase 3 **+1,616 B EXE, +16 B DGROUP**, to **181,148 B /
-  `0x9B4A` 39,754 B** (25,782 B DGROUP headroom). The shipped mouse code as a whole is **+3,784 B** over
-  the deployed build 25 binary.
-* **`Ctrl+Ins` is unbound and the mechanism is still open.** Measured twice on two boots: it is delivered
-  (the BIOS ring head advances) and does **nothing** — it reaches neither branch of the scan `$52` case.
-  `keydump` reads the record as correct (`AL=$00`, `sc=$52`) but the post-`Intr()` `0040:17` sample goes
-  `84`→`02` — Ctrl gone, a shift bit present. **That is a correct read, not a broken one:** the `Ptr()^` and
+* **Mouse support — text area and chrome built (working tree, NOT deployed); the file browser and the dialogs
+  are not started.** Built and container-verified: the INT 33h core (IVT vector judged before any call;
+  `AX=0000` reset, then the pre-reset position restored with `AX=0004`), text-area click, drag-select,
+  double-click **word select**, drag auto-scroll at the top/bottom text rows, and **wheel** on both injection
+  paths. Events ride the existing keyboard dispatcher as one synthetic record (`KEY_MOUSE`), polled **only
+  from `NextKey`'s idle loop**, so typing pays zero INT 33h calls. **Every hit box is the same arithmetic as
+  the draw code that paints it, kept side by side rather than shared** — the mirroring `PlaceCaretAtCell`
+  already does for `DrawTextArea` — so a title-width change must be reflected in both; `TAB_FLY_W` is a shared
+  constant precisely because the painted and the hit-tested flyout must be one box. **A view moved by the
+  mouse carries the caret with it** (`SetVScroll`/`SetHByte`): `UpdateScroll` runs after every event and snaps
+  the scroll back to keep the caret visible, so a view change that leaves the caret behind is silently undone
+  (`WheelScroll` still keeps its own copy of that caret-carry — deduping it is a candidate for the
+  optimisation pass). A click clear of every box **dismisses an open menu outright** rather than walking back
+  to the armed bar the way `Esc` does, and that dismissing click is **consumed**; a popdown row commits on the
+  **PRESS**, so a drag across an item cannot run it twice. **There is no timer, so holding a scrollbar arrow
+  perfectly still does nothing** (EDIT keeps scrolling while held) — `ME_DRAG` fires once per motion, so
+  jiggling a held button does scroll. Whole-build cost: **181,148 B / DGROUP `0x9B4A` 39,754 B** (25,782 B
+  headroom) against the deployed 175,668 B. **Remaining:** the file browser and the dialogs (Yes/No/Cancel, the
+  name field, the Files and Dirs lists, the Display and Tabs windows), then double-click **open file**. Right
+  button stays **unclaimed** (EDIT gives it context help). On-target behaviour is a **hand test** — 86Box never
+  receives synthetic pointer events.
+* **`Ctrl+Ins` is unbound and the mechanism is still open.** Measured twice on two boots: it is delivered (the
+  BIOS ring head advances) and does **nothing** — it reaches neither branch of the scan `$52` case. `keydump`
+  reads the record as correct (`AL=$00`, `sc=$52`) but the post-`Intr()` `0040:17` sample goes `84`→`02` —
+  Ctrl gone, a shift bit present. **That is a correct read, not a broken one:** the `Ptr()^` and
   `Mem[seg:ofs]` absolute-read idioms are proven by disassembly to emit the same far access through `ES`, so
-  the hardware really does drop Ctrl from the flag byte by the time `Intr()` returns. **Derive nothing from
-  the flag byte after `Intr()` — use the scan code.** **Line-mode copy** (Ctrl+Ins copying the current
-  line, as EDIT.COM / FreeDOS EDIT do) is unbuilt for the same reason; character-wise copy with no selection
-  refuses with `Nothing selected`.
-  **A VM cannot close this either:** `Ctrl+Ins` is not injectable from a Mac keyboard — it either vanishes
-  or arrives as Ctrl+Backspace (`AL=$08`, `sc=$0E`), because fn+Delete+Ctrl is a macOS system combination.
-  Closing it needs ring-stuffing or a hand session on a PC-layout keyboard.
-* **`Shift+<arrow>` selection cannot be verified by injection on this host.** Mechanism-tested both ways
-  (`using shift down`, and explicit shift make/break held around the arrow): Shift+F1 arrives as
+  the hardware really does drop Ctrl from the flag byte by the time `Intr()` returns. **Derive nothing from the
+  flag byte after `Intr()` — use the scan code.** **Line-mode copy** (Ctrl+Ins copying the current line, as
+  EDIT.COM / FreeDOS EDIT do) is unbuilt for the same reason; character-wise copy with no selection refuses
+  with `Nothing selected`. **A VM cannot close this:** `Ctrl+Ins` is not injectable from a Mac keyboard — it
+  either vanishes or arrives as Ctrl+Backspace (`AL=$08`, `sc=$0E`), because fn+Delete+Ctrl is a macOS system
+  combination. Closing it needs ring-stuffing or a hand session on a PC-layout keyboard.
+* **`Shift+<arrow>` selection cannot be verified by injection on this host**, so an in-guest selection test
+  cannot distinguish "the app ignored Shift" from "the injection lost Shift". Mechanism-tested both ways
+  (`using shift down`, and an explicit shift make/break held around the arrow): Shift+F1 arrives as
   `sc=$54, f17=$02` and Shift+A as `AL=$41, f17=$02`, so the modifier IS delivered and the flag byte IS
   updated — but Shift+Left/Right/Up/Down arrive **byte-identical to the plain arrow** (`AL=$00`, scans
-  `4B/4D/48/50`, `f17=$00`) in every sample on both VMs and both DOS versions. The BIOS record therefore
-  carries no shift state for an injected arrow, so an in-guest selection test cannot distinguish "the app
-  ignored Shift" from "the injection lost Shift". To verify selection on a VM, stuff the ring instead
-  (`0040:17` + `(AL,scan)` at `0040:1E`) — see *Fallback if injection wedges* in *Harnesses & validation*.
+  `4B/4D/48/50`, `f17=$00`) in every sample on both VMs and both DOS versions. To verify selection on a VM,
+  **stuff the ring instead** (`0040:17` + `(AL,scan)` at `0040:1E`, bump the tail at `0040:1C` — INT 16h then
+  returns exactly the chosen record, with no HTTP, no drops, no wedge).
 * **An `Esc` right after a disabled menu item is swallowed** — once "Not available yet" has been shown, the
   first `Esc` does nothing and a second is needed to back out. Reported from a hand session; not yet
   reproduced or root-caused.
@@ -313,301 +296,191 @@ before F2 can land, F3's scanner before F2 because spellcheck consumes it.
 ### Batch 9 — the VM / hardware pass — **ACTIVE 2026-12-03: two agent VMs granted**
 **Grant (user, 2026-12-03):** two VMs are ours — one **DOS 3.30 + MDA** (the only machine for DOS-3.3/mono
 work) and one **DOS 6.22 + VGA** (much faster: the default for everything else). Launch and kill both at
-will; **attach/remove floppy images is the ONLY other setting touchable**. Names live with the user, not here.
+will; **attach/remove floppy images is the ONLY other setting touchable**. **Names live with the user, not
+here — ask which VMs are up.** The cycle-accurate 86Box agent VMs are the **accepted stand-in for hardware:
+there are no physical machines**, and there is no known hang, so do not re-open that claim.
 **Start cold:** read `docs/harness-86box.md` first — loop, capture trap, injection rules, **image budget**
-and disk workflow are there; nothing below repeats them. **Ask which VMs are up** (no VM names live in the
-repo). **Verify what is actually in a VM's A: before assuming** — the mono VM was hand-testing from
-`markit35.DSK`, not a mktest disk. `lsof -c 86Box` names the image each running VM holds, which is also the
-check that an image is closed before anything writes it.
-
+and disk workflow are there; nothing below repeats them. **Verify what is actually in a VM's A: before
+assuming** (the mono VM was hand-testing from `markit35.DSK`, not a mktest disk). `lsof -c 86Box` names the
+image each running VM holds, which is also the check that an image is closed before anything writes it.
 **A test floppy is a disposable artifact, not a record.** A refresh means: build `MARKIT.EXE` fresh from
-source, then rebuild the image from scratch — `dd` + `mkfs.fat` + `mcopy`, never overwrite in place, and
+source, then rebuild the image from scratch — `dd` + `mkfs.fat` + `mcopy`, never overwrite in place — and
 **extract every existing file first**, because the fixtures with no entry in git (`ENT3.MD`, `BIG.MD`,
 `U2049.MD`, `SEL.MD`) exist only on the disk. Staging recipe and fragmentation warning:
 `docs/harness-dosbox.md`; manifest of what a staged disk holds: `docs/harness-86box.md`. **Refreshing A:
 needs the user's word**, approved per build and never standing.
-
-**What is on a disk is whatever the last staging put there — read the image, never an inventory.** This
-paragraph used to record sizes and md5s and was stale within one refresh. Two facts that do *not* expire:
-`EGAID.EXE` md5 `f03818ae…` is the correct-register probe, and **any EGAID from an earlier disk asked the BIOS
-the wrong question, so its answers are worthless**. `README.TXT` is a hand-check sheet **regenerated at every
-staging** — a stale README has already misled a session. **A guest test run can truncate a file on the disk**
-(`SAMPLE.MD` was found at 0 bytes); check the sizes back before handing a disk over. **Compare the files,
-never the image hash** — a DOS-mounted image drifts from its mtools-written md5 because DOS updates FAT/dir
-access records while reading. Previous images are backed up locally in `~/markit-floppy-backup/`
-(never in Dropbox).
+**What is on a disk is whatever the last staging put there — read the image, never an inventory.** Two facts
+that do *not* expire: `EGAID.EXE` md5 `f03818ae…` is the correct-register probe, and **any EGAID from an
+earlier disk asked the BIOS the wrong question, so its answers are worthless**. `README.TXT` is a hand-check
+sheet **regenerated at every staging** — a stale README has already misled a session. **A guest test run can
+truncate a file on the disk** (`SAMPLE.MD` was found at 0 bytes) — check the sizes back before handing a disk
+over. **Compare the files, never the image hash:** a DOS-mounted image drifts from its mtools-written md5
+because DOS updates FAT/dir access records while reading. Previous images are backed up locally in
+`~/markit-floppy-backup/` (never in Dropbox).
 
 **Open VM work:**
-* **T21 on the remaining display classes** — the checklist below is executed on the DOS-3.3/MDA and
-  DOS-6.22/VGA machines; the CGA and EGA classes are not in the current grant, so their per-VM passes
-  (open, Save, Save As, export, menu contract, Shift+Tab, exit) are still owed when such a machine is offered.
+* **T21 on the CGA and EGA display classes** — those machines are not in the current grant, so their per-VM
+  passes (open, Save, Save As, export, menu contract, Shift+Tab, exit) are owed whenever one is offered.
+  Checklist under *T21*.
 * **Rebuild + re-stage `HWPROBE`** — the binaries on the floppies predate `0859401` (blank `Hz=`, mislabeled
   `BDA_10_kbdlen`). Deferred by user order 2026-12-03.
-* **`40:84` is a BYTE and only some BIOSes maintain it** `[MEAS 2026-12-03, rows84 → ROWS.TXT read off the
-  disk, not OCR]`: DOS-6.22/VGA machine in mode 3 → `$18` (25 rows), neighbour `40:85`=`$10`; the old
-  "unreadable `0E18`/`1018`" was HWPROBE reading a **word**. DOS-3.30/MDA machine in mode 7 → **`$00`**
-  (and `40:85`=`$00`, word `$0000`), i.e. **the field is not maintained on a PC/XT-class BIOS**, where reading
-  it as rows−1 yields 1 row. **Never derive a row count from `40:84` on a pre-AT BIOS** — mode + INT 11h are
-  the row source. `tools/vmprobes/rows84.pas` prints byte, neighbour and the word side by side.
-* **`SWATCH` — MEASURED on the mono VM `[MEAS 2026-12-03]`; the mono questions are closed.**
-  `tools/vmprobes/attrswatch.pas` → `SWATCH.EXE` (staged on `mktest-A.DSK`; **8.3 name required** — see
-  `docs/harness-dosbox.md`). Pixel-measured off the user's capture, blink-disabled frame, grid calibrated on
-  the probe's own full-width bands and cross-checked against the `$01` underline landing on scanline 12:
-  **the mono target has exactly THREE levels** — black `rgb(0,0,0)`; **mid green `rgb(11,188,43)`** L=140;
-  **bright green `rgb(57,255,96)`** L=201. The reachable cells are:
-  `$07` = mid ink on black · **`$0F` = BRIGHT ink on black** (L=201, 44% above `$07` — the intensity bit is a
-  real second ink level, and it is a level no theme uses yet) · `$70` = black ink on a bright field ·
-  `$78` = mid ink on a bright field (a 31%-below-field dim, so `AT_DIM` is sound) · `$00`/`$08` = black.
-  `$70` ≡ `$F0` and `$78` ≡ `$F8` (bit 7 buys nothing on the field); `$7F`/`$FF` fields are BLACK, confirming
-  the field lights only when fg RGB = `000`. **Consequence for theming: a "paper" body plus brighter UI is
-  expressible today with nibbles the model already allows** (`fg` nibbles 8–15 are legal; only `bg` is capped
-  at 0–7) — hierarchy comes from ink level vs field, never from two fields. **`$F0` does blink** — observed
-  live on the mono VM (a static capture cannot show it), which is exactly why `InvOf` masks bit 7 and no
-  theme emits a bit-7 byte.
-* **Real-BIOS re-confirm — one residue.** Key encodings, the drive list, the `Ctrl-C` hazard, and INT 21h/36h
-  against a present-but-empty diskette are all now measured on real BIOSes on both machines (see *Harnesses &
-  validation*, *Drive enumeration*, and the `keydump` records).
-  Still unverified: **`Ctrl-Break`** — this host has no Pause key, so it cannot be injected by any route here.
-  **`CHKDSK` is on the DOS 3.3 machine but not reachable from `A:\>`** — `PATH` does not cover it, so run it as
-  `c:` then `chkdsk a:`.
+* **`Ctrl-Break` is the one input residue still unverified** — this host has no Pause key, so the break
+  sequence cannot be injected by any route here.
+* **`CHKDSK` is on the DOS 3.3 machine but not reachable from `A:\>`** — `PATH` does not cover it, so run `c:`
+  then `chkdsk a:`.
 
-**Video detection — the DISPLAY decides, not the card (changed 2026-12-03; deployed in build 25):**
-`InitVideo` picks mono/colour from **BDA `40:63`** (`$3B4` mono, `$3D4` colour — measured correct on all four
-machines), so a colour EGA or VGA now gets **mode 3** instead of being forced into mono mode 7. The old chain
-asked "is this EGA-or-VGA?" and answered "then mono", which is display-blind — the `F000:AA55` signature is
-present on EGA *and* VGA whatever monitor is attached — and it left the colour path unreachable on 2 of the 4
-machines. That chain survives only as the fallback when `40:63` holds neither known port. INT 11h still
-discriminates nothing (`AX=446D` on CGA/EGA/VGA, `447D` on MDA, `AH=$44` on all four, video field `11b` on all
-four), so `EgaPlusAdapter`/`MonoAdapter` are fallback-only.
-**`VideoKind`** (`vkMono/vkCga/vkEga/vkVga`) = `40:63` for the display, **`AX=1A00` answered with `BX≠0`** ⇒
-VGA-class (mono/CGA/EGA echo it as an IRET stub), then **`AH=12h BL=10h`** to split EGA from CGA. The kind
-prints on the About version line so a VM screenshot can confirm it. `/M` `/C` override everything.
-**`AH=12h` subfunctions are selected by `BL`, NOT `AL`** — IBM PS/2 & PC BIOS Interface TR p.2-32 and its
-Video Presence Test p.4-14, RBIL, Dyck/Dyck/Kliewer 2nd ed, Epson DBIOS ("subfunctions for function 12h are
-called by (BL) register values, and not (AL) register values as in other functions"). Returns **`BH` = video
-state** (00 colour /3Dx/, 01 mono /3Bx/) and **`BL` = installed memory** (00=64K 01=128K 02=192K 03=256K),
-`CH` feature connector, `CL` switch settings. Presence = `BL≤3` and the `BH=$FF` sentinel moved. **Never test
-`AH` after the call** — the Tseng ET4000 BIOS v8.00n destroys it `[RBIL]`. The 04/05 "EGA colour/mono" codes
-are **Display Combination Codes from `AX=1A00` BX** (RBIL table 00039: 1 MDA, 2 CGA, 4 EGA colour, 5 EGA
-mono, 7 VGA mono, 8 VGA colour), *not* returns of `AH=12h`.
-**⚠ A `12h` call with the selector in `AL` is an unknown subfunction: the BIOS leaves the registers alone, so
-such a test can only ever answer "no EGA"** — a false negative that looks exactly like a working test, and the
-reason a wrong-register probe once "measured" that DOSBox does not implement this call at all. `EGAID.EXE`
-carries the correct call; the `F000:AA55` system-BIOS string is not a card test and is gone.
-**Container as CGA negative control `[MEAS 2026-12-03]`:** with the correct call, `machine=cga` gives
-`BH=FF BL=10` (sentinels survive → CGA) and `AX=1A00` echoes; the default machine gives `BH=00 BL=03` but
-`AX=1A00` answers VGA first. App About reads **`[CGA]`** under `machine=cga` and **`[VGA]`** by default. So
-the CGA half of the ladder is container-checkable. The **EGA positive** is measured on the VMs: the EGA
-86Box VM's About line reads **`[EGA]`** `[MEAS 2026-12-03]` with Blue as its default theme. That is
-agreement with **86Box's EGA BIOS implementation**, not a measurement of a physical IBM EGA card — there are
-**no physical machines**, the VMs are the accepted stand-in (T21). The label is **self-evidencing**: a
-wrong-register `12h` call leaves the registers untouched so the sentinel survives and the answer is always
-"no EGA", therefore `[EGA]` cannot have come from pre-`9d52b17` code.
-Consequence of the old bug was **nil visually**: the theme table is not keyed by `VideoKind`, so EGA got Blue
-whatever the label said, and the bug was confined to the About readout.
-**`VerifyBuffer`** write-reads one cell at startup (**8** attempts — CGA snow makes a single failed
-read-back meaningless) and follows whichever buffer is really there, because EGA can relocate its text buffer
-and a misdetected combo card otherwise paints perfectly into RAM nothing scans.
+**Measured VM facts:**
+* **`40:84` is a BYTE and only some BIOSes maintain it** `[MEAS 2026-12-03, rows84 → ROWS.TXT read off the
+  disk, not OCR]`: DOS-6.22/VGA in mode 3 → `$18` (25 rows), neighbour `40:85`=`$10`; the old "unreadable
+  `0E18`/`1018`" was HWPROBE reading a **word**. DOS-3.30/MDA in mode 7 → **`$00`** (and `40:85`=`$00`, word
+  `$0000`), i.e. **the field is not maintained on a PC/XT-class BIOS**, where reading it as rows−1 yields 1
+  row. **Never derive a row count from `40:84` on a pre-AT BIOS** — mode + INT 11h are the row source.
+  `tools/vmprobes/rows84.pas` prints byte, neighbour and the word side by side.
+* **Video detection — the DISPLAY decides, not the card.** `InitVideo` picks mono/colour from **BDA `40:63`**
+  (`$3B4` mono, `$3D4` colour — measured correct on all four machines), so a colour EGA or VGA gets **mode 3**
+  rather than being forced into mono mode 7. The `F000:AA55` signature is present on EGA *and* VGA whatever
+  monitor is attached, so a card-based chain is display-blind; it survives only as the fallback when `40:63`
+  holds neither known port. INT 11h still discriminates nothing (`AX=446D` on CGA/EGA/VGA, `447D` on MDA,
+  `AH=$44` and video field `11b` on all four), so `EgaPlusAdapter`/`MonoAdapter` are fallback-only.
+  **`VideoKind`** (`vkMono/vkCga/vkEga/vkVga`) = `40:63` for the display, then **`AX=1A00` answered with
+  `BX≠0`** ⇒ VGA-class (mono/CGA/EGA echo it as an IRET stub), then **`AH=12h BL=10h`** to split EGA from CGA.
+  The kind prints on the About version line so a VM screenshot can confirm it. `/M` `/C` override everything.
+* **⚠ `AH=12h` subfunctions are selected by `BL`, NOT `AL`** — IBM PS/2 & PC BIOS Interface TR p.2-32 and its
+  Video Presence Test p.4-14, RBIL, Dyck/Dyck/Kliewer 2nd ed, Epson DBIOS ("subfunctions for function 12h are
+  called by (BL) register values, and not (AL) register values as in other functions"). Returns **`BH` = video
+  state** (00 colour /3Dx/, 01 mono /3Bx/) and **`BL` = installed memory** (00=64K 01=128K 02=192K 03=256K),
+  `CH` feature connector, `CL` switch settings; presence = `BL≤3` and the `BH=$FF` sentinel moved. **Never test
+  `AH` after the call** — the Tseng ET4000 BIOS v8.00n destroys it `[RBIL]`. The 04/05 "EGA colour/mono" codes
+  are **Display Combination Codes from `AX=1A00` BX** (RBIL table 00039: 1 MDA, 2 CGA, 4 EGA colour, 5 EGA
+  mono, 7 VGA mono, 8 VGA colour), *not* returns of `AH=12h`.
+* **⚠ A `12h` call with the selector in `AL` is an unknown subfunction: the BIOS leaves the registers alone,
+  so such a test can only ever answer "no EGA"** — a false negative that looks exactly like a working test, and
+  the reason a wrong-register probe once "measured" that DOSBox does not implement this call at all.
+  `EGAID.EXE` carries the correct call. The `F000:AA55` system-BIOS string is **not a card test**.
+* **Measured adapter labels.** Container as CGA negative control `[MEAS 2026-12-03]`: with the correct call
+  `machine=cga` gives `BH=FF BL=10` (sentinels survive ⇒ CGA) and `AX=1A00` echoes, while the default machine
+  gives `BH=00 BL=03` with `AX=1A00` answering VGA first — so About reads **`[CGA]`** under `machine=cga` and
+  **`[VGA]`** by default, making the CGA half of the ladder container-checkable. The **EGA positive** is
+  `[MEAS 2026-12-03]` on the EGA VM: About reads **`[EGA]`** with Blue as its default theme. That is agreement
+  with **86Box's EGA BIOS implementation**, not a measurement of a physical IBM EGA card. The label is
+  **self-evidencing**: a wrong-register `12h` call leaves the registers untouched so the sentinel survives and
+  the answer is always "no EGA", so `[EGA]` cannot have come from the pre-`9d52b17` code.
+* **`VerifyBuffer`** write-reads one cell at startup (**8** attempts — CGA snow makes a single failed read-back
+  meaningless) and follows whichever buffer is really there, because EGA can relocate its text buffer and a
+  misdetected combo card otherwise paints perfectly into RAM nothing scans.
 
 ### T21 — full-feature pre-deploy checklist
 **Executed `[MEAS 2026-12-03]` on the two granted machines — DOS 3.30/MDA and DOS 6.22/VGA — every line below
-passes on both:** cold-prompt open (command line and via the Open browser, including a document on a drive
-other than the app's) · Save As byte-identical to the source (`SAVEMD.MD`/`SAVET21.MD` = 5408 B, md5
-`30182a27…` = repo `sample.md`) · HTML export byte-identical to `sample-export.htm` (5993 B, md5 `d14d5a27…`,
-LF-only) · export onto the document's own `.md` prompts `Overwrite <name>?` with **No** the default and the
-focused button, and leaves the source byte-intact · menu contract (bare Alt arms, ←/→, ↓ opens, Esc closes then
-disarms, `Alt+F`/`Alt+H`, F10) · Shift+Tab focus walk · About reads `v0.1.0 build 25` with the **measured
-adapter kind** (`[MDA]` on the mono machine, `[VGA]` on the other) and the credit lines · Save As Dirs/Drives
-lists only the drives that exist (A, B, C — no phantom letters) · clean exit to a normal prompt with the video
-mode restored (mode `07` re-read from the guest after exit). Plain Save round-trips faithfully: the one Save
-made during testing differed from the source by exactly the single stray newline that was in the buffer and
-nothing else.
-The cycle-accurate 86Box agent VMs are the accepted stand-in for
-hardware — **there are no physical machines**, and there is no known hang, so do not re-open that claim.
-**Per VM:** open from a cold prompt on each drive letter · plain Save and Save As, each byte-compared against
-the native reference · HTML export byte-compared · mode set and restore · the menu contract (bare Alt, arrows,
-`Alt+F`/`Alt+H`, F10) · Shift+Tab walk · clean exit restoring a normal prompt.
+passed on both.** **Per VM:** open from a cold prompt on each drive letter, from the command line and via the
+Open browser, including a document on a drive other than the app's · plain Save and Save As, each
+byte-compared against the native reference · HTML export byte-compared against the native reference · export
+onto the document's own `.md` prompts `Overwrite <name>?` with **No** the default and the focused button, and
+leaves the source byte-intact · video mode set and restored (re-read the mode from the guest after exit) · the
+menu contract (bare Alt arms, ←/→, ↓ opens, Esc closes then disarms, `Alt+F`/`Alt+H`, F10) · Shift+Tab focus
+walk · About reads the current `v0.1.0 build N` with the **measured adapter kind** and the credit lines · Save
+As Dirs/Drives lists only the drives that exist (no phantom letters) · clean exit to a normal prompt with the
+video mode restored. Plain Save round-trips faithfully: a Save made during testing differed from the source by
+exactly the single stray newline that was in the buffer and nothing else.
 
 ### Parked — ready, no work without an order
 * **Clipboard remainder (T33) — PARKED 2026-12-02 by user order.** `CLIPBOARD.TXT` disk interop, which needs
   a decision about where to write it. Line-mode copy and the `Ctrl+Ins` binding are the open items above.
 * **MARKIT-vs-`EDIT.COM` snappiness** — not measured. `EDIT.COM` runs in the `dos622-test` container (MS-DOS
   6.22) and typed keys reach it reliably there; the keystroke-rate comparison itself still needs a VM.
-### Theming — deployed in build 25 (2026-12-03)
-  Four surfaces `sfBody / sfChrome / sfDialog / sfStatus` + `DimInk`, each an `fg`/`bg` **nibble** pair in
-  `Ink[]`; **`RefreshTheme` is the only code in the program that produces an attribute byte** (`aX` normal,
-  `iX` inverse = selection / focus / frame glyphs / armed caption, `bX` invisible erase). Draw code reads the
-  derived bytes and must never compute one. `bX` is *derived*, which is what removes the `AT_BG=$00`
-  black-hole class of bug (any non-black background left black patches wherever a cell was erased).
-* **`TTheme` table + `Options > Display`, applied live.** A theme is the whole colour answer for one adapter
-  class — the user picks a NAME and every surface follows, so no combination can be chosen that was never
-  designed together. **`Options > Display` is a window, not a flyout** (user's call): Tabs is a number, a
-  theme recolours the screen. Focus walks list → OK → Cancel on Tab, ←/→ walk too, **Up/Down move the theme
-  cursor and apply it immediately** — the editor behind the window is the preview, which is the only honest
-  preview of a theme — and **Esc/Cancel restores the theme the window was opened with** (a saved `orig`, not
-  `ThemeIndex`, which the preview has already overwritten).
-* **Nine themes: `Dark`, `Blue`, `Light`, `Red`, `Pink`, `Terminal`, `Spring`, `Autumn`, `Winter`.**
-  The last six are the user's own designs (2026-12-03), all **colour-only field themes** — each says
-  something by tinting the page, and on MDA a bg nibble is only lit or dark, so each would decode as
-  plain white-on-black and look broken rather than different. They set no bg nibble above `$07`, so
-  nothing blinks. **`Winter`'s inverse chrome/dialog/status byte is `$71`** (foreground RGB `001`), so it
-  carries the same second, independent reason to stay off mono that `Blue` does. `dimMono` is recorded on
-  them but never read — `ApplyTheme` only takes it on a mono display, where they are never listable.
-  `Dark` is the old hard-coded screen and is the one theme on all
-  four classes — it is "the mono theme shipped on colour" (user). `Blue` is colour-only: on MDA a bg nibble of
-  `$01` is not reverse video, so a "blue page" would decode as ordinary white-on-black and look broken rather
-  than different. **`Light` is mono-only**: black ink on a lit field for the document, mid green ink on black
-  for the chrome and status bar, bright green ink on black for dialogs. **No "gray"** (user) — the measured
-  target has three levels, not the four the IBM write-ups describe, and a grey-on-grey theme is not one of the
-  things they buy.
-  Mono shows `{Dark, Light}` (2 entries), colour shows `{Dark, Blue, Red, Pink, Terminal, Spring, Autumn,
-  Winter}` (8) — **a theme never appears on a class it was not designed for**, which is how `EDIT.COM` does
-  it (user). **The Display window's box is sized from `ThemeCount` and then centred** — the old fixed
-  `BT`/`BB` were designed around two entries and eight ran the list straight out through the buttons. Two
-  entries still land on exactly the rows they always did (box 7–18, measured); eight give 3–20 (measured).
-  **`DefaultThemeIndex` picks the default by display class** — **Dark on mono, Blue on colour** (user,
-  2026-12-03) — and is the only caller that may name a theme index. It asks the table whether `Blue` is
-  listable rather than testing `IsMono`, so the default cannot drift from the sets; `Dark` is on every class,
-  so the fallback can never land on a hidden theme.
-* **⚠ MDA has exactly ONE lit field, so "black ink on green" can be spent on exactly ONE surface.** Dark
-  spends it on the chrome; Light spends it on the document, so Light's chrome must separate by **ink**, not by
-  field. This is the answer to "why can Dark use two shades but Light can't" — both themes use both fields
-  (black + the one green field), they just assign them to opposite surfaces. A **"dim green field" is
-  unconstructible**, not merely unsupported: the background has no intensity bit (bit 7, where it would live,
-  is BLINK), so background is on or off and never half-on — and dithering cannot rescue it either, because
-  black ink requires that cell's field to be lit and a dithered cell is not lit. Hierarchy on mono comes from
-  **ink level vs field, never from two fields.**
-* **`Light` uses all three measured levels**: `$70` black-on-lit-field body, `$07` mid ink for the chrome and
-  status bar, `$0F` bright ink for dialogs (they pop off the paper rather than match the bars). Chrome and
-  status were **`$0F` first and the user moved them down to `$07`** — softer bars. Both inverse to **`$70`, not
-  `$F0`** — see `InvOf` below.
-  **Accepted cost, and it is real:** with the chrome at mid ink there is **nothing dimmer left on a black
-  field** — `$08` is non-display, i.e. invisible text — so `Light`'s `dimMono` is `$07`, deliberately
-  **identical to the chrome ink**, and its disabled menu items read as normal rather than dim. Degrading to
-  normal is the correct fallback; degrading to invisible is not. `dimMono` is `$07` and not the usual `$78`
-  because dim here sits on a **black** field, where `$78`'s lit field would light up a whole menu row.
-  **A theme's `dimMono` is only valid for the field its own chrome sits on** — and a theme whose chrome sits on
-  a black field at mid ink simply has no dim available.
-* **Theme visibility is a per-row `onKinds: set of TVideoKind` keyed by the measured `VideoKind` — NOT a
-  prefix of the table.** The visible sets are mono `{Dark, Light}` and CGA/EGA/VGA `{Dark, Blue}` — disjoint
-  where a theme is class-specific, which is the point: the next theme need not be either "everywhere" or
-  "colour-only" (EGA+VGA-only, or mono+VGA, are both expressible) and a prefix mechanism would force it to be.
-  Consequences:
-  **`ThemeCount` is a COUNT, not a table bound** (never compare a theme index against it); the table is sparse
-  and the list dense, so anything walking the list goes through **`ThemeIndexAt`/`ThemeSlotOf`/`ThemeStep`**,
-  never a raw index; `ApplyTheme` validates with `ThemeVisible`, not a range check. **Table order is free.**
-  `High(TThemes)` is the only valid table bound, and no consumer may hardcode an index.
-* **⚠ `VideoKind` must be set before the first `ApplyTheme`.** `SetTextPalette` applies a theme part-way
-  through `InitVideo`, long before the measured kind is assigned, and `VideoKind` defaults to `vkMono` —
-  gating on that stale value would hide the colour themes from a colour machine and clamp its default to
-  `Dark`. `SetTextPalette` therefore sets a provisional kind from the mode actually chosen (`vkCga` for a
-  colour path), and `InitVideo` refines it after `VerifyBuffer`, re-applying the default only if the theme on
-  screen became unlistable. A latent hazard of the same shape existed under the old `IsMono` gate.
-* **Verified on target across the display classes** (container, using `[dosbox] machine=` — see
-  `docs/harness-dosbox.md`; the section fix makes the container a three-class testbed for the first time):
-  **`machine=hercules` lists `Dark` only — a ONE-entry list — and `machine=cga` lists `Dark`, `Blue`.** The
-  list box sizes itself to the entries either way (measured: box rows 10–12 with the single entry on row 11 in
-  mono; rows 10–13 for two entries on CGA), and five Up/Down presses on the one-entry mono list stay on `Dark`
-  — no blank row, no wrap, no hang. CGA's About reads `[CGA]` and its default is **Blue, not clamped to Dark**
-  — attribute plane measured: body entirely `$11`, no bit-7 byte and no `$01` anywhere in the 4000-byte page.
-  Default (`svga_s3`) lists both themes.
-* **Mono themes verified on the attribute plane, not by eye** `[MEAS 2026-12-03]` (container, `[dosbox]
-  machine=hercules`, reading `0xB000` — the container cannot *render* mono but it can read the bytes the app
-  emits, which is the right instrument for an erase-byte question):
-  **`Light` = `$70` 1830 cells + `$07` 170, no `$77`, no bit-7 byte, no `$01`** — and every one of the 21 body
-  rows is **100% `$70`**, so the paper is continuous: no black to the right of short lines, no black below the
-  document, lit title row, lit scrollbar row. Menu and status rows are all `$07`; the title row is paper with a
-  `$07` filename notch. With the Options flyout open the page is `$70`/`$07`/**`$0F`** — dialogs confirmed to
-  render in bright ink, so all three levels are genuinely in use on one screen. **`Dark` on mono is byte-identical between the pre-change and post-change binaries**
-  (`cmp` of the full 4000-byte page, same file, same `/M` flag) — the erase-byte rewrite provably moves nothing
-  on a shipped theme. On colour, `Blue` remains the default (`$17` text on `$11` erase, status `$30`) and
-  **`Light` does not appear in the list** — `{Dark, Blue}` only.
-  Cost of the third theme: **+56 B EXE, +24 B DGROUP** (`0x9A0A` → `0x9A22`), both arms built fresh in private
-  dirs with identical flags and md5-verified sources.
-* **Every theme carries `dim` AND `dimMono`.** Mono can only dim *inside a bright field* (`$78` = reverse
-  video + fg intensity is the only below-normal level MDA has); on a theme whose dialog field is dark, `$08`
-  there is fg `000` = **non-display = invisible text**, so `dimMono` exists to degrade to normal rather than to
-  invisible. A theme with a dark dialog field must never ship a `dimMono` written for a bright one.
-* **On MDA a bright field requires foreground RGB `000`** — IBM's four-decoding table (`bg 111` + `fg 000` =
-  Reverse Video) and the hardware-tested restatement agree, and its reachable-pair table lists no "bright ink on
-  a bright field" row at all. So **`$70` is paper** (black ink on a lit field — what MS-DOS Edit shows on MDA)
-  and **`$77` is white on BLACK**, not white-on-white as IBM's "any other code" line suggests. (The "`77h`
-  displays as solid green" claim in circulation is from the **3270 PC clone** section of the same notes,
-  not MDA.)
-  **The erase byte is therefore display-class dependent** (`RefreshTheme`): mono takes `$70` for a lit body and
-  `$00` for a dark one, colour keeps `fg := bg`. It cannot be one formula for both, because `bBody` is no rare
-  corner — `RenderTextRows` clears **the whole visible width of every dirty row** to it before painting text over
-  the top, and the tail rows, the title row and the horizontal-scrollbar row are `FillRect(..., 32, bBody)`.
-  **The caveat that must keep being true: no byte can both light the field and refuse to draw ink, so mono's
-  `$70` erase is invisible ONLY because every `bBody` write is a space** (`FillRect`/`ClearShadow` write
-  `Ch := 32` alongside it — verified, never paired with a glyph). That is a weaker guarantee than CGA's
-  `fg = bg`, which is invisible under any glyph: **never pair `bBody` with a character, and never use `$F0` —
-  same field, but it blinks.**
-  **Measured on the mono VM `[MEAS 2026-12-03]`: a lit field has exactly ONE level — `$70` and `$F0`
-  are pixel-identical (`rgb(57,255,96)`, luminance delta `0.0`) — so blink-disable at `3B8h` is neither wanted
-  nor needed: `$70` is already the brightest field the adapter gives.** `MS Edit` also draws a *bright* menu bar
-  with a *dark* filename notch, which needs two chrome surfaces — the theme model has one, so a paper theme
-  inverts the whole chrome row instead.
-* **`InvOf` is what makes a bright-ink theme safe to ship.** Inverting an ink pair moves the ink nibble into the
-  field position, and **bit 7 there is BLINK, not brightness** — so the naive inverse of `$0F` chrome is a
-  blinking `$F0`. `InvOf` masks bit 7 off the promoted nibble, which lands on `$70` (black ink on a lit field):
-  the highlight we actually want. This makes "nothing ever blinks" **structural** rather than table discipline,
-  and it is a no-op for every ink nibble `$07` or below, so no earlier theme moves. Any future surface that
-  wants bright ink must go through `InvOf`, not hand-derive its inverse.
-* **Scrollbars copy EDIT's bar, measured off `EDIT.COM`'s video RAM: the thumb has no glyph.** Track =
-  `$B0` LIGHT SHADING in the surface's normal attr (`aBody`); thumb = **one space carrying the inverse attr**
-  (`iBody`), one row / one column, marking **position** rather than extent — `scroll × (track−1) ÷
-  (total − visible)`, clamped inside the arrows, at the track head when the content fits (as EDIT is on an
-  empty file). No proportional-length thumb and no `G_THUMB` constant. **The scrollbar arrows are EDIT's
-  thin `$18 ↑ $19 ↓ $1A → $1B ←`**; the solid triangle `$10` survives only as `G_PTR`, the Options submenu
-  pointer, which is a different sign ("this opens", not "scroll") and must not be conflated with the arrows.
-  Verified on the attribute plane at head, tail and mid-scroll (Blue: track `$17`, thumb `$71`): cell-for-cell
-  identical to EDIT's bar geometry, arrows and corner cells included.
+
+### Mono display truth — pixel-measured on the mono VM (sole source; do not re-state elsewhere)
+* **Three levels only:** black `rgb(0,0,0)` · **mid green `rgb(11,188,43)`** (L=140) · **bright green
+  `rgb(57,255,96)`** (L=201). Reachable cells: `$07` mid ink on black · **`$0F` bright ink on black** (44%
+  above `$07` — a real second ink level, and one no theme uses yet) · `$70` black ink on the lit field ·
+  `$78` mid ink on the lit field (a 31%-below-field dim, so `AT_DIM` is sound) · `$00`/`$08` black
+  (**non-display = invisible text**).
+* **One lit field, and the background has no intensity bit** (bit 7, where it would live, is BLINK) ⇒
+  **a "dim green field" is unconstructible**, not merely unsupported — dithering cannot rescue it either,
+  because black ink requires that cell's field to be lit and a dithered cell is not lit. **Hierarchy on mono
+  comes from ink level vs field, never from two fields.** `$70` ≡ `$F0` and `$78` ≡ `$F8` (bit 7 buys nothing
+  on a field, and **`$F0` does blink**, observed live — a static capture cannot show it). A lit field needs
+  foreground RGB `000`: `$7F`/`$FF` fields are **BLACK**, and **`$77` is white on BLACK**, not white-on-white.
+* **`$07` and `$70` are at DIFFERENT luminances — measure the pixels, do not read the IBM table.** A `$70`
+  space (menu/status bar) is `rgb(13,193,46)`; a `$07` glyph or solid `█` (body text, scrollbars) is
+  `rgb(3,148,22)` — **body text 23% dimmer than the UI field**, both 100%-coverage cells. IBM's four-decoding
+  table and the `pc-video-adapters` skill both say 2/3 and 2/3, i.e. **equal — the table does not predict our
+  accepted target.** Probe: `tools/vmprobes/attrswatch.pas` → `SWATCH.EXE` (8.3 name required), off a user
+  capture, blink-disabled frame, grid calibrated on the probe's own bands and cross-checked against the `$01`
+  underline landing on scanline 12.
+* **In 80×25 text every adapter shows 16 colours at once.** CGA's are fixed RGBI; EGA picks 16 of 64 hardware
+  colours (`[OA2]`, attribute controller `3C0h`); VGA's palette is redefinable. An EGA-vs-VGA split buys a
+  *redefinable* palette and 43/50-row text, **never more simultaneous colours**.
+
+### Theming — invariants a change must not break (in `dos/markit.pas`; the implementation is the code)
+* Four surfaces `sfBody / sfChrome / sfDialog / sfStatus` + `DimInk`, each an `fg`/`bg` **nibble** pair in
+  `Ink[]`. **`RefreshTheme` is the only code that produces an attribute byte** (`aX` normal, `iX` inverse =
+  selection / focus / frame glyphs / armed caption, `bX` invisible erase); draw code reads the derived bytes
+  and must never compute one. Deriving `bX` is what removes the `AT_BG=$00` black-hole class of bug.
+  **`ApplyTheme` is the only writer of `Ink`/`DimInk`** and must force `FullRedraw` + `ChromeStaticOk := False`
+  **+ `MarkAllDirty`** — a theme change rewrites every attribute byte, so the Shadow mirror is stale too.
 * **Table invariants, both from the attribute layout the four adapters share:** every `bg` nibble stays 0–7 so
-  **bit 7 is never set and nothing blinks** on CGA/EGA/VGA (no blink-disable needed anywhere), and no theme may
-  emit a byte whose **foreground RGB is `001`** — that is the underline case.
-  **⚠ The invariant used to be written as "never emit `$01`", which is too narrow.** On hardware MDA the
-  underline fires on foreground RGB `001` **whatever the background** — `$11`, `$21`, `$71`, `$79` all underline
-  — and it is a coloured glyph on CGA instead, which is the divergence the rule exists to prevent. Testing the
-  whole byte against `$01` would have passed `Blue`, whose derived selection byte is **`$71`** and whose
-  invisible-erase byte is **`$11`**: on mono those underline wherever they paint, including across everything
-  the erase byte clears. `Blue` is already excluded from mono by `onKinds`, so nothing shipped is affected, but
-  this is a second, independent reason it must stay excluded.
-  Re-measured on the current three-theme table: no bit-7 byte and no `fg RGB 001` byte anywhere in the CGA page.
-* **`ApplyTheme` is the only writer of `Ink`/`DimInk`** and must force `FullRedraw` + `ChromeStaticOk := False`
-  **+ `MarkAllDirty`** — a theme change rewrites every attribute byte, so the Shadow mirror is stale too, and
-  without `MarkAllDirty` the document keeps its old colours and only the frame changes.
-* **Verified on target** (container, `/C` and `/M`): `Dark` reproduces the deployed build 24 screen
-  **byte-identically** across the whole 4000-byte video page (chars *and* attributes) — re-proved against a
-  build from `HEAD`, which reproduced 171,822 B exactly. With the per-class default in place, `/C` opens
-  **Blue** (attribute plane measured: `$17` body ink, `$11` blank body cells, `$70` chrome, `$30` status) and
-  `/M` opens **Dark** (`$00/$07/$70` only); no bit-7 byte and no `$01` in either. Esc restores the theme the
-  window was opened with. Gates green: **652/652**, corpus
-  **IDENTICAL** to golden, `undo_test` 109/109, `ls_test` 61/61, `punct_test` OK, comparison warnings 0.
-* **Deployed size (build 25**, nine-theme table, thin arrows): **175,668 B EXE, DGROUP `0x9AA8` = 39,592 B**
-  (25,944 B headroom under the 64 KB segment limit). Re-measure whole — sizes do not add up linearly.
+  **bit 7 is never set and nothing blinks** anywhere, and no theme may emit a byte whose **foreground RGB is
+  `001`** — on hardware MDA that underlines **whatever the background** (`$11`, `$21`, `$71`, `$79` all
+  underline), and on CGA it is a colour instead. Testing the whole byte against `$01` is too narrow: `Blue`'s
+  derived selection byte is `$71` and its erase byte `$11`, both of which pass such a test and would underline
+  all over a mono screen. `Blue` is excluded from mono by `onKinds` anyway; this is a second, independent
+  reason it must stay excluded.
+* **`InvOf` is what makes a bright-ink theme safe to ship.** Inverting an ink pair moves the ink nibble into
+  the field position, where **bit 7 is BLINK, not brightness** — the naive inverse of `$0F` chrome is a
+  blinking `$F0`. `InvOf` masks bit 7 off the promoted nibble, landing on `$70`, and is a no-op for ink
+  nibbles `$07` or below. **Any future surface that wants bright ink goes through `InvOf`, never a
+  hand-derived inverse.**
+* **The erase byte is display-class dependent** (`RefreshTheme`): mono takes `$70` for a lit body, `$00` for a
+  dark one; colour keeps `fg := bg`. One formula cannot serve both, because `bBody` is no rare corner —
+  `RenderTextRows` clears the whole visible width of every dirty row to it before painting over the top, and
+  the tail/title/horizontal-scrollbar rows are `FillRect(..., 32, bBody)`. **Mono's `$70` erase is invisible
+  ONLY because every `bBody` write is a space (`FillRect`/`ClearShadow` write `Ch := 32` alongside it) —
+  never pair `bBody` with a character, and never emit `$F0`:** same field, but it blinks.
+* **Visibility is a per-row `onKinds: set of TVideoKind` keyed by the measured `VideoKind` — NOT a prefix of
+  the table**, so a theme need not be either "everywhere" or "colour-only" (EGA+VGA-only, mono+VGA, are both
+  expressible). Consequences: **`ThemeCount` is a COUNT, not a table bound** (never compare a theme index
+  against it; `High(TThemes)` is the only valid bound); the table is sparse and the list dense, so anything
+  walking the list goes through **`ThemeIndexAt`/`ThemeSlotOf`/`ThemeStep`**, never a raw index; `ApplyTheme`
+  validates with `ThemeVisible`, not a range check; **table order is free** and no consumer may hardcode an
+  index. **A theme never appears on a class it was not designed for** — how `EDIT.COM` does it.
+* **⚠ `VideoKind` must be set before the first `ApplyTheme`.** `SetTextPalette` applies a theme part-way
+  through `InitVideo`, before the measured kind is assigned, and `VideoKind` defaults to `vkMono` — gating on
+  the stale value would hide the colour themes from a colour machine and clamp its default to `Dark`.
+  `SetTextPalette` sets a provisional kind from the mode actually chosen (`vkCga` for a colour path);
+  `InitVideo` refines it after `VerifyBuffer`, re-applying the default only if the theme on screen became
+  unlistable.
+* **`DefaultThemeIndex` is the only caller that may name a theme index**, and asks the table whether `Blue` is
+  listable rather than testing `IsMono`, so the default cannot drift from the sets. **Mono `{Dark, Light}`;
+  CGA/EGA/VGA `{Dark, Blue, Red, Pink, Terminal, Spring, Autumn, Winter}`** — **Dark on mono, Blue on colour**;
+  `Dark` is the only theme on all four classes. The six user-designed themes are field themes setting no bg
+  nibble above `$07`; on MDA a bg nibble is only lit or dark, so each would decode as plain white-on-black and
+  look broken rather than different — and `Winter`'s inverse chrome byte is `$71`, so it carries the underline
+  reason too. **No "gray" theme** (user). The Display window's box sizes from `ThemeCount` then centres.
+* **A theme's `dimMono` is only valid for the field its own chrome sits on.** Mono can dim only *inside* a lit
+  field (`$78` is MDA's only below-normal level); on a black field `$08` there is non-display. So `Light`,
+  whose chrome sits on black at mid ink, has **no dim available**: its `dimMono` is `$07`, deliberately
+  identical to its chrome ink, so disabled menu items read as normal. **Degrading to normal is the correct
+  fallback; degrading to invisible is not.** Never ship a dark-dialog theme a `dimMono` written for a bright
+  one. `dimMono` is read only on a mono display, so it is dead data on colour-only themes — carried so an
+  export cannot lose it.
+* **`Options > Display` is a window, not a flyout** (user's call) — a theme recolours the screen, so it needs
+  the editor behind it as the only honest preview. Focus walks list → OK → Cancel on Tab, ←/→ walk too,
+  **Up/Down move the theme cursor and apply immediately**, and **Esc/Cancel restores the theme the window was
+  opened with**: a saved `orig`, not `ThemeIndex`, which the preview has already overwritten.
 * **Still open:** the table is keyed by `VideoKind` **for visibility only** — every theme's *ink values* are
-  still one CGA-legal set shared by all four classes, so per-`VideoKind` palettes (and the EGA/VGA
-  palette-redefinition work) are unstarted. **`Blue`'s palette was the agent's design**; the user has since
-  made it the colour default, so it stands unless replaced. Theme is **not persisted** (no `.ini`).
-  **Do not assume EGA/VGA give more text colours.** In 80×25 text every adapter shows 16 at once; CGA's 16 are
-  fixed RGBI, EGA picks its 16 from 64 hardware colours (`[OA2]` "16 of 64 colors", attribute controller at
-  `3C0h`) and VGA's palette is redefinable too — so an EGA-vs-VGA split buys a *redefinable* palette and
-  43/50-row text, never more simultaneous colours. WYSIWYG view, find/replace and `Save options` still wait on
-  the `.ini`.
-* **Designing new themes:** `tools/themelab/index.html` is an offline interactive lab that previews the
-  **colour display only** — the MDA decoder, *View as* switch and mono presets were torn out on 2026-12-03;
-  the measured mono facts live in the `SWATCH` bullet above and the git history. It draws the real 80×25
-  window (geometry, glyphs, menu columns and dialog boxes transcribed from `dos/markit.pas` — keep the
-  transcription current when the app's chrome changes) and exports **paste-ready `TThemes` rows**.
-  **`BUILTIN` must mirror `TThemes` ROW FOR ROW, in table order** — the whole-array export is meant to be
-  pasted straight back over `TThemes`, so a row missing in the lab is a row silently DELETED from the app;
-  that is why the lab still carries the mono-only `Light` row and passes every row's `dimMono` through the
-  export untouched even though it neither edits nor previews it. The mirror is verified by **parsing both
-  sides and diffing** (rows, order, values) after any edit to either. `onKinds` round-trips per row and table
-  order is free (no sort). "Copy colours to clipboard" emits the plain-text nibble summary for chat; the
-  library stores rows under `markit-theme-lab-v2` and migrates v1 `needsColor` on read. A design aid, not a
-  build input — no gate covers it; the mirror diff is a scratchpad harness, not CI.
+  still one CGA-legal set shared by all four classes, so **per-`VideoKind` palettes and the EGA/VGA
+  palette-redefinition work are unstarted**. The theme is **not persisted** (no `.ini`); WYSIWYG view,
+  find/replace and `Save options` wait on it. `Blue`'s palette was the agent's design, but the user made it
+  the colour default, so it stands unless replaced.
+* **⚠ `tools/themelab/index.html` `BUILTIN` must mirror `TThemes` ROW FOR ROW, in table order** — the
+  whole-array export is pasted straight back over `TThemes`, so a row missing in the lab is a row silently
+  **DELETED** from the app. Hence the lab still carries the mono-only `Light` row and passes every `dimMono`
+  through the export untouched though it neither edits nor previews it. Verify by **parsing both sides and
+  diffing** (rows, order, values) after any edit to either; `onKinds` round-trips per row. The lab is
+  **colour-only** (the MDA decoder, *View as* switch and mono presets were torn out 2026-12-03), draws the
+  real 80×25 window transcribed from `dos/markit.pas` (keep the transcription current when the chrome
+  changes), and exports paste-ready `TThemes` rows; the library stores them under `markit-theme-lab-v2` and
+  migrates v1 `needsColor` on read. **A design aid, not a build input — no gate covers it.**
 
 ### Deferred — needs a fresh decision before any work
 * **Scrollbars on/off option** (user intent, not yet ordered as work). EDIT shows the right-hand vertical
@@ -617,18 +490,17 @@ the native reference · HTML export byte-compared · mode set and restore · the
   area its own right edge. **The scrollbar-off geometry has never been cell-measured** — measure it first.
 * **T20 export progress** — one pass over a document that already fits conventional RAM, no measured slow
   phase: a progress bar is not justified.
-* **Size levers, measured 2026-12-02** (map-aggregated on the deployed build, 171,822 B / DGROUP 39,016 B);
-  none ordered yet. `RunBench`
-  (the `/B` startup benchmark, dev-only) = **−705 B EXE**. `RealBuf` = **−4,000 B DGROUP**, but the flush diff
-  would then read video memory per cell instead of a RAM mirror — a latency risk, and DGROUP headroom is
-  26,520 B, so it is not needed. **Dead source is not a size lever:** smartlinking already drops 8,840
-  sections, so unreachable code costs 0 B. DGROUP is 42% entity blob (16,480 B, already v3 prefix-compressed
-  at ~7.8 B/entity — the only lever is dropping entities, which stays declined) and 21% the two video buffers.
-  The FPC RTL is 34,813 B of CODE (24%) and is long strings + heap + exception tables, not features; the only
-  lever there is abandoning managed strings, which walks into the T1 fault family. `uses Dos` costs 47 B.
-  Still unmeasured from the old T16 list: fixed buffers for the remaining per-char appends, table-driving
-  `HtmlBlockType`, collapsing repeated set expressions, dynamic→fixed/linked arrays (~1.7 KB, but it changes
-  RAM behaviour, so it is its own decision).
+* **Size levers — none ordered yet.** Figures below are map-aggregated on a single older arm, so treat them as
+  proportions and **re-measure whole before pricing anything**. `RunBench` (the `/B` startup benchmark,
+  dev-only) = **−705 B EXE**. `RealBuf` = **−4,000 B DGROUP**, but the flush diff would then read video memory
+  per cell instead of a RAM mirror — a latency risk, and DGROUP headroom is ~26 KB, so it is not needed.
+  **Dead source is not a size lever:** smartlinking already drops ~8,840 sections, so unreachable code costs
+  0 B. DGROUP is ~42% entity blob (already v3 prefix-compressed at ~7.8 B/entity — the only lever is dropping
+  entities, which stays declined) and ~21% the two video buffers. The FPC RTL is ~24% of CODE and is long
+  strings + heap + exception tables, not features; the only lever there is abandoning managed strings, which
+  walks into the T1 fault family. `uses Dos` costs 47 B. Still unmeasured from the old T16 list: fixed buffers
+  for the remaining per-char appends, table-driving `HtmlBlockType`, collapsing repeated set expressions,
+  dynamic→fixed/linked arrays (~1.7 KB, but it changes RAM behaviour, so it is its own decision).
   **From the mouse work: collapse the ~11 `FillChar`+`Intr($33)` call sites into one helper (est. 0.5–0.9 KB)**
   — **PARKED 2026-12-03 by user order**, to be taken up inside a thorough optimisation pass rather than
   piecemeal. Unmeasured estimate, so it enters that pass as a candidate, not a number.
@@ -662,7 +534,8 @@ O(document bytes) and undo/redo gets no cheaper (inverse edit O(line) with `Line
 **T1 (export death) was an FPC 3.2.x i8086 codegen/RTL regression:** automatic managed-type bookkeeping on
 heap records. `New` + a grow-in-record `array of string` + `Dispose` is clean on FPC 3.0.4, dies on 3.2.2;
 `GetMem` + `FillChar 0` + hand-finalise is clean on both (heap manager rewritten in 3.2.0, same window).
-Fixed by **removing the mechanism** (pooling), never by dodging one instance. **Upstream report open.**
+**The standing design rule: keep the mechanism out** (pooling is what removed it) — dodging one instance is
+not a fix. **Upstream report open.**
 **⛔ SURVIVING IS NOT SAFE here:** the outcome was decided by build/heap **layout**, not data shape — the
 same logical shape died in one build and passed every pass in another, and the fields × records-alive matrix
 was **non-monotonic in both axes**. Record-reshaping re-rolls the dice; only the **link map** distinguishes
@@ -698,8 +571,8 @@ emitted).
 **The trigger is MEDIA, not the drive number** `[MEAS 2026-12-03, real BIOS, DOS 3.30, driven through DOS's own
 36h caller CHKDSK]`: a **valid drive with no diskette** raises **INT 24h** ("Not ready error reading drive B /
 Abort, Retry, Fail?"); a **formatted diskette holding zero files** answers cleanly on both machines
-(DOS 3.30/MDA → `1457664 bytes available`, no prompt; DOS 6.22/VGA likewise), so the old phrase
-"present-but-empty" meant an empty **drive**, not an empty **disk**. **The `msdos-programming` skill is not
+(DOS 3.30/MDA → `1457664 bytes available`, no prompt; DOS 6.22/VGA likewise). **"Empty" must always be
+qualified: an empty *drive* (no media) prompts, an empty *disk* does not.** **The `msdos-programming` skill is not
 contradicted after all** — its `FFFF`-with-no-`INT 24h` return is for an **invalid drive number** (correct and
 multi-sourced: MS-DOS PR 3.3, RBIL, R. Brown's book); a valid drive with no media is a different case, which
 RBIL/PR leave silent. **One thing still unreproduced:** the original app-side failure read **"General Failure
@@ -738,70 +611,44 @@ DNS but no outbound HTTPS** (`curl` → `000`), so `apt` cannot be used: downloa
 `container exec -i … bash -c "cat > /abs/path"`.
 
 ## Harnesses & validation
-- **Container work** (compile, size, link maps, conformance, corpus, guest logic, disk images) →
-  **[docs/harness-dosbox.md](docs/harness-dosbox.md)**. **VM work** (performance, real adapters, BIOS
-  keyboard, pre-deploy validation) → **[docs/harness-86box.md](docs/harness-86box.md)**. Read the doc before
-  the job; **the HARD CONSTRAINTS above always outrank it.**
+- **Container work** (compile, size, link maps, conformance, corpus, guest logic, disk images, mouse/wheel
+  injection) → **[docs/harness-dosbox.md](docs/harness-dosbox.md)**. **VM work** (performance, real
+  adapters, BIOS keyboard, pre-deploy validation) → **[docs/harness-86box.md](docs/harness-86box.md)**. Read
+  the doc before the job; **the HARD CONSTRAINTS above always outrank it.**
 - **Default to the container** for logic; a real VM for machine questions (timing, adapter rendering, BIOS
   input, real memory map) and for validation immediately before a deploy. **Neither** when possible: a native
   Mac `fpc -Cr -Co -Ci` build is the fastest engine check. VM cost: ~30 s to a prompt, ~14 s to launch from
   floppy, and it holds the user's keyboard for the whole burst.
-- **Modifier keys CAN be injected in the container.** `/input/sequence` takes raw press/release events for
-  **106 `KBD_` names** including `KBD_leftshift/leftctrl/leftalt`, and `/root/doskey.py` composes
-  `shift+tab`/`ctrl+c`/`alt+x`. Measured in `dosbox-test` (DOS 3.30) with `tools/vmprobes/keydump.pas`, 21 sent
-  / 20 logged (95%), and 13 Alt sends all HTTP 200 with the app alive throughout:
-  `Shift+Tab` = AL `$00`, scan `$0F`, `f17 $02` · Shift+Up/Dn/Lf/Rt/Home/End = AL `$00`, scan
-  `48/50/4B/4D/47/4F`, `f17 $02` · Ctrl+Z/Y/X/C/V = `$1A/$19/$18/$03/$16`, scan `2C/15/2D/2E/2F`, `f17 $04`
-  · Alt+letter = AL `$00` + letter scan, `f17 $08`. ⇒ **Selection keys, the clipboard/undo bindings and the
-  whole menu contract are container-testable.**
+- **Modifier keys CAN be injected in the container**, so selection keys, the clipboard/undo bindings and the
+  whole menu contract are container-testable; VM-only is re-confirming encodings on a real BIOS. Encodings,
+  delivery checks and the `f17` caveats: *Input* in `docs/harness-dosbox.md`. **Never bind a new key on a
+  post-`Intr()` Ctrl sample without measuring it** — for an extended key carrying a modifier the AFTER sample
+  can lose it (harmless for Ctrl+letter, which AL carries, and for Shift+arrows).
 - **Re-confirmed on a real BIOS `[MEAS 2026-12-03]`** (`tools/vmprobes/keydump.pas`, log written to the floppy
   and read back with mtools — never OCR'd): Tab `AL=$09 sc=$0F` · Shift+Tab `AL=$00 sc=$0F f17=$02` · plain
   arrows/Home/End `sc 4B/4D/48/50/47/4F f17=$00` · `Ctrl+Z/Y/X/C/V` = `1A/19/18/03/16`, scans
   `2C/15/2D/2E/2F` · Alt+letter `AL=$00` + the letter's scan. **Ins and Shift+Ins are indistinguishable**
   (`AL=$00 sc=$53`, `f17=$00` for both) — the BIOS reports no shift for Ins, so a Shift+Ins binding cannot be
-  distinguished from plain Ins by the record alone. **The `f17` flag byte is unreliable from injection, in both
-  directions:** `Ctrl+V` read `f17=$04` on one machine and `$00` on the other, `Alt+F`/`Alt+H` arrived with
-  `f17=$00` twice out of three sends yet `Alt+E` carried `$08`, and `Ctrl+Z` has been seen with `$00` — the
-  `AL`/scan pair is the only dependable half, which is what the app matches on. **`0040:26` is inside the
+  distinguished from plain Ins by the record alone. **The `f17` flag byte is unreliable from injection, in
+  both directions** (`Ctrl+V` read `$04` on one machine and `$00` on the other; `Alt+F`/`Alt+H` arrived with
+  `$00` twice out of three sends yet `Alt+E` carried `$08`; `Ctrl+Z` has been seen with `$00`) — the
+  **`AL`/scan pair is the only dependable half**, which is what the app matches on. **`0040:26` is inside the
   keyboard ring buffer** (`0040:1E..3F`), not a flag byte: `keydump`'s `f26` column merely tracked the last
   word written there, which is why "`0040:26` is unchanged by Ctrl-C" holds.
-- **⚠ Sample `0040:17` at the right moment.** `Ctrl+Ins` reads `$84` *before* `Intr()` and `$02` *after*, and
-  `NextKey` samples **after**, so for an extended key carrying a modifier the AFTER sample can lose it.
-  Harmless for Ctrl+letter (AL carries it) and Shift+arrows (`$02` in all six) — which is exactly why
-  `Shift+Del` and `Shift+Ins` work while `Ctrl+Ins` reaches nothing. **Never bind a new key on a
-  post-`Intr()` Ctrl sample without measuring it.**
-- **Fallback if injection ever does wedge: stuff the keyboard from inside the guest.** Poke `0040:17` for the
-  modifier state and write `(AL,scan)` pairs into the BIOS ring at `0040:1E`, bumping the tail at `0040:1C`
-  — INT 16h then returns exactly the chosen record, with no HTTP, no drops, no wedge.
+- **Injection limits and the guest-side ring-stuffing fallback are in the harness docs** (both of them);
+  `Shift+<arrow>`, `Ctrl+Ins` and `Ctrl-Break` are the three keys this host cannot inject as themselves.
 - **Never call something a hang without a control build in the same boot**, and never believe a 0-byte
   guest-written file: DOSBox flushes guest writes only on a graceful exit (**SIGTERM, never SIGKILL first**).
 - **Never "fix" display attributes to look right in DOSBox** — it does not reproduce adapter rendering and
   doing that has broken real hardware. Display ground truth = a real 86Box VM.
-- **The container is a mouse + wheel testbed** `[MEAS 2026-12-03]`: pointer motion, clicks and wheel
-  deltas reach a guest driver over **both** XTEST and REST `/input/sequence`, measured A/B against a
-  no-injection control in one boot (injected `moved=Y x=104..632 y=24..192 presses=2/0 maxwhl=1` vs
-  control `moved=N x=104..104 y=24..24 presses=0/0`). Driver stack, REST schema and the `CTMOUSE /O` wheel
-  requirement: Mouse section of `docs/harness-dosbox.md`. **An 86Box VM is the opposite case — synthetic
-  pointer events never reach a guest there, even with capture active** `[MEAS 2026-12-03]`, while keystroke
-  injection into the same VM works fine — so on-target mouse behaviour is a **hand test**.
-- **⚠ INT 33h probes destroy what they measure.** `AX=0000` is a **reset** (zeroes counters, recentres,
-  restores the default cursor range); `AX=000C` sets the position; and **`AX=0007`/`AX=0008` are the
-  cursor-range WRITES, not reads** (RBIL `M-330007`/`08`, MS Mouse PR functions 7/8, CTMOUSE `hrange_07`/
-  `vrange_08`) — `tools/vmprobes/mchk7.pas` calls both with `CX=DX=0`, so it clamps the driver cursor to
-  `(0,0)` and can then never see motion, which is exactly the signature it then reports. **Use
-  `tools/vmprobes/mprobe.pas`** (`MPROBE [log] [N]`; `N` mode writes nothing at all). Read-only evidence:
-  `AX=0003` (position / buttons / wheel), `0005`/`0006` (press / release counts), `000B` (mickeys —
-  **unreliable**, reads 0 on MS 9.01 while the position moves), `0011` (wheel capability), `0026` (max
-  coords ⇒ cell size). **Never accept a changed mutable field as evidence of motion unless the probe
-  provably did not write it.**
-- **⚠ Our mono target renders `$07` and `$70` at DIFFERENT luminances — measure the pixels, do not read the
-  IBM table.** Pixel-measured from a user capture of the mono VM (2026-12-02): a space at `$70` (menu bar,
-  status bar, open-menu field) is `rgb(13,193,46)`; a glyph **or a solid `█`** at `$07` (body text, both
-  scrollbars) is `rgb(3,148,22)` — **body text is 23% dimmer than the UI field**. Both samples are
-  100%-coverage cells, so coverage/anti-aliasing cannot explain the gap. IBM's table and the
-  `pc-video-adapters` skill both say normal foreground = 2/3 and reverse background = 2/3, i.e. **equal** —
-  **the table does not predict our accepted target, so do not reason from it.** **Levels beyond `$07`/`$70` in
-  86Box mono are UNMEASURED** → `ATTRSWATCH`, under Batch 9 parked.
+- **The container is a mouse + wheel testbed** (motion, clicks and wheel deltas reach a guest driver over both
+  XTEST and REST `/input/sequence`; driver stack, `CTMOUSE /O`, pointer calibration and the INT 33h
+  read-only probe rules are in its *Mouse* section — including **`AX=0007`/`AX=0008` being cursor-range
+  WRITES**, the trap that manufactured a false "DOSBox implements nothing"). **An 86Box VM is the opposite
+  case — synthetic pointer events never reach a guest there, even with capture active** `[MEAS 2026-12-03]`,
+  while keystroke injection into the same VM works fine — so on-target mouse behaviour is a **hand test**.
+- **Mono attribute behaviour: see *Mono display truth* — it is the sole source.** The headline: our target
+  renders `$07` and `$70` at **different** luminances, so **measure the pixels, do not read the IBM table**.
 - **Never build a floppy image with `mkfs.fat` defaults** — real DOS 3.3 reports "Error in EXE file" while
   every host-side check passes. Blessed geometry and verification standard: dosbox doc.
 - **Build recipe** (DOS + native conformance, all flags): dosbox doc, "Building". Non-negotiables:
