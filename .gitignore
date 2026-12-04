@@ -1,6 +1,9 @@
 # --- macOS ---
 .DS_Store
 
+# --- Main-agent-only project law: never in any clone (subagent stream separation) ---
+rules.md
+
 # --- FPC / build artefacts (all reproducible from source) ---
 *.ppu
 *.o
@@ -21,7 +24,7 @@ tests/undo_test
 
 # --- Emulator disk images: large binaries, not source ---
 # VM disks are user-managed and change outside this repo; the .DSK images are
-# built by the deploy workflow (see rules.md). Re-add deliberately with:
+# built by the deploy workflow (see rules.md — main-agent-only, not in this repo). Re-add deliberately with:
 #   git add -f markit35.DSK
 *.vhd
 *.DSK
