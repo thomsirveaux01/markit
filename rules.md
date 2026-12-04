@@ -183,8 +183,9 @@ separately.
 
 **Everything listed below is NOT done.**
 
-### 0.9 feature bar — the four items the user named for shipping 0.9 on GitHub
-**Feasibility analysis, measured constraints and open questions for all four: [docs/features-0.9.md](docs/features-0.9.md).**
+### 0.9 feature bar — what the user has named for shipping 0.9 on GitHub
+**Feasibility analysis, measured constraints and open questions for F1–F4:
+[docs/features-0.9.md](docs/features-0.9.md).**
 That doc holds the reasoning; this list holds only what is not done. **Work them one at a time.**
 Recommended execution order is **F1 → F4 → F3 → F2**, which is *not* the list order: F1 first because
 it is the structural risk and the others sit on its row map, F4 second because `Tools` must exist
@@ -223,10 +224,17 @@ before F2 can land, F3's scanner before F2 because spellcheck consumes it.
   **Shortcut display is DECIDED too: MS-Edit style — the shortcut letter is shown as a REVERSE-VIDEO
   character inside the label** (**N**ew, Save **A**s), replacing the right-hand shortcut column that
   `DrawPopdown` draws today. Not built.
+* **F5 VIM-style input mode** — requested by the user 2026-12-04, on top of the standard chords, not
+  instead of them. Lives under a new **`Options > Keyboard`** menu, which is also **the likely occasion to
+  build the `.ini` config system** (already a locked decision, still unbuilt: nothing is persisted today).
+  No feasibility analysis yet — `docs/features-0.9.md` covers F1–F4 only, so it needs its own pass before
+  any work. Unresolved on first sight: a modes editor (insert/normal/visual) changes what every existing key
+  does, so it collides with F4's chord table and with the menu hotkeys, and the `Tabs` flyout precedent is
+  the only nested-menu machinery that exists.
 
 ### Open — container-testable, no VM needed
-* **Mouse support — text area, chrome, file browser and prompt dialogs built and container-verified; only the
-  Display window is left.** Built: the INT 33h core (IVT vector judged before any call; `AX=0000` reset, then
+* **Mouse — text area, chrome, file browser, prompt dialogs and the Display window all built and
+  container-verified; the only remainder is the on-target hand test (Batch 9).** Built: the INT 33h core (IVT vector judged before any call; `AX=0000` reset, then
   the pre-reset position restored with `AX=0004`), click, drag-select, double-click **word select**, drag
   auto-scroll at the top/bottom text rows, and **wheel** on both injection paths. Events ride the keyboard
   dispatcher as one synthetic `KEY_MOUSE` record polled **only from `NextKey`'s idle loop**, so typing pays
@@ -238,11 +246,13 @@ before F2 can land, F3's scanner before F2 because spellcheck consumes it.
   **dismisses an open menu outright** (unlike `Esc`) and is consumed; a popdown row commits on the **PRESS**,
   so a drag cannot run it twice; `MousePressTick` resets on every layer entry/exit or a click in one layer
   pairs with a click in another; **there is no timer**, so holding a scrollbar arrow perfectly still does
-  nothing (`ME_DRAG` fires once per motion, so jiggling scrolls).
-  **Remaining:** the **Display window** takes no mouse input — a `KEY_MOUSE` record reaches its
-  `case KeyScan of`, matches no branch and is ignored harmlessly (all three `NextKey` sites audited for this);
-  the wheel does not scroll the browser's lists; the right button is **unclaimed** (EDIT gives it context
-  help); on-target behaviour is a **hand test** — 86Box never receives synthetic pointer events.
+  nothing (`ME_DRAG` fires once per motion, so jiggling scrolls); **every loop that consumes a `KEY_MOUSE`
+  record must drain `MouseWheelAcc`** unless it scrolls with it — the poll re-raises `ME_WHEEL` while the
+  accumulator is non-zero, so a leftover escapes the moment that loop exits and scrolls the text behind it
+  (all three `NextKey` sites: main loop, `AskYesNoCancel`, `ShowDisplayDialog`); the wheel scrolls the
+  **browser list under the pointer** and takes `BFocus` with it, so `Enter` then runs the entry just
+  scrolled to; the right button is **deliberately unclaimed** (EDIT gives it context help, which has no
+  equivalent here) and `AX=0005/0006` count button 0 only, so it cannot leak in as a phantom press.
   **Harness:** `tools/container/absmove.py` (closed-loop absolute mover — `xmouse.py abs` does not move a DOS
   pointer at all and a big relative move is clipped) and `aruns.py` (attribute runs). **The "inverse == bit 7"
   test is blind here** — a `$70` field's inverse is `$07`, so a selected row shows no bit 7; verify selection
@@ -290,6 +300,9 @@ one over; **compare the files, never the image hash** — a DOS-mounted image dr
 because DOS updates FAT/dir records while reading.
 
 **Open VM work:**
+* **On-target mouse hand test** — 86Box never receives synthetic pointer events, so every mouse behaviour
+  (click, drag, double-click, wheel, the Display window, the browser lists) is container-verified only and
+  needs a human at a VM.
 * **Rebuild + re-stage `HWPROBE`** — the binaries on the floppies predate `0859401` (blank `Hz=`, mislabeled
   `BDA_10_kbdlen`). Deferred by user order 2026-12-03.
 * **`Ctrl-Break` is the one input residue still unverified** — no Pause key on this host, so the break

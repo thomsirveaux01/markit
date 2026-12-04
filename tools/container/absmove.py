@@ -9,12 +9,14 @@
 #
 # INVARIANT: PX_COL/PX_ROW must be re-calibrated EVERY BOOT against that telemetry --
 # the X-px-per-cell ratio varies 2x between boots (window scale), see
-# docs/harness-dosbox.md, "CALIBRATE THE POINTER EVERY BOOT".
+# docs/harness-dosbox.md, "CALIBRATE THE POINTER EVERY BOOT". The values below are a
+# STARTING GUESS only: 2026-12-04 measured 100 px = 37 cols / 18 rows on two boots,
+# earlier boots measured exactly half that.
 #
 # Run: python3 /root/absmove.py COL ROW [click]     (1-based screen cells)
 import sys, re, time, urllib.request, subprocess
 TOK = open('/root/.config/dosbox-automation/webserver/api_token').read().strip()
-PX_COL, PX_ROW = 8, 16          # calibrated this boot against the /P telemetry
+PX_COL, PX_ROW = 3, 5          # starting guess -- see the INVARIANT above
 def tel():
     req = urllib.request.Request('http://localhost:8386/api/v1/memory/0xB800/0/160',
                                  headers={'Authorization':'Bearer '+TOK,'Host':'localhost'})
