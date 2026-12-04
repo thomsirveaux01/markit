@@ -184,7 +184,7 @@ separately.
 **Everything listed below is NOT done.**
 
 ### 0.9 feature bar — what the user has named for shipping 0.9 on GitHub
-**Feasibility analysis, measured constraints and open questions for F1–F4:
+**Feasibility analysis, measured constraints and open questions for F1–F4, F6 and F7:
 [docs/features-0.9.md](docs/features-0.9.md).**
 That doc holds the reasoning; this list holds only what is not done. **Work them one at a time.**
 **F1 is done (2026-12-04).** Remaining order: **F4 → F3 → F2** — F4 first because `Tools` must exist
@@ -230,10 +230,25 @@ before F2 can land, F3's scanner before F2 because spellcheck consumes it.
 * **F5 VIM-style input mode** — requested by the user 2026-12-04, on top of the standard chords, not
   instead of them. Lives under a new **`Options > Keyboard`** menu, which is also **the likely occasion to
   build the `.ini` config system** (already a locked decision, still unbuilt: nothing is persisted today).
-  No feasibility analysis yet — `docs/features-0.9.md` covers F1–F4 only, so it needs its own pass before
+  No feasibility analysis yet — `docs/features-0.9.md` does not cover F5, so it needs its own pass before
   any work. Unresolved on first sight: a modes editor (insert/normal/visual) changes what every existing key
   does, so it collides with F4's chord table and with the menu hotkeys, and the `Tabs` flyout precedent is
   the only nested-menu machinery that exists.
+* **F6 Line-endings selector (Edit menu)** — recorded 2026-12-04, **parked (user: don't work on it
+  now)**. The code already preserves the loaded file's dominant ending on save (new docs: LF; no final
+  newline — byte-identical round-trip). The feature adds Typora-style Edit items — `Windows Line
+  Endings (CRLF)` / `Unix Line Endings (LF)` / `Insert Final Newline On Save` — with a **checkmark on
+  the active one**; the popdown renderer has no checked-state support yet (~10-line addition, CP437
+  `$18`). Small: one global, two `ExecuteMenuItem` cases, `MenuIsEnabled` line, Edit `Count` 6 → 10,
+  save-path append. Open: per-document (detection re-wins on each load — recommended) vs global.
+* **F7 Display rows (80×43 / 80×50)** — recorded 2026-12-04, **parked (user: don't work on it
+  now)**. **Live switch (user decision 2026-12-04).** No dedicated mode numbers: normal text mode
+  (3 colour / 7 mono) + ROM 8×8 font via `INT 10h AX=1102h`; rows = scan lines ÷ 8 → **EGA 43,
+  VGA 50** (VGA-43 needs `AH=12h BL=30h` first); MDA/CGA 25-only. Four sources agree (RBIL note
+  [17], Linux `video-vga.c`, dosbench, Ferraro 3rd ed). Cheap here: the 160-byte row stride is
+  unchanged and the bottom rows are already bottom-anchored names — core work is `ROWS` const →
+  `ScreenRows` variable + mode entry/exit around `InitVideo` with fallback to 25. Verify in the
+  container first (DOSBox font path needs a measurement), then EGA/VGA VMs in the final block.
 
 ### Open — container-testable, no VM needed
 * **Mouse — text area, chrome, file browser, prompt dialogs and the Display window all built and

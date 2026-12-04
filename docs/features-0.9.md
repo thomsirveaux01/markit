@@ -1,10 +1,12 @@
 # 0.9 feature plans — feasibility, NOT decisions
 
-Four features the user named as the bar for a 0.9 published on GitHub. This records what is
-**feasible, what it costs, and what is still undecided**. Nothing here is approved work; each item is
-taken up one at a time, and the open questions are resolved with the user before code.
+The features the user named as the bar for a 0.9 published on GitHub. F1–F4 were the original four;
+**F6 and F7 were added 2026-12-04** (F5, the Vim-style mode, is tracked in `rules.md` and gets its
+own feasibility pass before it lands here). This records what is **feasible, what it costs, and what
+is still undecided**. Nothing here is approved work; each item is taken up one at a time, and the
+open questions are resolved with the user before code.
 
-Order of the master to-do entries in `rules.md` is F1..F4; the recommended *execution* order is at
+Order of the master to-do entries in `rules.md` is F1..F7; the recommended *execution* order is at
 the bottom, and it is not the same.
 
 ---
@@ -191,6 +193,73 @@ applying Strong to already-strong text remove it (recommended) or nest? Do these
 
 ---
 
+## F6 — Line-endings selector (Edit menu)
+
+**What the code already does (read from the tree; no decision was ever recorded):** on load it counts
+CRLF vs LF in the file and **preserves the dominant ending** on save (`UseCRLF := (crlf >= lfcount)`);
+new documents default to **LF**; **no final newline** is written — a Save round-trips byte-identical
+(TAB byte and CRLF intact, verified in the Phase 3b test).
+
+**What the feature adds:** Typora's Edit-menu selector — `Windows Line Endings (CRLF)` ·
+`Unix Line Endings (LF)` · `Insert Final Newline On Save` — with a **checkmark** on the active
+setting. Flat checkable items, not a flyout: that is FreeDOS Edit's shape, and it sidesteps the
+flyout generalisation F4 Phase 3 needs for List Indent.
+
+**Cost: small.** One new global (`InsertFinalNL: Boolean`), two `ExecuteMenuItem` cases, one
+`MenuIsEnabled` line, Edit's `Count` 6 → 10, and a save-path append (one EOL of the active kind after
+the last line when the flag is set). The one genuinely new piece is **checkmark draw support**: the
+popdown renderer has no per-item "checked" state — add a predicate plus a CP437 `$18` glyph in the
+left margin (~10 lines in the item-draw loop).
+
+**Semantics (recommended, pending user):** per-document, Typora's way — loading a file re-detects and
+the checkmark follows the file; picking the other ending flips it for the current document only.
+`Insert Final Newline` defaults **off** (keeps the byte-identical round-trip). Nothing persists until
+the F5 `.ini` work.
+
+**Open:** per-document vs global (a global pick that survives across loads until changed).
+
+---
+
+## F7 — Display rows: 80×43 and 80×50
+
+**The hardware fact (four sources agree):** there are **no dedicated mode numbers** for 43/50-line
+text. The standard mechanism is the normal text mode (3 colour / 7 mono) followed by loading the ROM's
+**8×8 font** — `INT 10h AX=1102h` (BL=0) — after which rows = scan lines ÷ 8: **EGA (350) → 80×43,
+VGA (400) → 80×50**. For 80×43 on a VGA, first tell it to use 350 scan lines (`AH=12h BL=30h`).
+**MDA and CGA cannot do it** — their fonts are fixed in ROM (no font-swapping mechanism), so they
+stay 80×25. Availability: MDA 25 · CGA 25 · EGA 25/43 · VGA 25/43/50, on both the colour and mono
+paths. Sources: RBIL Table 00010 note [17] (via the `pc-video-adapters` skill), the Linux kernel's
+`arch/x86/boot/video-vga.c` (the same sequence, plus `AH=12h BL=20h`/`BL=34h` housekeeping and an
+explicit cursor shape), dosbench's INT 10h AH=11h guide, and Ferraro, *Programmer's Guide to the EGA,
+VGA and Super VGA Cards* 3rd ed, Table 2.3.
+
+**Why it is cheap for this app specifically (two lucky properties):**
+1. **The 160-byte row stride is unchanged.** 80×25 is 25 rows × 160 B; 80×50 is 50 rows × 160 B. The
+   `row×160 + col×2` cell arithmetic is byte-identical; only the row count changes. The F1 row map is
+   line-based and is untouched.
+2. **The layout is already bottom-anchored by name** — `EDIT_BOTTOM=23`, `HSCROLL_ROW=24`,
+   `STATUS_ROW=25` are all "from the bottom." Making `ROWS` a runtime variable and deriving those
+   three from it is the core of the work; the text area gets taller, the vertical scrollbar stretches,
+   and the rest falls out.
+
+**What has to be built:**
+1. `ROWS` const → `ScreenRows` variable (25/43/50); `RowDirty` sized to the max (50); bottom rows
+   derived.
+2. Mode entry in `InitVideo` after the existing adapter detection: if the chosen row count exceeds
+   the adapter's capability, fall back to 25. Colour: mode 3 + `AX=1102h` (VGA-43 adds `AH=12h
+   BL=30h` first); mono: mode 7 + the same. Cursor shape set for the 8×8 cell (Linux uses scan lines
+   6–7). Exit restores the original mode — the machinery already exists.
+3. **Live switch (user decision 2026-12-04):** an Options entry — *Screen Rows: 25 / 43 / 50* — with
+   unavailable entries dimmed per adapter; switching re-sets the mode and does a full redraw.
+4. Verify in the container first (DOSBox implements the EGA/VGA font path, but it needs a
+   measurement), then the EGA and VGA VMs in the final VM block.
+
+**Open:** where the entry lives — the Display window (which the user has reserved for "other features
+later") or its own Options item. Whether 43 is worth shipping at all, or 50-only on VGA (43 is the
+*only* extra on EGA, so keeping it seems right).
+
+---
+
 ## Recommended execution order (differs from the list order)
 
 1. **F1 wrap** — highest structural risk and everything else sits on the row map; do the risky
@@ -201,3 +270,7 @@ applying Strong to already-strong text remove it (recommended) or nest? Do these
 4. **F2 spellcheck** — consumes the F3 scanner; also the item with the most undecided detail.
 
 Each is phased so it can ship partially. None is blocked.
+
+**F6 and F7 are recorded but NOT scheduled** — the user parked both on 2026-12-04 ("don't work on
+them now"). F6 is small and independent of everything above. F7 is independent of F2–F5 and only
+shares layout constants with the (done) F1 row map, so it can slot in whenever the user says so.
