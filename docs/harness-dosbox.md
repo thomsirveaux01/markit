@@ -158,7 +158,11 @@ shutdown procedure is in `rules.md`.
   encodings on a real BIOS. ⚠ `Ctrl+Ins` read `f17 $84` *before* `Intr()` and `$02` *after*, so an extended
   key that carries a modifier can lose it if sampled after — keep `Ctrl+Ins`/`Shift+Del` as secondary
   aliases. Fallback if injection ever does fail: poke `0040:17` and write `(AL,scan)` pairs into the BIOS
-  ring at `0040:1E`, bumping the tail at `0040:1C`.
+  ring at `0040:1E`, bumping the tail at `0040:1C`. **⚠ `[MEAS 2026-12-04]` this fallback is NOT usable in
+  the container for MARKIT:** a direct ring write desyncs DOSBox's keyboard state and MARKIT replays
+  buffered keys into a runaway (rock-stable when the ring is left alone), and it reads a stuffed entry as
+  `[char,scan]`, not `[scan,char]`. Ring-stuffing is a VM-only technique here; `Shift+<arrow>` is a VM-block
+  hand test.
 - **`ks.py` "DELIVERED" does NOT mean the key did anything.** The check is the BIOS keyboard-buffer
   head/tail, so it proves only that a scan code entered the buffer and left it — not that the app acted.
   Measured in EDIT: `f2`, and `f10` followed by `enter`, each reported `DELIVERED (head 20->22, tail 22)`

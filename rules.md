@@ -257,15 +257,11 @@ before F2 can land, F3's scanner before F2 because spellcheck consumes it.
   pointer at all and a big relative move is clipped) and `aruns.py` (attribute runs). **The "inverse == bit 7"
   test is blind here** — a `$70` field's inverse is `$07`, so a selected row shows no bit 7; verify selection
   by the before/after differential on the same row.
-* **`Shift+<arrow>` selection cannot be verified by injection here:** Shift+arrows arrive **byte-identical to
-  the plain arrow** (`AL=$00`, scans `4B/4D/48/50`, `f17=$00`) in every sample on both VMs and both DOS
-  versions, while Shift+F1 (`sc=$54, f17=$02`) and Shift+A (`AL=$41, f17=$02`) prove the modifier and the flag
-  byte ARE delivered. An in-guest selection test therefore cannot distinguish "the app ignored Shift" from
-  "the injection lost Shift". **Stuff the ring instead** (`0040:17` + `(AL,scan)` at `0040:1E`, bump the tail
-  at `0040:1C`) — INT 16h returns exactly the chosen record, no HTTP, no drops, no wedge.
-* **An `Esc` right after a disabled menu item is swallowed** — once "Not available yet" has been shown, the
-  first `Esc` does nothing and a second is needed to back out. Reported from a hand session; not yet
-  reproduced or root-caused.
+* **`Shift+<arrow>` selection is a VM-block hand test, not container-verifiable** `[MEAS 2026-12-04]`:
+  injection delivers Shift+arrows byte-identical to the plain arrow (`f17=$00`), and ring-stuffing does not
+  work in the container either — a direct write to the `0040:1E` ring desyncs DOSBox's keyboard state and
+  MARKIT replays buffered keys into a runaway (rock-stable when the ring is left alone). Also: MARKIT's
+  direct `INT 16h` reads a stuffed entry as `[char,scan]`, not `[scan,char]`. → Batch 9.
 * **Reconcile with the GFM engine work** — a separate agent is adding GFM support in another checkout; its
   changes and this repo's have to be merged when it finishes.
 
@@ -296,6 +292,9 @@ because DOS updates FAT/dir records while reading.
 * **On-target mouse hand test** — 86Box never receives synthetic pointer events, so every mouse behaviour
   (click, drag, double-click, wheel, the Display window, the browser lists) is container-verified only and
   needs a human at a VM.
+* **`Shift+<arrow>` selection hand test** — container-unverifiable (injection loses the shift; ring-stuffing
+  runaways, see the container note above). On a VM: type a line, Shift+arrow, confirm the span shades `iBody`
+  and a plain arrow drops it.
 * **Rebuild + re-stage `HWPROBE`** — the binaries on the floppies predate `0859401` (blank `Hz=`, mislabeled
   `BDA_10_kbdlen`). Deferred by user order 2026-12-03.
 * **`Ctrl-Break` is the one input residue still unverified** — no Pause key on this host, so the break
