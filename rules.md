@@ -209,15 +209,21 @@ before F2 can land, F3's scanner before F2 because spellcheck consumes it.
   item tables in place, **MS-Edit in-label accelerator display** (the accelerator letter is a
   reverse-video character inside the label, replacing the old right-hand shortcut column — chords are
   keyboard-only and never printed, as in EDIT.COM), **Ctrl+S → Save**, and View/Tools are single
-  disabled placeholder items (View: *Source Code View*, Tools: *Spell Check*). Every new Paragraph/
-  Format item is present but **dimmed ("Not available yet")** until its own phase enables it.
-  **User decisions (2026-12-04):** Paragraph gets **no Ctrl chords** (Alt accelerators only, for nav);
-  Format chords are **Strong Ctrl+B · Emphasis Ctrl+I · Hyperlink Ctrl+K**. Menu layouts are locked to
+  disabled placeholder items (View: *Source Code View*, Tools: *Spell Check*). Every new Paragraph
+  item is present but **dimmed ("Not available yet")** until Phase 3 enables it.
+  **User decisions (2026-12-04):** Paragraph gets **no shortcuts at all** — no Ctrl chords and no Alt
+  accelerators (the whole menu is `MenuHot` `#0`); Format chords are **Strong Ctrl+B · Emphasis Ctrl+I ·
+  Hyperlink Ctrl+K**. Menu layouts are locked to
   the user's lists (Paragraph: H1-6, Incr/Decr Heading, Paragraph, ─, Quote, ─, Ordered/Unordered/Task
   List, List Indent [flyout], ─, Horizontal Line; Format: Strong, Emphasis, Strikethrough, Code, ─,
-  Hyperlink, Insert Image, ─, Clear Format). **Ctrl+I collides with Tab** (both AL `$09`) —
-  disambiguate by scan code (Tab `$0F`, I `$15`), which the app already reads. **Remaining: Phase 2**
-  Format ops + chords (enable the Format items) · **Phase 3** Paragraph ops + the List Indent flyout
+  Hyperlink, Insert Image, ─, Clear Format). **Ctrl+I collides with Tab** (both AL `$09` — Webster's DOS
+  Guide App C: I's Ctrl column is `09`, Tab's ASCII is `09`) — disambiguate by scan code (Tab `$0F`,
+  I `$17`, corroborated by the app's own `LetterFromScan`), which the app already reads.
+  **Phase 2 (Format ops + chords) is BUILT and container-verified (2026-12-04):** all seven ops, one
+  undo-tape patch each; an inline op unwraps a span already bracketed on both sides, otherwise wraps
+  (the caret's word with no selection, an empty marker pair with no word), and the wrapped content is
+  re-selected so a second press unwraps; Clear Format strips links to text, images to alt, and drops
+  `*`/`~`/backtick only at a word boundary. **Remaining: Phase 3** Paragraph ops + the List Indent flyout
   (the flyout machinery is still Tabs-only and must be generalised) · **Phase 4** container verification
   battery. `Ctrl+<letter>` chords are safe (AL carries the modifier); avoid backtick/punctuation chords.
   A popdown holds ~22 items (Paragraph is 18, fits).

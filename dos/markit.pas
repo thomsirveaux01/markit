@@ -421,14 +421,15 @@ const
      'About this program');
   { Accelerators (the MS-Edit highlighted letter) are scoped to their own menu, so
     File's 'X' (Exit) and Edit's 'X' (Cut) coexist -- only the menu LETTERS are global.
-    #0 = no accelerator; the label then draws with no highlighted letter. }
+    #0 = no accelerator; the label then draws with no highlighted letter. The Paragraph
+    menu carries no accelerators at all (user, 2026-12-04: no shortcuts there). }
   MenuHot: array[0..47] of Char =
     ('N','O','S','A', #0,'E', #0,'X',
      'U','R', #0,'X','C','V',
-     #0,#0,#0,#0,#0,#0, #0,#0,'P', #0,
-     'Q', #0,
-     'O','U','T','I', #0,
-     'H',
+     #0,#0,#0,#0,#0,#0, #0,#0,#0, #0,
+     #0, #0,
+     #0,#0,#0,#0, #0,
+     #0,
      'S','E','T','C', #0,
      'H','I', #0,'F',
      #0,
@@ -3030,6 +3031,245 @@ begin
   StatusMsg := 'Pasted';
 end;
 
+{ ---- Format menu: inline Markdown transforms (F4 Phase 2) ------------------
+  Every op is ONE patch on the undo tape (SplicePatch + TapeRecord), so a single
+  Ctrl+Z reverts it. Inline ops TOGGLE: a span already bracketed by the marker on
+  both sides is unwrapped, otherwise it is wrapped. With no selection the caret's
+  word is the span; with no word, an empty marker pair drops at the caret. A
+  multi-line selection is wrapped whole (one patch, no toggle detection). }
+
+{ Byte bounds of the word under the caret on CurLine; lo = hi = CurCol when the
+  caret is not on a word (punctuation or whitespace), matching SelectWordAtCaret. }
+procedure WordSpanAtCaret(out lo, hi: Integer);
+var line: string; s, e, p: Integer;
+begin
+  lo := CurCol; hi := CurCol;
+  line := Lines[CurLine];
+  if Length(line) = 0 then Exit;
+  s := CurCol + 1;
+  if s > Length(line) then s := Length(line);
+  while (s > 1) and IsCont(Ord(line[s])) do Dec(s);
+  if not WordChar(Ord(line[s])) then Exit;
+  while (s > 1) do
+  begin
+    p := s - 1;
+    while (p > 1) and IsCont(Ord(line[p])) do Dec(p);
+    if not WordChar(Ord(line[p])) then Break;
+    s := p;
+  end;
+  e := s;
+  while (e < Length(line)) and WordChar(Ord(line[e+1])) do Inc(e);
+  lo := s - 1;
+  hi := e;
+end;
+
+{ Toggle a marker pair (**, *, ~~, `) around the current span. The pre/post marker
+  test is what makes it a toggle: a span already bracketed by the marker on both
+  sides is unwrapped, not double-wrapped. Byte offsets are 0-based; Copy is 1-based. }
+procedure ToggleInlineMarker(const marker: string);
+var loLine, loCol, hiLine, hiCol, l, c, ml: Integer;
+    line, rm, ins: string;
+    pre, post: Boolean;
+    wasMod: Boolean;
+begin
+  if SelHasSpan then
+    SelNorm(loLine, loCol, hiLine, hiCol)
+  else
+  begin
+    loLine := CurLine; hiLine := CurLine;
+    WordSpanAtCaret(loCol, hiCol);
+  end;
+  wasMod := Modified;
+  if loLine <> hiLine then
+  begin
+    { multi-line span: wrap the whole thing, one patch, no toggle detection }
+    rm  := SpanText(Lines, loLine, loCol, hiLine, hiCol);
+    ins := marker + rm + marker;
+    if not SplicePatch(Lines, loLine, loCol, rm, ins, l, c) then Exit;
+    TapeRecord(loLine, loCol, rm, ins, wasMod);
+    CurLine := l; CurCol := c;
+    Modified := True; SyncAfterPatch;
+    Exit;
+  end;
+  ml := Length(marker);
+  line := Lines[loLine];
+  pre  := (loCol >= ml) and (Copy(line, loCol - ml + 1, ml) = marker);
+  post := (hiCol + ml <= Length(line)) and (Copy(line, hiCol + 1, ml) = marker);
+  if pre and post then
+  begin
+    { unwrap: drop BOTH bracketing markers, keep the content. The removed span is
+      [loCol-ml, hiCol+ml) -- opening marker, content, closing marker. }
+    rm  := Copy(line, loCol - ml + 1, (hiCol + ml) - (loCol - ml));
+    ins := Copy(line, loCol + 1, hiCol - loCol);
+    if not SplicePatch(Lines, loLine, loCol - ml, rm, ins, l, c) then Exit;
+    TapeRecord(loLine, loCol - ml, rm, ins, wasMod);
+    CurLine := l; CurCol := loCol - ml;
+    Modified := True;
+    SyncAfterPatch;
+    Exit;
+  end;
+  { wrap: marker + content + marker; an empty span drops an empty pair }
+  rm  := Copy(line, loCol + 1, hiCol - loCol);
+  ins := marker + rm + marker;
+  if not SplicePatch(Lines, loLine, loCol, rm, ins, l, c) then Exit;
+  TapeRecord(loLine, loCol, rm, ins, wasMod);
+  CurLine := l;
+  Modified := True;
+  SyncAfterPatch;
+  { Re-select the content so a second press unwraps (the common toggle flow);
+    SyncAfterPatch cleared the selection, so re-arm it here. An empty pair just
+    puts the caret between the markers. }
+  if rm <> '' then
+  begin
+    SelOn := True;
+    SelLine := loLine; SelCol := loCol + ml;
+    CurLine := loLine; CurCol := hiCol + ml;
+    SelRepaint;
+  end
+  else
+    CurCol := loCol + ml;
+end;
+
+procedure DoStrong;   begin ToggleInlineMarker('**'); end;
+procedure DoEmphasis; begin ToggleInlineMarker('*');  end;
+procedure DoStrike;   begin ToggleInlineMarker('~~'); end;
+procedure DoCode;     begin ToggleInlineMarker('`');  end;
+
+{ Hyperlink: wrap the span as [text](url); with no selection drop an empty link.
+  The caret lands where the URL (or the link text) goes, so the next key types it. }
+procedure DoHyperlink;
+var loLine, loCol, hiLine, hiCol, l, c: Integer;
+    rm, ins, txt: string;
+    wasMod: Boolean;
+begin
+  wasMod := Modified;
+  if SelHasSpan and (SelLine = CurLine) then
+  begin
+    SelNorm(loLine, loCol, hiLine, hiCol);
+    txt := SpanText(Lines, loLine, loCol, hiLine, hiCol);
+    rm  := txt;
+    ins := '[' + txt + '](url)';
+    if not SplicePatch(Lines, loLine, loCol, rm, ins, l, c) then Exit;
+    TapeRecord(loLine, loCol, rm, ins, wasMod);
+    CurLine := l;
+    CurCol  := loCol + 1 + Length(txt) + 1;   { just after the '(' }
+  end
+  else
+  begin
+    ins := '[](url)';
+    if not SplicePatch(Lines, CurLine, CurCol, '', ins, l, c) then Exit;
+    TapeRecord(CurLine, CurCol, '', ins, wasMod);
+    CurLine := l;
+    CurCol  := CurCol + 1;                     { between the empty [ ] }
+  end;
+  Modified := True;
+  SyncAfterPatch;
+  StatusMsg := 'Hyperlink';
+end;
+
+{ Insert Image: drop the ![alt](url) tag at the caret. Images are not a DOS
+  concern -- this is just the source text the user asked for. }
+procedure DoInsertImage;
+var l, c: Integer;
+    ins: string;
+    wasMod: Boolean;
+begin
+  ins := '![alt](url)';
+  wasMod := Modified;
+  if SelHasSpan then
+  begin
+    if not EditSelection(ins) then Exit;
+    StatusMsg := 'Image';
+    Exit;
+  end;
+  if not SplicePatch(Lines, CurLine, CurCol, '', ins, l, c) then Exit;
+  TapeRecord(CurLine, CurCol, '', ins, wasMod);
+  CurLine := l; CurCol := c;
+  Modified := True;
+  SyncAfterPatch;
+  StatusMsg := 'Image';
+end;
+
+{ Clear Format: strip inline markup. [text](url) -> text, ![alt](url) -> alt, and a
+  * / ~ / backtick is dropped only at a word boundary (a marker with word characters
+  on BOTH sides, as in a*b, is part of a word and is left alone). }
+function StripInline(const s: string): string;
+var i, j, k, n: Integer;
+    ch: Char;
+begin
+  Result := '';
+  n := Length(s);
+  i := 1;
+  while i <= n do
+  begin
+    ch := s[i];
+    if (ch = '!') and (i + 1 <= n) and (s[i+1] = '[') then
+    begin
+      j := i + 2;
+      while (j <= n) and (s[j] <> ']') do Inc(j);
+      if (j <= n) and (j + 1 <= n) and (s[j] = ']') and (s[j+1] = '(') then
+      begin
+        Result := Result + Copy(s, i + 2, j - i - 2);   { the alt text }
+        k := j + 2;
+        while (k <= n) and (s[k] <> ')') do Inc(k);
+        i := k + 1;
+        Continue;
+      end;
+    end
+    else if ch = '[' then
+    begin
+      j := i + 1;
+      while (j <= n) and (s[j] <> ']') do Inc(j);
+      if (j <= n) and (j + 1 <= n) and (s[j] = ']') and (s[j+1] = '(') then
+      begin
+        Result := Result + Copy(s, i + 1, j - i - 1);   { the link text }
+        k := j + 2;
+        while (k <= n) and (s[k] <> ')') do Inc(k);
+        i := k + 1;
+        Continue;
+      end;
+    end
+    else if (ch = '*') or (ch = '~') or (ch = '`') then
+      if ((i = 1) or not WordChar(Ord(s[i-1]))) and
+         ((i = n) or not WordChar(Ord(s[i+1]))) then
+      begin
+        Inc(i);   { a boundary marker: drop it }
+        Continue;
+      end;
+    Result := Result + ch;
+    Inc(i);
+  end;
+end;
+
+{ Clear the span's inline markup. With a selection, that span; otherwise the whole
+  current line. A no-op (nothing to strip) records nothing and says so. }
+procedure DoClearFormat;
+var loLine, loCol, hiLine, hiCol, l, c: Integer;
+    rm, ins: string;
+    wasMod: Boolean;
+begin
+  if SelHasSpan then
+    SelNorm(loLine, loCol, hiLine, hiCol)
+  else
+  begin
+    loLine := CurLine; hiLine := CurLine;
+    loCol := 0; hiCol := Length(Lines[CurLine]);
+  end;
+  wasMod := Modified;
+  if loLine <> hiLine then
+    rm := SpanText(Lines, loLine, loCol, hiLine, hiCol)
+  else
+    rm := Copy(Lines[loLine], loCol + 1, hiCol - loCol);
+  ins := StripInline(rm);
+  if ins = rm then begin StatusMsg := 'Nothing to clear'; Exit; end;
+  if not SplicePatch(Lines, loLine, loCol, rm, ins, l, c) then Exit;
+  TapeRecord(loLine, loCol, rm, ins, wasMod);
+  CurLine := l; CurCol := c;
+  Modified := True;
+  SyncAfterPatch;
+  StatusMsg := 'Format cleared';
+end;
+
 procedure UpdateScroll;
 var visH, visW, curV, hsV, rowIdx, colInRow: Integer;
   line: string;
@@ -4261,11 +4501,11 @@ begin
   if MenuIsDivider(sel, idx) then Exit(False);
   if sel <> MENU_EDIT then
   begin
-    { F4 Phase 1: the new menus are present but their commands are not built yet, so
-      every item reads "Not available yet" until its own phase enables it. View and
-      Tools are standing placeholders (View for a source view, Tools for F2 spellcheck). }
+    { F4: View and Tools are standing placeholders (View for a source view, Tools for
+      F2 spellcheck). Paragraph's commands land in Phase 3, so it stays dimmed until
+      then; Format is live as of Phase 2. }
     if (sel = MENU_VIEW) or (sel = MENU_TOOLS) then Exit(False);
-    if (sel = MENU_PARAGRAPH) or (sel = MENU_FORMAT) then Exit(False);
+    if sel = MENU_PARAGRAPH then Exit(False);
     Exit(True);
   end;
   case idx of
@@ -5746,6 +5986,19 @@ begin
       5: DoPaste;
     end;
   end
+  else if MenuSel = MENU_FORMAT then
+  begin
+    { 4 and 7 are the rules; each op is one undo-tape patch. }
+    case MenuItem of
+      0: DoStrong;
+      1: DoEmphasis;
+      2: DoStrike;
+      3: DoCode;
+      5: DoHyperlink;
+      6: DoInsertImage;
+      8: DoClearFormat;
+    end;
+  end
   else if MenuSel = MENU_OPTIONS then
   begin
     { Display is 0 and opens its own window; Tabs is 1, the flyout, and was
@@ -6151,6 +6404,10 @@ begin
       #$16: DoPaste;
       { Ctrl+S (0x13) is Save; distinct from Enter (0x0D) -- both plain control bytes. }
       #$13: DoSave;
+      { Format chords (F4 Phase 2): Ctrl+B and Ctrl+K are plain control bytes, free of
+        any other binding. }
+      #$02: DoStrong;
+      #$0B: DoHyperlink;
       { Esc must never quit the editor (exit is File|Exit -> HandleEsc); here its only
         job is to drop the selection. }
       #$1B: SelClear;
@@ -6158,8 +6415,11 @@ begin
            begin SelClear; InsertNewline; end;
       #8:  if not EditSelection('') then
            begin SelClear; DoBackspace; end;
-      #9:  if not EditSelection(#9) then
-           begin SelClear; InsertChar(#9); end;  { real TAB byte: renderer expands, Backspace deletes }
+      { Tab and Ctrl+I share AL $09 (Webster's DOS Guide App C); the scan code splits
+        them: Tab is $0F, I is $17 (the app's own LetterFromScan agrees). }
+      #9:  if KeyScan = $17 then DoEmphasis
+           else if not EditSelection(#9) then
+                 begin SelClear; InsertChar(#9); end;  { real TAB byte: renderer expands }
     else
       if (KeyCh >= #32) and (KeyCh <> #127) then
       begin
