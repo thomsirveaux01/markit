@@ -209,12 +209,6 @@ feel questions need a VM.
   device — and wheel events produce nothing (`maxwhl=0`). With `/O`: `CX=1` and both injection paths
   produce real deltas. `CTMOUSE` is GPL-2.0: the published `WHEELAPI.TXT` is the interface contract, no
   code is copied (clean-room, same rule as FreeDOS EDIT).
-- **⚠⚠ `disks/CTMOUSE.DSK` holds CuteMouse v1.9, which is NOT the wheel driver.** v1.9 answers
-  `CTMOUSE /O` with **`Error: Invalid option`** and loads nothing, so every wheel injection then does
-  nothing and it looks like an app bug. The **2.1b4** binary is the one with `/O` (`/root/ctmouse.exe`,
-  5,829 B, banner *CuteMouse v2.1 beta4 [FreeDOS]*, installs as *PS/2 port (wheel present)*); the v1.9 on
-  the DSK is 4,848 B. **Always read CTMOUSE's banner off the guest screen before believing a wheel
-  result** `[MEAS 2026-12-03]`.
 - **REST `/input/sequence` mouse events work** (`tools/container/rmouse.py` → `/root/rmouse.py`,
   `move|click|wheel`). Schema is in `/openapi.json`: `{"events":[…]}` of
   `{"type":"mouse_move","x_rel":N,"y_rel":N}` — **relative only, there is no absolute positioning** —
