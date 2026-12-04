@@ -5,6 +5,14 @@ program markit;
 { Time to Mark It! - DOS TUI front-end (clean-room, MIT): direct-video shadow-buffer
   renderer, EDIT-style chrome, HTML export via unit cmark. ASCII source; CP437 glyphs are #$xx. }
 {$mode objfpc}{$H+}
+{ HUGECODE: the i8086 linker caps ONE pascal module's code at 64 KB even in the
+  LARGE model (fpc-dos skill, FPCWIKI DOS). This program is over that, so each
+  procedure gets its own segment instead. Cost: every intra-unit call takes a
+  segment switch. Measured 2026-12-04 in the container (`/P /B`, normalised by the
+  CPU baseline): NO measurable regression -- per-keystroke render sits at the ~0.1 ms
+  container floor with and without it. The 8088-floor number is confirmed in the VM
+  block before 0.9. }
+{$HUGECODE on}
 
 uses Dos, cmark, cmarkutil, undotape;
 
@@ -3270,6 +3278,465 @@ begin
   StatusMsg := 'Format cleared';
 end;
 
+{ ---------------------------------------------------------------------------
+  Paragraph menu: block-level Markdown transforms (F4 Phase 3).
+
+  Unlike the inline Format ops these act on WHOLE lines: the lines the
+  selection spans (a selection touching a line takes that line whole), or the
+  caret's line with no selection. Each op is ONE patch on the undo tape, so a
+  single Ctrl+Z reverts it. The toggles (quote, lists, task) are decided for
+  the WHOLE span: every line already carrying the marker -> remove it from all;
+  otherwise -> add it to all (a mixed span converges in two presses).
+  Heading N SETS rather than toggles: every line in the span becomes level N,
+  and 'Paragraph' is the explicit removal op (the Word model).
+--------------------------------------------------------------------------- }
+
+{ The lines an op acts on: the selection's line span, or the caret's line. }
+procedure ParaRange(out loLine, hiLine: Integer);
+var loCol, hiCol: Integer;
+begin
+  if SelHasSpan then
+  begin
+    SelNorm(loLine, loCol, hiLine, hiCol);
+    { Columns are 0-based (0 = line start). A selection that ends at the START of a
+      line selects nothing on that line, so the op must not reach it -- otherwise
+      selecting to the top of line N and applying a list/heading would rewrite N. };
+    if (hiLine > loLine) and (hiCol = 0) then Dec(hiLine);
+  end
+  else
+  begin
+    loLine := CurLine;
+    hiLine := CurLine;
+  end;
+end;
+
+{ Rewrite every line in [loLine..hiLine] as `ins` (#10-joined, same line count)
+  in ONE undo patch. False (and nothing recorded) when nothing changed. }
+function PatchLineSpan(loLine, hiLine: Integer; const ins: string): Boolean;
+var rm: string;
+    l, c: Integer;
+    wasMod: Boolean;
+begin
+  Result := False;
+  rm := SpanText(Lines, loLine, 0, hiLine, Length(Lines[hiLine]));
+  if rm = ins then Exit;
+  wasMod := Modified;
+  if not SplicePatch(Lines, loLine, 0, rm, ins, l, c) then Exit;
+  TapeRecord(loLine, 0, rm, ins, wasMod);
+  CurLine := l;
+  CurCol := c;
+  Modified := True;
+  SyncAfterPatch;
+  Result := True;
+end;
+
+{ 0 = not a heading; 1..6 = the level. CommonMark: up to six '#' at the line
+  start followed by a space or end of line -- '#foo' is not a heading. }
+function LineHeadingLevel(const s: string): Integer;
+var i: Integer;
+begin
+  Result := 0;
+  i := 1;
+  while (i <= Length(s)) and (s[i] = '#') do Inc(i);
+  if (i > 1) and (i <= 6) and ((i > Length(s)) or (s[i] = ' ')) then
+    Result := i - 1;
+end;
+
+{ The line without its heading prefix; a non-heading line comes back unchanged,
+  an empty heading ('##') comes back empty. }
+function StripHeadingPrefix(const s: string): string;
+var lvl: Integer;
+begin
+  lvl := LineHeadingLevel(s);
+  if lvl = 0 then
+    Result := s
+  else if (Length(s) > lvl) and (s[lvl+1] = ' ') then
+    Result := Copy(s, lvl + 2, Length(s) - lvl - 1)
+  else
+    Result := '';
+end;
+
+{ Set the line to heading level N: swap the prefix on a line at another level,
+  gain one on a plain line, and a line already at N comes back unchanged. }
+function HeadingLine(const s: string; N: Integer): string;
+var lvl: Integer;
+begin
+  lvl := LineHeadingLevel(s);
+  if lvl = N then
+    Result := s
+  else if lvl > 0 then
+    Result := StringOfChar('#', N) + ' ' + StripHeadingPrefix(s)
+  else
+    Result := StringOfChar('#', N) + ' ' + s;
+end;
+
+procedure DoHeading(N: Integer);
+var loLine, hiLine, i: Integer;
+    ins: string;
+begin
+  ParaRange(loLine, hiLine);
+  ins := '';
+  for i := loLine to hiLine do
+  begin
+    if i > loLine then ins := ins + #10;
+    ins := ins + HeadingLine(Lines[i], N);
+  end;
+  if PatchLineSpan(loLine, hiLine, ins) then
+    StatusMsg := 'Heading ' + Int16ToStr(N)
+  else
+    StatusMsg := 'No change';
+end;
+
+procedure DoIncrHeading;
+var loLine, hiLine, i, lvl: Integer;
+    ins: string;
+begin
+  ParaRange(loLine, hiLine);
+  ins := '';
+  for i := loLine to hiLine do
+  begin
+    lvl := LineHeadingLevel(Lines[i]);
+    if i > loLine then ins := ins + #10;
+    if lvl = 0 then
+      ins := ins + '# ' + Lines[i]          { plain: becomes level 1 }
+    else if lvl < 6 then
+      ins := ins + HeadingLine(Lines[i], lvl + 1)
+    else
+      ins := ins + Lines[i];                { H6: already the deepest }
+  end;
+  if PatchLineSpan(loLine, hiLine, ins) then
+    StatusMsg := 'Heading raised'
+  else
+    StatusMsg := 'No change';
+end;
+
+procedure DoDecrHeading;
+var loLine, hiLine, i, lvl: Integer;
+    ins: string;
+begin
+  ParaRange(loLine, hiLine);
+  ins := '';
+  for i := loLine to hiLine do
+  begin
+    lvl := LineHeadingLevel(Lines[i]);
+    if i > loLine then ins := ins + #10;
+    if lvl = 0 then
+      ins := ins + Lines[i]                 { plain: nothing to lower }
+    else if lvl = 1 then
+      ins := ins + StripHeadingPrefix(Lines[i])
+    else
+      ins := ins + HeadingLine(Lines[i], lvl - 1);
+  end;
+  if PatchLineSpan(loLine, hiLine, ins) then
+    StatusMsg := 'Heading lowered'
+  else
+    StatusMsg := 'No change';
+end;
+
+procedure DoPlainParagraph;
+var loLine, hiLine, i: Integer;
+    ins: string;
+begin
+  ParaRange(loLine, hiLine);
+  ins := '';
+  for i := loLine to hiLine do
+  begin
+    if i > loLine then ins := ins + #10;
+    ins := ins + StripHeadingPrefix(Lines[i]);
+  end;
+  if PatchLineSpan(loLine, hiLine, ins) then
+    StatusMsg := 'Paragraph'
+  else
+    StatusMsg := 'No change';
+end;
+
+{ True when the line starts a block quote: '>' followed by a space or end of
+  line (CommonMark also reads '>text' as a quote of 'text'). }
+function IsQuoteLine(const s: string): Boolean;
+begin
+  Result := (Length(s) > 0) and (s[1] = '>');
+end;
+
+function StripQuotePrefix(const s: string): string;
+begin
+  if not IsQuoteLine(s) then
+    Result := s
+  else if (Length(s) > 1) and (s[2] = ' ') then
+    Result := Copy(s, 3, Length(s) - 2)
+  else
+    Result := Copy(s, 2, Length(s) - 1);
+end;
+
+procedure DoQuote;
+var loLine, hiLine, i: Integer;
+    all: Boolean;
+    ins: string;
+begin
+  ParaRange(loLine, hiLine);
+  all := True;
+  for i := loLine to hiLine do
+    if not IsQuoteLine(Lines[i]) then all := False;
+  ins := '';
+  for i := loLine to hiLine do
+  begin
+    if i > loLine then ins := ins + #10;
+    if all then
+      ins := ins + StripQuotePrefix(Lines[i])
+    else
+      ins := ins + '> ' + StripQuotePrefix(Lines[i]);
+  end;
+  if PatchLineSpan(loLine, hiLine, ins) then
+    StatusMsg := 'Quote'
+  else
+    StatusMsg := 'No change';
+end;
+
+{ True when the line starts with an ordered marker: digits, '.', then a space
+  or end of line ('1. ', '12.', '7. x'). }
+function IsOrderedLine(const s: string): Boolean;
+var i: Integer;
+begin
+  i := 1;
+  while (i <= Length(s)) and (s[i] >= '0') and (s[i] <= '9') do Inc(i);
+  Result := (i > 1) and (i <= Length(s)) and (s[i] = '.') and
+            ((i + 1 > Length(s)) or (s[i+1] = ' '));
+end;
+
+function StripOrderedPrefix(const s: string): string;
+var i: Integer;
+begin
+  i := 1;
+  while (i <= Length(s)) and (s[i] >= '0') and (s[i] <= '9') do Inc(i);
+  if (i > 1) and (i <= Length(s)) and (s[i] = '.') then
+  begin
+    if (i + 1 <= Length(s)) and (s[i+1] = ' ') then
+      Result := Copy(s, i + 2, Length(s) - i - 1)
+    else
+      Result := '';
+  end
+  else
+    Result := s;
+end;
+
+procedure DoOrderedList;
+var loLine, hiLine, i, num: Integer;
+    all: Boolean;
+    ins: string;
+begin
+  ParaRange(loLine, hiLine);
+  all := True;
+  for i := loLine to hiLine do
+    if not IsOrderedLine(Lines[i]) then all := False;
+  ins := '';
+  num := 1;
+  for i := loLine to hiLine do
+  begin
+    if i > loLine then ins := ins + #10;
+    if all then
+      ins := ins + StripOrderedPrefix(Lines[i])
+    else
+    begin
+      { number the span sequentially from 1: CommonMark only reads the first
+        number, but a real list looks numbered }
+      ins := ins + Int16ToStr(num) + '. ' + StripOrderedPrefix(Lines[i]);
+      Inc(num);
+    end;
+  end;
+  if PatchLineSpan(loLine, hiLine, ins) then
+    StatusMsg := 'Ordered list'
+  else
+    StatusMsg := 'No change';
+end;
+
+{ True when the line starts with a bullet: '-', '*' or '+' followed by a space
+  or end of line. }
+function IsBulletLine(const s: string): Boolean;
+begin
+  Result := (Length(s) > 0) and
+            ((s[1] = '-') or (s[1] = '*') or (s[1] = '+')) and
+            ((Length(s) = 1) or (s[2] = ' '));
+end;
+
+function StripBulletPrefix(const s: string): string;
+begin
+  if not IsBulletLine(s) then
+    Result := s
+  else if Length(s) = 1 then
+    Result := ''
+  else
+    Result := Copy(s, 3, Length(s) - 2);
+end;
+
+procedure DoUnorderedList;
+var loLine, hiLine, i: Integer;
+    all: Boolean;
+    ins: string;
+begin
+  ParaRange(loLine, hiLine);
+  all := True;
+  for i := loLine to hiLine do
+    if not IsBulletLine(Lines[i]) then all := False;
+  ins := '';
+  for i := loLine to hiLine do
+  begin
+    if i > loLine then ins := ins + #10;
+    if all then
+      ins := ins + StripBulletPrefix(Lines[i])
+    else
+      ins := ins + '- ' + StripBulletPrefix(Lines[i]);
+  end;
+  if PatchLineSpan(loLine, hiLine, ins) then
+    StatusMsg := 'Unordered list'
+  else
+    StatusMsg := 'No change';
+end;
+
+{ True when the line starts with a task marker: '- [ ] ' or '- [x] ' (either
+  case). }
+function IsTaskLine(const s: string): Boolean;
+begin
+  Result := (Length(s) >= 6) and (s[1] = '-') and (s[2] = ' ') and
+            (s[3] = '[') and (s[5] = ']') and (s[6] = ' ') and
+            ((s[4] = ' ') or (s[4] = 'x') or (s[4] = 'X'));
+end;
+
+{ The line without its task marker; a plain bullet line keeps its bullet. }
+function StripTaskPrefix(const s: string): string;
+begin
+  if IsTaskLine(s) then
+    Result := Copy(s, 7, Length(s) - 6)
+  else
+    Result := s;
+end;
+
+procedure DoTaskList;
+var loLine, hiLine, i: Integer;
+    all: Boolean;
+    ins: string;
+begin
+  ParaRange(loLine, hiLine);
+  all := True;
+  for i := loLine to hiLine do
+    if not IsTaskLine(Lines[i]) then all := False;
+  ins := '';
+  for i := loLine to hiLine do
+  begin
+    if i > loLine then ins := ins + #10;
+    if all then
+      ins := ins + StripTaskPrefix(Lines[i])
+    else if IsBulletLine(Lines[i]) then
+      { a line that already has a bullet gets the box after it: '- x' -> '- [ ] x' }
+      ins := ins + '- [ ] ' + StripBulletPrefix(Lines[i])
+    else
+      ins := ins + '- [ ] ' + StripTaskPrefix(Lines[i]);
+  end;
+  if PatchLineSpan(loLine, hiLine, ins) then
+    StatusMsg := 'Task list'
+  else
+    StatusMsg := 'No change';
+end;
+
+{ Indent: two spaces at the front of each line. Outdent: up to two leading
+  spaces off. Two (not four) is what nests a '- ' item in CommonMark: a child
+  must be indented at least as far as its parent's marker. }
+procedure DoListIndent(indent: Boolean);
+var loLine, hiLine, i: Integer;
+    line: string;
+    ins: string;
+begin
+  ParaRange(loLine, hiLine);
+  ins := '';
+  for i := loLine to hiLine do
+  begin
+    line := Lines[i];
+    if indent then
+      line := '  ' + line
+    else if (Length(line) >= 2) and (line[1] = ' ') and (line[2] = ' ') then
+      line := Copy(line, 3, Length(line) - 2)
+    else if (Length(line) = 1) and (line[1] = ' ') then
+      line := '';
+    if i > loLine then ins := ins + #10;
+    ins := ins + line;
+  end;
+  if PatchLineSpan(loLine, hiLine, ins) then
+    if indent then StatusMsg := 'List indented'
+    else StatusMsg := 'List outdented'
+  else
+    StatusMsg := 'No change';
+end;
+
+{ Insert a '---' line at the caret, splitting the line when the caret is
+  mid-line; a caret on a line boundary puts the rule just above (line start)
+  or just below (line end) with no stray empty line. The caret lands on the
+  rule. A line that is exactly '---' is removed instead (toggle). }
+procedure DoHorizLine;
+var l, c: Integer;
+    line: string;
+    ins, rm: string;
+    wasMod: Boolean;
+begin
+  line := Lines[CurLine];
+  if line = '---' then
+  begin
+    wasMod := Modified;
+    if CurLine < High(Lines)
+    then
+    begin
+      { drop the line and the break after it; the caret ends the previous line
+        (or the new first line's start when the rule was line 0) }
+      rm := '---' + #10;
+      if not SplicePatch(Lines, CurLine, 0, rm, '', l, c) then Exit;
+      TapeRecord(CurLine, 0, rm, '', wasMod);
+      if CurLine = 0 then
+      begin
+        CurLine := 0;
+        CurCol := 0;
+      end
+      else
+      begin
+        CurLine := CurLine - 1;
+        CurCol := Length(Lines[CurLine]);
+      end;
+    end
+    else if CurLine > 0 then
+    begin
+      { the last line: drop the break before it and the line itself }
+      rm := #10 + '---';
+      if not SplicePatch(Lines, CurLine - 1, Length(Lines[CurLine - 1]), rm, '', l, c) then Exit;
+      TapeRecord(CurLine - 1, Length(Lines[CurLine - 1]), rm, '', wasMod);
+      CurLine := CurLine - 1;
+      CurCol := Length(Lines[CurLine]);
+    end
+    else
+    begin
+      { the only line: just clear it }
+      if not SplicePatch(Lines, 0, 0, '---', '', l, c) then Exit;
+      TapeRecord(0, 0, '---', '', wasMod);
+      CurLine := 0;
+      CurCol := 0;
+    end;
+    Modified := True;
+    SyncAfterPatch;
+    StatusMsg := 'Horizontal rule removed';
+    Exit;
+  end;
+  wasMod := Modified;
+  if CurCol = 0 then
+    ins := '---' + #10
+  else if CurCol = Length(line) then
+    ins := #10 + '---'
+  else
+    ins := #10 + '---' + #10;
+  if not SplicePatch(Lines, CurLine, CurCol, '', ins, l, c) then Exit;
+  TapeRecord(CurLine, CurCol, '', ins, wasMod);
+  { the caret goes to the end of the rule line }
+  if CurCol > 0 then Inc(CurLine);
+  CurCol := 3;
+  Modified := True;
+  SyncAfterPatch;
+  StatusMsg := 'Horizontal rule';
+end;
+
 procedure UpdateScroll;
 var visH, visW, curV, hsV, rowIdx, colInRow: Integer;
   line: string;
@@ -4482,13 +4949,58 @@ begin
   Result := fromItem;
 end;
 
-{ Only Options > Tabs owns a flyout for now. The marker and the key handling both
-  ask this instead of assuming, so a second one later is a table change.
-  ⚠ This is an ITEM INDEX, so reordering Options moves it: Display is 0 and Tabs is 1
-  (Display was moved above Tabs, user). Same for MenuIsEnabled and ExecuteMenuItem. }
+{ A flyout is a menu item that opens a side list of choices instead of running
+  a command. There are two: Options|Tabs (a number) and Paragraph|List Indent
+  (a direction). The kind drives the box geometry, the entry names and the
+  commit, so a third flyout is one case per function.
+  ⚠ These are ITEM INDICES: Options is Display 0, Tabs 1 (Display was moved
+  above Tabs, user); Paragraph's List Indent is 15. Reordering a menu moves
+  them -- same hazard as MenuIsEnabled and ExecuteMenuItem. }
+const
+  FLY_TABS = 0;
+  FLY_LISTINDENT = 1;
+
+function FlyoutKind(sel, idx: Integer): Integer;
+begin
+  if (sel = MENU_OPTIONS) and (idx = 1) then
+    Result := FLY_TABS
+  else if (sel = MENU_PARAGRAPH) and (idx = 15) then
+    Result := FLY_LISTINDENT
+  else
+    Result := -1;
+end;
+
 function MenuHasFlyout(sel, idx: Integer): Boolean;
 begin
-  Result := (sel = MENU_OPTIONS) and (idx = 1);
+  Result := FlyoutKind(sel, idx) >= 0;
+end;
+
+function FlyoutCount(kind: Integer): Integer;
+begin
+  if kind = FLY_TABS then
+    Result := High(TabPickNames) + 1
+  else
+    Result := 2;   { Indent, Outdent }
+end;
+
+function FlyoutName(kind, i: Integer): string;
+begin
+  if kind = FLY_TABS then
+    Result := TabPickNames[i]
+  else if i = 0 then
+    Result := 'Indent'
+  else
+    Result := 'Outdent';
+end;
+
+function FlyoutWidth(kind: Integer): Integer;
+begin
+  { TAB_FLY_W is the Tabs box (longest name + two margins); List Indent gets
+    its own: 'Outdent' (7) + two margins. }
+  if kind = FLY_TABS then
+    Result := TAB_FLY_W
+  else
+    Result := 11;
 end;
 
 { Undo/Redo follow the tape, Cut/Copy need a selection and Paste needs a non-empty
@@ -4502,10 +5014,8 @@ begin
   if sel <> MENU_EDIT then
   begin
     { F4: View and Tools are standing placeholders (View for a source view, Tools for
-      F2 spellcheck). Paragraph's commands land in Phase 3, so it stays dimmed until
-      then; Format is live as of Phase 2. }
+      F2 spellcheck). Paragraph is live as of Phase 3; Format as of Phase 2. }
     if (sel = MENU_VIEW) or (sel = MENU_TOOLS) then Exit(False);
-    if sel = MENU_PARAGRAPH then Exit(False);
     Exit(True);
   end;
   case idx of
@@ -4541,6 +5051,22 @@ begin
   MarkAllDirty;
   { A new tab width re-wraps every line: the whole row map is stale. }
   if WrapOn then RMRebuild;
+end;
+
+{ Commit whatever flyout is open. The menu closes either way; Tabs repaints
+  through its own path (a new width re-wraps everything), List Indent is a text
+  op that repaints through the normal patch path. }
+procedure CommitFlyout;
+var indent: Boolean;
+begin
+  indent := (SubItem = 0);
+  SubOpen := False;
+  InMenu := False;
+  InMenuBar := False;
+  if FlyoutKind(MenuSel, MenuItem) = FLY_TABS then
+    CommitTabStop
+  else
+    DoListIndent(indent);
 end;
 
 { Options > Wrap: flip the display model. The document never changes -- only the
@@ -5225,13 +5751,19 @@ begin
   PopH := MenuDefs[MenuSel].Count + 2;
 end;
 
-{ The Tabs flyout box, as DrawTabFlyout computes it: hung off the CURRENT parent row. }
+{ The open flyout's box, as DrawFlyout computes it: hung off the CURRENT parent row. }
 procedure FlyoutRect;
 begin
   PopdownRect;
-  FlyW := TAB_FLY_W;
-  FlyH := High(TabPickNames) + 3;
+  FlyW := FlyoutWidth(FlyoutKind(MenuSel, MenuItem));
+  FlyH := FlyoutCount(FlyoutKind(MenuSel, MenuItem)) + 2;
   FlyLeft := PopLeft + PopW;
+  { A parent near the right edge pushes the flyout off-screen once the bar holds 8
+    menus (Options > Tabs): hang it to the LEFT of the parent instead. FlyoutRect is
+    the single source of the box, so DrawFlyout and the mouse hit-test stay in step. }
+  if FlyLeft + FlyW > COLS + 1 then
+    FlyLeft := PopLeft - FlyW;
+  if FlyLeft < 1 then FlyLeft := 1;
   FlyTop := PopTop + MenuItem;
 end;
 
@@ -5250,10 +5782,10 @@ begin
     begin
       Result := True;
       i := MouseRow - (FlyTop + 1);        { interior rows only; the frame is inert }
-      if (i >= 0) and (i <= High(TabPickNames)) then
+      if (i >= 0) and (i < FlyoutCount(FlyoutKind(MenuSel, MenuItem))) then
       begin
         SubItem := i;
-        if MouseEvt = ME_PRESS then CommitTabStop;
+        if MouseEvt = ME_PRESS then CommitFlyout;
       end;
       Exit;
     end;
@@ -5335,22 +5867,21 @@ begin
 end;
 
 { The flyout, hung off its parent row. The highlight is the CURSOR, not the committed
-  value: the whole point is to look over the choices without changing anything. }
-procedure DrawTabFlyout(parentLeft, parentW, parentTop: Integer);
-var left, top, w, h, i: Integer;
+  value: the whole point is to look over the choices without changing anything. The box
+  comes from FlyoutRect -- the SAME source the mouse hit-test uses -- so a right-edge
+  parent (Options > Tabs, once the bar holds 8 menus) flips left in both at once. }
+procedure DrawFlyout(kind: Integer);
+var i: Integer;
 begin
-  w := TAB_FLY_W;
-  h := High(TabPickNames) + 3;
-  left := parentLeft + parentW;
-  top := parentTop + MenuItem;   { box border one row above the parent item row }
-  FillRect(left, top, left+w-1, top+h-1, 32, aDialog);
-  DrawBox(left, top, left+w-1, top+h-1, aDialog);
-  for i := 0 to High(TabPickNames) do
+  FlyoutRect;
+  FillRect(FlyLeft, FlyTop, FlyLeft+FlyW-1, FlyTop+FlyH-1, 32, aDialog);
+  DrawBox(FlyLeft, FlyTop, FlyLeft+FlyW-1, FlyTop+FlyH-1, aDialog);
+  for i := 0 to FlyoutCount(kind) - 1 do
   begin
     if i = SubItem then
-      PutStr(left+2, top+1+i, TabPickNames[i], iDialog)
+      PutStr(FlyLeft+2, FlyTop+1+i, FlyoutName(kind, i), iDialog)
     else
-      PutStr(left+2, top+1+i, TabPickNames[i], aDialog);
+      PutStr(FlyLeft+2, FlyTop+1+i, FlyoutName(kind, i), aDialog);
   end;
 end;
 
@@ -5386,10 +5917,12 @@ begin
     if i = MenuItem then attr := iDialog
     else if not MenuIsEnabled(MenuSel, i) then attr := aDim
     else attr := aDialog;
-    { A flyout item is a setting, not a command: its label carries the live " (N)" value.
-      The Wrap toggle (Options item 2, an ITEM INDEX like MenuHasFlyout's) shows its
-      state the same way. }
-    if MenuHasFlyout(MenuSel, i) then lab := TabItemLabel
+    { A flyout item is a setting, not a command: its label carries the live " (N)"
+      value -- but only Tabs HAS a live value (a number). List Indent is a direction
+      with no committed value, so it keeps its plain label. The Wrap toggle (Options
+      item 2, an ITEM INDEX like MenuHasFlyout's) shows its state the same way. }
+    if MenuHasFlyout(MenuSel, i) and (FlyoutKind(MenuSel, i) = FLY_TABS) then
+      lab := TabItemLabel
     else if (MenuSel = MENU_OPTIONS) and (i = 2) then lab := WrapItemLabel
     else lab := MenuTxt[idx];
     PutStr(left+2, top+1+i, lab, attr);
@@ -5407,7 +5940,7 @@ begin
     if MenuHasFlyout(MenuSel, i) then
       PutCell(left+w-2, top+1+i, G_PTR, iDialog);  { solid triangle, not a scrollbar arrow }
   end;
-  if SubOpen and (MenuSel = MENU_OPTIONS) then DrawTabFlyout(left, w, top);
+  if SubOpen then DrawFlyout(FlyoutKind(MenuSel, MenuItem));
 end;
 
 procedure DrawButton(c, r: Integer; const cap: string; active: Boolean);
@@ -5950,7 +6483,11 @@ begin
     InMenu := True;
     InMenuBar := False;
     SubOpen := True;
-    SubItem := TabStopIndex;   { cursor starts on the committed value }
+    { cursor starts on the committed value (Tabs); List Indent has none, top }
+    if FlyoutKind(MenuSel, MenuItem) = FLY_TABS then
+      SubItem := TabStopIndex
+    else
+      SubItem := 0;
     Exit;
   end;
   InMenu := False;
@@ -5997,6 +6534,28 @@ begin
       5: DoHyperlink;
       6: DoInsertImage;
       8: DoClearFormat;
+    end;
+  end
+  else if MenuSel = MENU_PARAGRAPH then
+  begin
+    { 9, 11 and 16 are the rules; 15 (List Indent) is the flyout, handled
+      above before this case ran. Each op is one undo-tape patch over the
+      lines the selection spans. }
+    case MenuItem of
+      0: DoHeading(1);
+      1: DoHeading(2);
+      2: DoHeading(3);
+      3: DoHeading(4);
+      4: DoHeading(5);
+      5: DoHeading(6);
+      6: DoIncrHeading;
+      7: DoDecrHeading;
+      8: DoPlainParagraph;
+      10: DoQuote;
+      12: DoOrderedList;
+      13: DoUnorderedList;
+      14: DoTaskList;
+      17: DoHorizLine;
     end;
   end
   else if MenuSel = MENU_OPTIONS then
@@ -6446,8 +7005,10 @@ begin
     if IsExtKey then
     begin
       case KeyScan of
-        $48: begin Dec(SubItem); if SubItem < 0 then SubItem := High(TabPickNames); end;
-        $50: begin Inc(SubItem); if SubItem > High(TabPickNames) then SubItem := 0; end;
+        $48: begin Dec(SubItem);
+                   if SubItem < 0 then SubItem := FlyoutCount(FlyoutKind(MenuSel, MenuItem)) - 1; end;
+        $50: begin Inc(SubItem);
+                   if SubItem >= FlyoutCount(FlyoutKind(MenuSel, MenuItem)) then SubItem := 0; end;
         $4B: SubOpen := False;
         $44, KEY_ALTARM: begin SubOpen := False; InMenu := False; InMenuBar := True; end;
       end;
@@ -6455,7 +7016,7 @@ begin
     else
       case KeyCh of
         #$1B: SubOpen := False;
-        #13:  CommitTabStop;
+        #13:  CommitFlyout;
       end;
     Exit;
   end;

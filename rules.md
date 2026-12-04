@@ -223,10 +223,22 @@ before F2 can land, F3's scanner before F2 because spellcheck consumes it.
   undo-tape patch each; an inline op unwraps a span already bracketed on both sides, otherwise wraps
   (the caret's word with no selection, an empty marker pair with no word), and the wrapped content is
   re-selected so a second press unwraps; Clear Format strips links to text, images to alt, and drops
-  `*`/`~`/backtick only at a word boundary. **Remaining: Phase 3** Paragraph ops + the List Indent flyout
-  (the flyout machinery is still Tabs-only and must be generalised) · **Phase 4** container verification
-  battery. `Ctrl+<letter>` chords are safe (AL carries the modifier); avoid backtick/punctuation chords.
-  A popdown holds ~22 items (Paragraph is 18, fits).
+  `*`/`~`/backtick only at a word boundary. **Phase 3 (Paragraph ops + List Indent flyout) is BUILT and
+  container-verified (2026-12-04):** 18 ops, each ONE undo-tape patch; toggles (quote/lists/task) are
+  decided for the WHOLE span (all marked → remove from all, else add to all), Heading N SETS (Word model,
+  "Paragraph" is the removal op), Horizontal Line inserts/removes `---` at the caret (mid-line splits;
+  a line that is exactly `---` is removed). The flyout machinery is generalised (Tabs + List Indent);
+  `FlyoutRect` is the single source of the flyout box, shared by `DrawFlyout` and the mouse hit-test.
+  **`{$HUGECODE on}` is required** (the i8086 linker caps ONE module's code at 64 KB even in LARGE; Phase 3
+  crossed it) — EXE is 212,028 B; **container latency (`/P /B`, normalised by the CPU baseline) shows no
+  measurable HUGECODE regression** (per-keystroke render sits at the ~0.1 ms container floor for both the
+  new build and build 26; chrome path within noise) — the 8088-floor confirmation stays in the VM block.
+  **Two bugs found and fixed in verification:** `ParaRange` included a trailing line the selection ended at
+  its start (col 0) — now excluded; a right-edge parent (Options > Tabs, once the bar held 8 menus) pushed
+  the flyout off-screen — it now flips left of the parent. `Ctrl+<letter>` chords are safe (AL carries the
+  modifier); avoid backtick/punctuation chords. A popdown holds ~22 items (Paragraph is 18, fits).
+  **Remaining: Phase 4** — a formal container verification pass before 0.9 (the bulk of the battery was
+  already exercised during Phase 3 verification).
 * **F5 VIM-style input mode** — requested by the user 2026-12-04, on top of the standard chords, not
   instead of them. Lives under a new **`Options > Keyboard`** menu, which is also **the likely occasion to
   build the `.ini` config system** (already a locked decision, still unbuilt: nothing is persisted today).
