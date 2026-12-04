@@ -179,6 +179,10 @@ shutdown procedure is in `rules.md`.
   here**): `f10` → `right` → `enter` → `down` → `enter` reached Help → About. `vread.py` reads characters
   only, so menu *focus* is an attribute and invisible in the readback — confirm from what appears next.
   The same `f10`/`enter` pair produced no dropdown in EDIT.COM, so do not assume the two apps agree.
+- **`alt` via the API is flaky; `f10` is the reliable menu-bar route.** `alt` often reports `dropped`
+  yet lands with a delayed head update — and a big head jump on the NEXT key means the `alt`+key pair
+  was enqueued together, both landing. Drive the menu bar with `f10` (the code's own XT fallback) and
+  discriminate with rendered text. `[MEAS 2026-12-04, dosbox-test]`
 - Keystrokes at a `C>` prompt are unreliable even through `ks.py`: two commands merged into
   `DFCHECK > DFLOG.TXTCFDUMP > CFLOG.TXT` with every key reporting DELIVERED (the head advances for both
   Enters, so the delivery check lies). **Anything that must run goes in `AUTOEXEC.BAT` and boot** — zero
@@ -534,6 +538,13 @@ exception tables, not features); most of the data segment is the engine's consta
   `MARKIT.map` = 0): one intermediate that is still multi-operand keeps the call alive.
 * **Measure edit latency on a mid-document insert**, not at the end: the refactor that was faster at
   end-of-document was **63× slower** mid-document.
+* **The runtime DGROUP is NOT at the map's link-time addresses** — the image loads at a different base,
+  so a map address read through the memory API is wrong. Find the runtime base: `POST /api/v1/memory/search`
+  (ONE integer `value`, `width` 1/2/4, physical `start`/`end`, 16 MB max span) for a distinctive data
+  constant — e.g. a table's tail dword — and subtract its known offset inside DGROUP. Current build:
+  `256A:XXXX = DGROUP + 0x0020 + 0xXXXX`, code physical = link-time physical + image base (0x12EE0).
+  `GET /api/v1/dos/internals` gives `dosSwappableArea` / `firstShell`; `/api/v1/cpu/register` is PUT-only
+  (CS cannot be read). `[MEAS 2026-12-04, dosbox-test]`
 
 **Sources:** [Size Matters](https://wiki.freepascal.org/Size_Matters) ·
 [FPC §$M and string memory](https://www.freepascal.org/daily/doc/prog/progsu104.html) ·
