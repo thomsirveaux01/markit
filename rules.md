@@ -247,11 +247,11 @@ before F2 can land, F3's scanner before F2 because spellcheck consumes it.
   `DrawPopdown` draws today. Not built.
 
 ### Open — container-testable, no VM needed
-* **Mouse support — text area and chrome built (working tree, NOT deployed); the file browser and the dialogs
-  are not started.** Built and container-verified: the INT 33h core (IVT vector judged before any call;
-  `AX=0000` reset, then the pre-reset position restored with `AX=0004`), text-area click, drag-select,
-  double-click **word select**, drag auto-scroll at the top/bottom text rows, and **wheel** on both injection
-  paths. Events ride the existing keyboard dispatcher as one synthetic record (`KEY_MOUSE`), polled **only
+* **Mouse support — text area, chrome, the file browser and the prompt dialogs built (working tree, NOT
+  deployed); only the Display window is left.** Built and container-verified: the INT 33h core (IVT vector
+  judged before any call; `AX=0000` reset, then the pre-reset position restored with `AX=0004`), text-area
+  click, drag-select, double-click **word select**, drag auto-scroll at the top/bottom text rows, and **wheel**
+  on both injection paths. Events ride the existing keyboard dispatcher as one synthetic record (`KEY_MOUSE`), polled **only
   from `NextKey`'s idle loop**, so typing pays zero INT 33h calls. **Every hit box is the same arithmetic as
   the draw code that paints it, kept side by side rather than shared** — the mirroring `PlaceCaretAtCell`
   already does for `DrawTextArea` — so a title-width change must be reflected in both; `TAB_FLY_W` is a shared
@@ -263,11 +263,34 @@ before F2 can land, F3's scanner before F2 because spellcheck consumes it.
   to the armed bar the way `Esc` does, and that dismissing click is **consumed**; a popdown row commits on the
   **PRESS**, so a drag across an item cannot run it twice. **There is no timer, so holding a scrollbar arrow
   perfectly still does nothing** (EDIT keeps scrolling while held) — `ME_DRAG` fires once per motion, so
-  jiggling a held button does scroll. Whole-build cost: **181,148 B / DGROUP `0x9B4A` 39,754 B** (25,782 B
-  headroom) against the deployed 175,668 B. **Remaining:** the file browser and the dialogs (Yes/No/Cancel, the
-  name field, the Files and Dirs lists, the Display and Tabs windows), then double-click **open file**. Right
-  button stays **unclaimed** (EDIT gives it context help). On-target behaviour is a **hand test** — 86Box never
-  receives synthetic pointer events.
+  jiggling a held button does scroll.
+  **The browser is MODAL and the mouse must respect that:** a click outside its box is ignored, not a
+  dismissal, and a click on the menu bar while it is open opens no menu (both measured). A list row takes
+  focus on a PRESS and a DRAG, and a **double-click runs it** — file opens (or lands in the name field in
+  Save/Export mode), directory descends, `..` goes up, `~X~` switches drive. A click on the File Name field
+  focuses it; it only appends, so a click cannot place a caret inside it. Because a **click can close the
+  browser, the post-browser aftermath lives in one `ApplyBrowserResult`** taken out of the main loop and
+  called from both paths — a mouse must never take a different route from `Enter`. `AskYesNoCancel` answers
+  from a button PRESS on row 13 and ignores a press anywhere else. Help and About close on **any** click,
+  mirroring `HandleDialogKey`'s "any key", which also leaves no box geometry to drift out of step with Draw.
+  **`MousePressTick` is reset on entering and leaving the browser and on entering `AskYesNoCancel`**, or a
+  click in one layer pairs with a click in another and fires a phantom double-click.
+  Whole-build cost: **182,060 B / DGROUP `0x9B4C` 39,756 B** (25,780 B headroom) against the deployed
+  175,668 B. **Remaining:** the **Display window** (`ShowDisplayDialog`) takes no mouse input yet — a
+  `KEY_MOUSE` record reaches its `case KeyScan of` and matches no branch, so it is ignored harmlessly, not
+  mis-handled (all three `NextKey` call sites audited for exactly this). The wheel does not scroll the
+  browser's lists. Right button stays **unclaimed** (EDIT gives it context help). On-target behaviour is a
+  **hand test** — 86Box never receives synthetic pointer events.
+  **Container mouse harness:** `tools/container/absmove.py` is the closed-loop absolute pointer mover
+  (`xmouse.py abs` does not move a DOS pointer at all, and a big single relative move is clipped), and
+  `tools/container/aruns.py` prints attribute runs — **the "inverse == bit 7" test is blind here**, because a
+  dialog field of `$70` has inverse `$07`, so a selected row shows no bit 7 at all. Verify selection by the
+  before/after differential on the same row, never off an absolute attribute.
+* **The browser's `Help` button does nothing, from the keyboard as much as from the mouse** — `BrowserEnter`
+  has no `case 5`, so focusing it and pressing Enter is a no-op; a click sets `BFocus := 5` (the caption
+  correctly draws active) and then hits the same no-op. Measured in the container 2026-12-04. Needs a
+  decision: wire it to the Help screen, or drop the button. The mouse deliberately mirrors the keyboard here
+  rather than inventing behaviour the keyboard does not have.
 * **`Ctrl+Ins` is unbound and the mechanism is still open.** Measured twice on two boots: it is delivered (the
   BIOS ring head advances) and does **nothing** — it reaches neither branch of the scan `$52` case. `keydump`
   reads the record as correct (`AL=$00`, `sc=$52`) but the post-`Intr()` `0040:17` sample goes `84`→`02` —

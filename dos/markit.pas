@@ -2417,10 +2417,13 @@ end;
 { The chrome's claim on an event: menu bar, popdown, flyout, scrollbars. Defined with
   the menu layer it mirrors, so it can reuse the geometry helpers there. }
 function HandleMouseChrome: Boolean; forward;
+{ The modal layers own their own hit boxes, defined beside the code that paints them. }
+procedure HandleMouseBrowser; forward;
+procedure HandleMouseDialog; forward;
 
 { One place where a mouse event meets the UI state, mirroring the keyboard
-  dispatch in the main loop. Wired: the text area and the chrome. The file browser
-  and the dialogs are the next phase, and until they are they ignore the event. }
+  dispatch in the main loop. The wheel stays with the text area only: no modal layer
+  scrolls with it yet. }
 procedure HandleMouseEvent;
 begin
   if MouseEvt = ME_WHEEL then
@@ -2429,7 +2432,9 @@ begin
     WheelScroll;
     Exit;
   end;
-  if InBrowser or InHelp or InAbout then Exit;
+  { Modal layers first: a click must never reach the menu bar or the text THROUGH a box. }
+  if InBrowser then begin HandleMouseBrowser; Exit; end;
+  if InHelp or InAbout then begin HandleMouseDialog; Exit; end;
   { A release falls through to the text even from the chrome: it ends the gesture the
     press started, wherever the pointer happened to be when the button came up. }
   if (MouseEvt <> ME_RELEASE) and HandleMouseChrome then Exit;
@@ -3476,6 +3481,7 @@ begin
   BDirTop     := 0;
   BFocus      := 0;   { open with focus in the File Name field (FreeDOS-EDIT style) }
   BResultOk   := False;
+  MousePressTick := -1000;   { the click that OPENED this box must not pair with one in it }
   ListBrowserDir;
 end;
 
@@ -3508,6 +3514,7 @@ end;
 procedure CloseBrowser(ok: Boolean);
 begin
   InBrowser := False;
+  MousePressTick := -1000;   { a row click here must not read as a double in the text }
   BResultOk := ok;
   if ok then
   begin
@@ -4477,6 +4484,84 @@ begin
   PutStr(32, 17, '< Press any key >', iDialog);
 end;
 
+{ ---- mouse over the modal layers ------------------------------------------------
+  Each hit box repeats the arithmetic of the Draw routine above it rather than sharing
+  it, the way PlaceCaretAtCell mirrors DrawTextArea: a draw change must be made in both. }
+
+{ DrawButton paints '< CAP >' from column c, so it is 4 + Length(cap) columns wide. The
+  row is the caller's business: the browser and the prompt box sit on different rows. }
+function ButtonHit(c: Integer; const cap: string): Boolean;
+begin
+  Result := (MouseCol >= c) and (MouseCol < c + 4 + Length(cap));
+end;
+
+{ The file browser. A click focuses what is under the pointer and a second click on a list
+  row runs it: the keyboard contract (Tab to it, Enter) with the Tab done by pointing. The
+  browser is MODAL, so a click outside the box is ignored, not a dismissal. }
+procedure HandleMouseBrowser;
+var i: Integer;
+  dbl: Boolean;
+begin
+  if (MouseCol < 6) or (MouseCol > 74) or (MouseRow < 3) or (MouseRow > 21) then Exit;
+  dbl := False;
+  if MouseEvt = ME_PRESS then
+  begin
+    dbl := (MousePressTick >= 0) and (BiosTicks - MousePressTick <= DBL_TICKS) and
+           (MousePressRow = MouseRow) and (Abs(MousePressCol - MouseCol) <= DBL_COLS);
+    MousePressTick := BiosTicks;
+    MousePressCol  := MouseCol;
+    MousePressRow  := MouseRow;
+  end;
+  if not ((MouseEvt = ME_PRESS) or (MouseEvt = ME_DRAG)) then Exit;
+  if MouseRow = BROW_TOP + BROWS + 1 then
+  begin
+    { A press on a button is exactly the answer Enter gives with that button focused. }
+    if MouseEvt <> ME_PRESS then Exit;
+    if ButtonHit(14, 'OK') then BFocus := 3
+    else if ButtonHit(34, 'Cancel') then BFocus := 4
+    else if ButtonHit(56, 'Help') then BFocus := 5
+    else Exit;
+    BrowserEnter;
+    Exit;
+  end;
+  { Lists: interior cells only, the frame is inert, and the index is ABSOLUTE. }
+  if (MouseRow >= BROW_TOP) and (MouseRow < BROW_TOP + BROWS) then
+  begin
+    i := MouseRow - BROW_TOP;
+    if (MouseCol >= 11) and (MouseCol <= 47) then
+    begin
+      if BFileTop + i < Length(BFiles) then
+      begin
+        BFocus := 1;
+        BFileSel := BFileTop + i;
+        if dbl then BrowserFileEnter;
+      end;
+      Exit;
+    end;
+    if (MouseCol >= 53) and (MouseCol <= 69) then
+    begin
+      if BDirTop + i < Length(BDirs) then
+      begin
+        BFocus := 2;
+        BDirSel := BDirTop + i;
+        if dbl then BrowserDirEnter;
+      end;
+    end;
+    Exit;
+  end;
+  { The File Name field only appends, so a click can focus it but cannot place a caret. }
+  if (MouseRow = 6) and (MouseCol >= 22) and (MouseCol <= 68) then BFocus := 0;
+end;
+
+{ Help and About close on ANY key (HandleDialogKey), so ANY click closes them too;
+  mirroring "any" also leaves no box geometry here to drift out of step with Draw. }
+procedure HandleMouseDialog;
+begin
+  if MouseEvt <> ME_PRESS then Exit;
+  InHelp := False;
+  InAbout := False;
+end;
+
 procedure RenderAll;
 var
   c, r, b, m: Integer;
@@ -4937,6 +5022,7 @@ var sel: Byte;
   res: Char;
 begin
   sel := defSel;
+  MousePressTick := -1000;   { a click from before the box opened is not half a pair }
   repeat
     FillRect(25, 10, 55, 14, 32, aDialog);
     DrawBox(25, 10, 55, 14, aDialog);
@@ -4947,7 +5033,19 @@ begin
     FlushVideo;
     NextKey;
     res := #0;
-    if IsExtKey then
+    { A mouse record IS an extended key (KeyCh=#0), so it must be tested first or the
+      IsExtKey branch below would swallow it. A press on a button answers; a press
+      anywhere else is ignored -- the box is modal, so it is not a dismissal. }
+    if KeyScan = KEY_MOUSE then
+    begin
+      if (MouseEvt = ME_PRESS) and (MouseRow = 13) then
+      begin
+        if ButtonHit(27, 'Yes') then res := 'Y'
+        else if ButtonHit(36, 'No') then res := 'N'
+        else if ButtonHit(44, 'Cancel') then res := 'C';
+      end;
+    end
+    else if IsExtKey then
     begin
       if KeyScan = $4B then
       begin if sel > 0 then Dec(sel) else sel := 2; end
@@ -5304,11 +5402,52 @@ begin
   InAbout := False;
 end;
 
+{ The aftermath of the browser closing WITH a result. One procedure because a click can
+  close the box as well as Enter, and a mouse must never take a different route from the
+  keyboard. Call it only once InBrowser is already False. }
+procedure ApplyBrowserResult;
+begin
+  if not BResultOk then
+    PendingExit := False   { cancelled: the exit it was waiting on is off }
+  else
+  case BrowserMode of
+    1: LoadFile(BResult);
+    2: begin
+         { Ask BEFORE the browser's write can clobber another file; No/Cancel leaves
+           the document dirty and unsaved, exactly as a cancelled browser does. }
+         if not ConfirmOverwrite(BResult) then
+           PendingExit := False
+         else if SaveFile(BResult) then
+         begin
+           StatusMsg := 'Saved';
+           if PendingExit then ExitApp;   { T43: Exit -> Yes on an untitled doc }
+         end
+         else
+         begin
+           PendingExit := False;
+           StatusMsg := FileFailMsg('Save failed');
+         end;
+       end;
+    3: begin
+         { T45's contract applies to export too: a collision is always clobbering a
+           file we do not own, so ask first, default No, exemption off. No/Cancel
+           leaves both the target file and the document untouched and dirty. }
+         if not ConfirmOverwrite(BResult, False) then
+           PendingExit := False
+         else if ExportHtml(BResult) then
+           StatusMsg := 'Exported ' + ExtractFileName(BResult)
+         else
+           StatusMsg := ExportFailMsg;
+       end;
+  end;
+end;
+
 var
   i: Integer;
   r: Integer;
   BootTicks: LongInt;
   IsFileArg: Boolean;
+  MouseWasBrowser: Boolean;
 begin
   { Boot timer starts as the first act, from the BIOS tick word; covers RTL
     init, InitVideo probes and the first paint (shown with /P). }
@@ -5375,50 +5514,18 @@ begin
     NextKey;
     if KeyScan = KEY_MOUSE then
     begin
+      MouseWasBrowser := InBrowser;   { a click can close the box, and then it owes the
+                                         same aftermath Enter pays }
       HandleMouseEvent;
       { Clear it here, not in the producer: a UI state that ignores the event must
         still leave the next NextKey able to block, or the loop spins. }
       MouseEvt := ME_NONE;
+      if MouseWasBrowser and not InBrowser then ApplyBrowserResult;
     end
     else if InBrowser then
     begin
       HandleBrowserKey;
-      if not InBrowser then
-      begin
-        if not BResultOk then
-          PendingExit := False   { cancelled: the exit it was waiting on is off }
-        else
-        case BrowserMode of
-          1: LoadFile(BResult);
-          2: begin
-               { Ask BEFORE the browser's write can clobber another file; No/Cancel leaves
-                 the document dirty and unsaved, exactly as a cancelled browser does. }
-               if not ConfirmOverwrite(BResult) then
-                 PendingExit := False
-               else if SaveFile(BResult) then
-               begin
-                 StatusMsg := 'Saved';
-                 if PendingExit then ExitApp;   { T43: Exit -> Yes on an untitled doc }
-               end
-               else
-               begin
-                 PendingExit := False;
-                 StatusMsg := FileFailMsg('Save failed');
-               end;
-             end;
-          3: begin
-               { T45's contract applies to export too: a collision is always clobbering a
-                 file we do not own, so ask first, default No, exemption off. No/Cancel
-                 leaves both the target file and the document untouched and dirty. }
-               if not ConfirmOverwrite(BResult, False) then
-                 PendingExit := False
-               else if ExportHtml(BResult) then
-                 StatusMsg := 'Exported ' + ExtractFileName(BResult)
-               else
-                 StatusMsg := ExportFailMsg;
-             end;
-        end;
-      end;
+      if not InBrowser then ApplyBrowserResult;
     end
     else if InHelp or InAbout then
       HandleDialogKey
