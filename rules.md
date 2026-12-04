@@ -1,7 +1,8 @@
 # Time to Mark It! — Project Handoff (SOURCE OF TRUTH)
 
-> **READ FIRST after every compaction.** Single source of truth; the Dropbox copy is the only one (no
-> scratchpad copies — they desync). Update only when the user says so.
+> **READ FIRST after every compaction.** Single source of truth; the working-dir copy is canonical (pushed
+> to the private GitHub remote `markit`; no scratchpad copies — they desync). Update only when the user
+> says so.
 > **The only to-do list is *Current state & MASTER TO-DO* below**; any other checklist is stale — fold it in
 > or delete it.
 
@@ -557,3 +558,6 @@ grammar, the line-store layout) and each test harness's header — specs and tes
 - **2026-12-03** Two agent VMs (DOS 3.30/MDA + DOS 6.22/VGA) granted for Batch 9 and **revoked the same day**
   — container-only until re-granted. Mouse phase 3–5, theming and the 0.9 feature work landed under this
   grant or in the container; `markit35.DSK` was written by the user's hand for the build-25 deploy.
+- **2026-12-04** Private GitHub remote approved: repo `markit`, **`main` only** (no other branches pushed),
+  pushed from the working dir. PII scrubbed before first push; the About-page credit line is exempt
+  (user decision).
