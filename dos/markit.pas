@@ -3294,6 +3294,24 @@ begin
   end;
 end;
 
+{ Documents only: the extension is whatever follows the LAST dot, so FOO.MDX and a bare
+  MD fail and a name with no dot at all fails. DOS returns names uppercased; UpCase anyway
+  so a non-DOS volume cannot smuggle a file past the filter. }
+function IsDocName(const n: string): Boolean;
+var p: Integer;
+  ext: string;
+begin
+  p := Length(n);
+  while (p > 0) and (n[p] <> '.') do Dec(p);
+  if p = 0 then
+    Result := False
+  else
+  begin
+    ext := UpCase(Copy(n, p + 1, Length(n) - p));
+    Result := (ext = 'MD') or (ext = 'TXT');
+  end;
+end;
+
 { Classic INT 21h find (AH=1Ah/4Eh/4Fh, [RBIL]) instead of RTL FindFirst: the RTL probes for long-file
   name support at run time, so it links ~1.1 KB of LFN wrappers that can never run on DOS 3.3-6.22. } 
 procedure SetSrName(var sr: SearchRec);
@@ -3383,7 +3401,12 @@ var
   fullpath: string;
   sr: searchrec;
   ok: Boolean;
+  docOnly: Boolean;
 begin
+  { Export HTML (mode 3) aims at an .HTM, so it lists everything on the disk -- hiding the
+    .HTM it is about to write, or may already have written, helps nobody. Open (1) and Save
+    As (2) are document dialogs and list only .MD/.TXT. Modes are 1/2/3, there is no 0. }
+  docOnly := BrowserMode <> 3;
   { The INT 21h search needs a FULL path, and the drive COLON is required:
     "C\*.*" parses as a relative directory named C and fails with error 3. }
   fullpath := Chr(65+BDrive) + ':';
@@ -3414,8 +3437,12 @@ begin
         end
         else
         begin
-          SetLength(BFiles, Length(BFiles)+1);
-          BFiles[High(BFiles)] := Fix83Name(name);
+          name := Fix83Name(name);
+          if (not docOnly) or IsDocName(name) then
+          begin
+            SetLength(BFiles, Length(BFiles)+1);
+            BFiles[High(BFiles)] := name;
+          end;
         end;
       end;
     until not FindNextCls(sr);
@@ -4417,8 +4444,12 @@ begin
   for i := 0 to BROWS - 1 do
     if BFileTop + i < Length(BFiles) then
     begin
+      { The bar spans the whole row, which is also the row's whole hit area. }
       if (BFocus = 1) and (BFileTop + i = BFileSel) then
-        PutStr(11, BROW_TOP+i, BFiles[BFileTop+i], iDialog)
+      begin
+        FillRect(11, BROW_TOP+i, 47, BROW_TOP+i, 32, iDialog);
+        PutStr(11, BROW_TOP+i, BFiles[BFileTop+i], iDialog);
+      end
       else
         PutStr(11, BROW_TOP+i, BFiles[BFileTop+i], aDialog);
     end;
@@ -4427,7 +4458,10 @@ begin
     if BDirTop + i < Length(BDirs) then
     begin
       if (BFocus = 2) and (BDirTop + i = BDirSel) then
-        PutStr(53, BROW_TOP+i, BDirs[BDirTop+i], iDialog)
+      begin
+        FillRect(53, BROW_TOP+i, 69, BROW_TOP+i, 32, iDialog);
+        PutStr(53, BROW_TOP+i, BDirs[BDirTop+i], iDialog);
+      end
       else
         PutStr(53, BROW_TOP+i, BDirs[BDirTop+i], aDialog);
     end;
@@ -4933,7 +4967,6 @@ var
   BT, BB, boxH: Integer;      { computed: the box GROWS with the theme list }
   res: Char;
   lab: string;
-  attr: Byte;
 begin
   n := ThemeCount;
   { The box is sized from the list and then centred, because eight colour themes
@@ -4973,8 +5006,13 @@ begin
       idx := ThemeIndexAt(i);
       { The row under the cursor is inverse whatever has focus: it is the theme
         currently on the screen, which is the fact the user is reading. }
-      if idx = sel then attr := iDialog else attr := aDialog;
-      PutStr(BL + 4, BT + 5 + i, TThemes[idx].Name, attr);
+      if idx = sel then
+      begin
+        FillRect(BL + 3, BT + 5 + i, BR - 3, BT + 5 + i, 32, iDialog);
+        PutStr(BL + 4, BT + 5 + i, TThemes[idx].Name, iDialog);
+      end
+      else
+        PutStr(BL + 4, BT + 5 + i, TThemes[idx].Name, aDialog);
     end;
     { No help line: Up/Down to preview, Tab to move and Esc to cancel are standard
       DOS dialog behaviour and restating them cost a row (user). BB is one row
