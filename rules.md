@@ -281,6 +281,9 @@ before F2 can land, F3's scanner before F2 because spellcheck consumes it.
 
 ### Batch 9 — the VM / hardware pass — **SUSPENDED: VM access revoked 2026-12-03, container-only until the
 user re-grants it.**
+**Sequencing (user, 2026-12-04): ALL VM work is grouped at the END of the 0.9 pass** — everything below runs as
+one block after the feature work, not interleaved. Where a feature's gate needs a VM measurement, build to the
+best container evidence and carry the measurement into this block as an explicit open item.
 **When granted, the grant has been:** two VMs — one **DOS 3.30 + MDA** (the only machine for DOS-3.3/mono work)
 and one **DOS 6.22 + VGA** (much faster: the default for everything else). Launch and kill those at will;
 **attach/remove floppy images is the ONLY other setting touchable**. **Names live with the user, not here —
@@ -351,7 +354,10 @@ credit lines · Save As lists only drives that exist · clean exit to a normal p
   dynamic→fixed/linked arrays (~1.7 KB, but it changes RAM behaviour — its own decision). **Parked 2026-12-03
   by user order** for a thorough pass rather than piecemeal: collapse the ~11 `FillChar`+`Intr($33)` sites into
   one helper (est. 0.5–0.9 KB) and dedupe the caret-carry `WheelScroll` keeps its own copy of. Both unmeasured
-  estimates -- candidates, not numbers.
+  estimates -- candidates, not numbers. Also on the cleanup list by user order 2026-12-04: delete the
+  **unreachable `ME_WHEEL: WheelScroll` branch in `HandleMouseText`** (`HandleMouseEvent` handles the wheel and
+  exits before the text layer is reached, so it can never fire). Worth removing for **drift, not size** -- dead
+  source costs 0 B, but a second scroll path that looks live is exactly what a later change follows.
 * **Document ceiling** — `MaxDocBytes` is 32,767 bytes on the 16-bit build (`TODO(buffer-pooling)`,
   `dos/markit.pas`); deferred as unlikely to block an alpha/beta and may fall out of feature work. The real
   ceiling is the engine's **per-line arrays**, not the front-end's storage.
