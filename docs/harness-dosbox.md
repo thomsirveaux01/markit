@@ -655,6 +655,10 @@ are the **thin `$18/$19/$1A/$1B`**, not the solid triangles.
 - `run_python`'s sandbox is an in-memory filesystem with no host access: it **cannot run host compilers**
   (`subprocess` on `/opt/homebrew/bin/fpc` can never work). Text patching only — it structurally cannot
   corrupt the repo — build/test loops in `shell_command`.
+- **The file-write tools are exactly two: `edit_file_tool` (exact-string edits) and `replace_file`
+  (full contents).** There is **no `create_file` tool** — calling it is a malformed/bad tool call, and
+  that is the source of the recurring "bad tool call" errors. To CREATE a new file, use `replace_file`
+  with the full contents (it creates the path); never invent a `create_file`/`write_file` name.
 - `edit_file_tool` refuses a file it hasn't read this session, and **any shell edit invalidates that read**:
   re-`read_file_lines` first. It can also fail to match a string that plainly exists (seen with a
   backtick+quote span) — rewrite the surrounding text, or delete by line number after a scratchpad backup.

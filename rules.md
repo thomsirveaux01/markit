@@ -345,8 +345,10 @@ credit lines · Save As lists only drives that exist · clean exit to a normal p
   one helper (est. 0.5–0.9 KB) and dedupe the caret-carry `WheelScroll` keeps its own copy of. Both unmeasured
   estimates -- candidates, not numbers. Also on the cleanup list by user order 2026-12-04: delete the
   **unreachable `ME_WHEEL: WheelScroll` branch in `HandleMouseText`** (`HandleMouseEvent` handles the wheel and
-  exits before the text layer is reached, so it can never fire). Worth removing for **drift, not size** -- dead
-  source costs 0 B, but a second scroll path that looks live is exactly what a later change follows.
+  exits before the text layer is reached, so it can never fire) and the **dead `AddLine` proc in `markit.pas`**
+  (no callers; the `AddLine` hits in `cmark.pas` are a different unit-local proc). Both worth removing for
+  **drift, not size** -- dead source costs 0 B, but a second scroll path or a line-adder that looks live is
+  exactly what a later change follows.
 * **Document ceiling** — `MaxDocBytes` is 32,767 bytes on the 16-bit build (`TODO(buffer-pooling)`,
   `dos/markit.pas`); deferred as unlikely to block an alpha/beta and may fall out of feature work. The real
   ceiling is the engine's **per-line arrays**, not the front-end's storage.
