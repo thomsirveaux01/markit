@@ -189,6 +189,9 @@ regenerate them from a guess.** Guest writes land on the disk that ran (`mktest-
 `U2049.HTM` + `SAVED1.MD` from the last export and Save As runs) — the expected mtime/md5 divergence below, not
 corruption. A/B/C share one volume serial (they were copied from a single image) and `mktest-D` has its own, so
 the serial identifies an image but does **not** prove contents match — compare `MARKIT.EXE` md5 for that.
+**`EGAID.EXE` md5 `f03818ae…` is the correct-register probe** — any EGAID off an earlier disk asked the BIOS
+the wrong question, so its answers are worthless whatever the disk says (see *Video detection*). Previous image
+backups are kept locally in `~/markit-floppy-backup/`, never in Dropbox.
 **Read an image with `mdir` in full**: piping it through `tail` once cut the label/serial header and
 manufactured a "the volume label is gone" false alarm. Gitignored (binaries, not source): **the repo is the
 record, the image is not.** Do not carry an image md5 or a `MARKIT.EXE` size forward as an inventory — it goes

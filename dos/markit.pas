@@ -628,7 +628,7 @@ end;
 { The inverse of an ink pair: ink and field swap places.  The nibble moving
   INTO the field position has bit 7 masked off, because bit 7 of the attribute
   byte is BLINK on every adapter, never brightness (measured on the mono VM:
-  $F0 and $70 are pixel-identical apart from blinking, rules.md).  A theme is
+  $F0 and $70 are pixel-identical apart from blinking, docs/harness-86box.md).  A theme is
   therefore free to use a bright ink nibble for text -- Light's chrome is $0F --
   without its inverse turning into a blinking $F0; the mask lands on $70, black
   ink on a lit field, which is the highlight we want anyway.  This makes the
@@ -687,7 +687,12 @@ procedure MarkAllDirty; forward;
 
   Each row names the classes it may appear on (onKinds), so TABLE ORDER IS FREE:
   the listable set is computed by ThemeIndexAt, not taken as a prefix. A theme
-  hidden on this display leaves a gap in the table, never a hole in the list. }
+  hidden on this display leaves a gap in the table, never a hole in the list.
+
+  ⚠ tools/themelab/index.html BUILTIN mirrors this table ROW FOR ROW, in this
+  order, and its export is pasted back over the whole array: a row missing in
+  the lab is a row DELETED here. Parse both sides and diff after editing either.
+  The lab is a design aid, not a build input -- no gate covers it. }
 const
   { Table indices. Named because the DEFAULT differs per display class (see
     DefaultThemeIndex), which asks the table rather than trusting a position. }
@@ -871,7 +876,7 @@ begin
     mono (dark-on-bright) and dark-gray-on-gray on colour, and it is only valid
     where the field is bright; on a dark field mono has nothing below normal, so
     dimMono degrades to normal text. Documented and hardware-confirmed but still
-    unmeasured on our mono VM: ATTRSWATCH, rules.md. }
+    unmeasured on our mono VM: ATTRSWATCH, docs/harness-86box.md. }
   if IsMono then DimInk := TThemes[i].dimMono else DimInk := TThemes[i].dim;
   RefreshTheme;
   FullRedraw := True;

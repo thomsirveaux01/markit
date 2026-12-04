@@ -22,9 +22,17 @@
   from dos/markit.pas so the preview is the app, not a sketch of it.
 
   The lab previews the COLOUR display only. The MDA decoder that used to live here
-  is retired; the measured mono facts it was built on are in rules.md and the git
-  history. `mono` survives as a kind label because the app still ships mono-only
-  rows and the whole-array export must mirror TThemes row for row.
+  is retired; the measured mono facts it was built on are in docs/harness-86box.md
+  and the git history. `mono` survives as a kind label because the app still ships
+  mono-only rows.
+
+  ⚠ BUILTIN MUST MIRROR `TThemes` ROW FOR ROW, IN TABLE ORDER. The export emits the
+  whole array and is pasted straight back over it, so a row missing HERE is a row
+  silently DELETED from the app -- which is why the mono-only `Light` row is carried
+  here even though this lab neither edits nor previews it, and why every `dimMono`
+  passes through the export untouched. After editing either side, parse both and
+  diff rows, order and values. `onKinds` round-trips per row. This is a design aid,
+  not a build input -- no gate covers it.
 -->
 <style>
   :root {
