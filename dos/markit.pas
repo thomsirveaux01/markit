@@ -2432,9 +2432,11 @@ begin
     WheelScroll;
     Exit;
   end;
-  { Modal layers first: a click must never reach the menu bar or the text THROUGH a box. }
-  if InBrowser then begin HandleMouseBrowser; Exit; end;
+  { Modal layers first: a click must never reach the menu bar or the text THROUGH a box.
+    Help/About are tested BEFORE the browser because they can open on top of it (the
+    browser's Help button), and the topmost layer is the one that must take the event. }
   if InHelp or InAbout then begin HandleMouseDialog; Exit; end;
+  if InBrowser then begin HandleMouseBrowser; Exit; end;
   { A release falls through to the text even from the chrome: it ends the gesture the
     press started, wherever the pointer happened to be when the button came up. }
   if (MouseEvt <> ME_RELEASE) and HandleMouseChrome then Exit;
@@ -3618,6 +3620,10 @@ begin
     2: BrowserDirEnter;
     3: CloseBrowser(True);
     4: CloseBrowser(False);
+    { Help opens OVER the browser, which stays open underneath: DrawBrowser repaints its
+      whole box every frame, so closing Help erases the Help box with no extra work.
+      The routing puts InHelp ahead of InBrowser for exactly this nesting. }
+    5: InHelp := True;
   end;
 end;
 
@@ -4954,10 +4960,12 @@ begin
     lab := 'Display';
     PutStr((BL + BR - Length(lab)) div 2, BT + 1, lab, aDialog);
     PutStr(BL + 3, BT + 2, 'Theme:', aDialog);
-    { The frame is the focus indicator: the active control's frame is inverse,
-      so where the keys will go is readable without a second cursor. }
-    if focus = DF_LIST then attr := iDialog else attr := aDialog;
-    DrawBox(BL + 2, BT + 4, BR - 2, listBot, attr);
+    { Always the plain attr: a border cell carries the BACKGROUND as well as the glyph,
+      so an inverse frame paints a black band with a pale line in it instead of a line.
+      The list needs no frame cue of its own -- the previewed theme is inverse AND the
+      screen behind the window changes as the cursor moves, which is stronger feedback
+      than a border. A focused button marks itself by its caption. }
+    DrawBox(BL + 2, BT + 4, BR - 2, listBot, aDialog);
     for i := 0 to n - 1 do
     begin
       { The list is dense but the table is not (a theme hidden on this display
@@ -5522,13 +5530,15 @@ begin
       MouseEvt := ME_NONE;
       if MouseWasBrowser and not InBrowser then ApplyBrowserResult;
     end
+    { Help/About ahead of the browser: they can open on top of it, and the topmost
+      layer is the one that must take the key. Nothing else sets both flags. }
+    else if InHelp or InAbout then
+      HandleDialogKey
     else if InBrowser then
     begin
       HandleBrowserKey;
       if not InBrowser then ApplyBrowserResult;
     end
-    else if InHelp or InAbout then
-      HandleDialogKey
     else if InMenu then
       HandleMenuKey
     else if InMenuBar then
