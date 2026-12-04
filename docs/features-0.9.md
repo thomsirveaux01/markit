@@ -48,11 +48,11 @@ the horizontal scrollbar go inert on the wrapped path. That removes work rather 
 3. Scrollbar geometry (thumb = display rows, not lines), status line "line N", Save/export unaffected.
 4. `Options ▸ Wrap` toggle; wrap-off must reproduce today's screen exactly.
 
-**Open questions:** break at word boundaries only, with a hard break when one word exceeds the window
-(recommended) — or always hard-break? Continuation-line indent: none at first (recommended) or hanging
-indent matching the source indent? Does the horizontal scrollbar vanish entirely when wrap is on
-(recommended) or stay for wrap-off documents? Wrap column always = window width (recommended) or a
-user-set column? Global setting or per-document?
+**Decisions (locked 2026-12-04, user approved the recommended set):** break at word boundaries,
+hard-break only when a single word exceeds the window · no continuation indent at first · the
+horizontal scrollbar vanishes when wrap is on (wrap-off documents keep it) · wrap column = window
+width, not user-set · global setting, not per-document (persistence comes with the F5 `.ini` work) ·
+Home/End on a wrapped line jump to the **logical** line's start/end, not the visible row's.
 
 ---
 

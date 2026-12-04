@@ -53,6 +53,13 @@ const
     pick list includes 6, so the maths is a modulo, never an AND against stop-1. }
   TAB_STOP_DEFAULT = 8;
 
+  { F1 soft wrap: the row map's coarse index stores one prefix sum per this many
+    lines, so a mid-document edit touches only the coarse entries from its own chunk
+    on -- never a full prefix recompute (the Batch 6b failure mode). 16 keeps the
+    LineAt scan short and the coarse table small (2,048 entries x 4 B at the
+    32,767-line limit). }
+  RM_CHUNK = 16;
+
   { Attribute bytes are no longer constants. Each is derived from a per-surface
     ink pair by RefreshTheme (see TSurface), so a theme can colour the editor
     body, the chrome, dialogs and the status bar independently. No derivation
@@ -172,7 +179,21 @@ var
   { TLines (undotape) so a patch applies to the very same thing the tape tests drive. }
   Lines:   TLines;
   CurLine, CurCol: Integer;
-  VScroll, HScroll: Integer;
+  { First visible DISPLAY row with wrap on, first visible LINE with wrap off.
+    LongInt: a wrapped document's row count can reach ~13.7M (32,767 lines x 420
+    rows), far past the 16-bit Integer. }
+  VScroll: LongInt;
+  HScroll: Integer;   { inert (0) while wrap is on }
+  WrapOn: Boolean = True;   { F1: display-only soft wrap. Phase 4 adds the Options
+                               toggle; wrap-off must reproduce the pre-wrap screen
+                               exactly, which is why the legacy paint path is kept. }
+  { F1 row map, HEAP-ONLY (never DGROUP): worst case 2 B x 32,767 lines = 64 KB plus
+    the coarse table, against ~25.8 KB DGROUP headroom. RowCnt[i] = display rows line
+    i occupies; RowChunk[c] = display row where line c*RM_CHUNK starts. Maintained by
+    the RM* hooks at every edit site (section below MaxLineLen); RowTotal = last row. }
+  RowCnt:   array of Word;
+  RowChunk: array of LongInt;
+  RowTotal: LongInt;
   Modified: Boolean;
   CurFile:  string;
   UseCRLF:  Boolean;
@@ -218,7 +239,8 @@ var
   { Clipboard (T33): the text exactly as SpanText writes it, #10 = a line break, so a
     block survives New/Open and pastes back through the same patch path that cut it. } 
   ClipText: string;
-  LastVScroll, LastHScroll: Integer;
+  LastVScroll: LongInt;   { mirrors VScroll's units (display rows when wrapped) }
+  LastHScroll: Integer;
   LastCurC, LastCurR: Integer;    { hardware cursor position, -1 = unknown }
   PrevInMenu, PrevOverlay: Boolean;
   PrevMenuSel: Integer;    { popdown footprint last frame: a moving popdown must erase }
@@ -233,7 +255,11 @@ var
   ChromeStaticOk: Boolean;   { frame + bottom border already drawn }
   LastMenuSig:    LongInt;
   LastTitleFile:  string;
-  LastVSRow, LastVSCount: Integer;
+  LastVSRow: LongInt;   { VScroll at last v-bar paint (display rows when wrapped) }
+  LastVSCount: Integer;
+  LastRowTotal: LongInt;   { RowTotal at last v-bar paint: the tail and the thumb
+                              move when a line's wrap count changes, not just its
+                              line count }
   LastHSRow, LastHSMax:   Integer;
   LastStLine, LastStCol, LastStItem: Integer;
   LastStBar, LastStMenu: Boolean;
@@ -1806,6 +1832,292 @@ begin
   MaxLineLen := MaxLenCache;
 end;
 
+{ ------------------------------------------------- F1 soft wrap: the row map --
+  Wrap is display-only: document bytes are never touched, and a logical line may
+  occupy several display rows. The map answers "which line owns display row N"
+  (RMLineAt) and "which display row does line i start on" (RMLineStart), and it
+  lives on the heap, never in DGROUP (see the declaration). The wrap column is
+  the window width, not a setting. A break lands after the last SPACE or TAB
+  inside a row (the whitespace stays on the row, invisible at its right edge) --
+  or hard at the row's right edge when no whitespace fits, snapping to a
+  character start when the edge falls inside a TAB's padding. A space sitting
+  exactly on the right edge starts the next row: a one-cell continuation indent
+  in that one case, accepted (dropping the space would lose a visible byte).
+  RMLineChanged/RMSplit/RMJoin are the per-keystroke hooks: O(one line + the
+  coarse entries after it), never a full prefix recompute. RMRebuild (O(document))
+  is for document replacement and patches whose shape the cheap hooks do not own. }
+
+function RMWrapWidth: Integer;
+begin
+  RMWrapWidth := EDIT_RIGHT - EDIT_LEFT + 1;
+end;
+
+{ The 1-based byte where the display row AFTER the one starting at (b, v0)
+  begins, or Length(line)+1 when the current row reaches the line end; nextV =
+  that row's start column. One forward walk: the break byte is tracked as the
+  walk goes, so no column->byte re-derivation (which would cost O(column) per
+  row). }
+function RMNextBreak(const line: string; b, v0, W: Integer;
+  out nextV: Integer): Integer;
+var
+  p, v, cw: Integer;   { cw = this character's width; W is the window width }
+  ch: Byte;
+  lastBreak, lastBreakByte: Integer;
+begin
+  lastBreak := -1;
+  lastBreakByte := b;
+  p := b;
+  v := v0;
+  while p <= Length(line) do
+  begin
+    if v >= v0 + W then
+    begin
+      { This character starts at or past the row's right edge: break before it --
+        after the last whitespace that fit, or hard at its start (a TAB straddling
+        the edge moves whole to the next row, where it re-anchors at column 0). }
+      if lastBreak >= 0 then
+      begin
+        Result := lastBreakByte;
+        nextV := lastBreak;
+      end
+      else
+      begin
+        Result := p;
+        nextV := v;
+      end;
+      Exit;
+    end;
+    ch := Ord(line[p]);
+    if ch = 9 then cw := TabWidth(v)
+    else if IsCont(ch) then cw := 0
+    else cw := 1;
+    if (ch = 32) or (ch = 9) then
+    begin
+      lastBreak := v + cw;
+      lastBreakByte := p + 1;   { space and TAB are single bytes }
+    end;
+    Inc(v, cw);
+    if IsCont(ch) then Inc(p)
+    else Inc(p, Utf8CharLen(ch));
+  end;
+  Result := Length(line) + 1;
+  nextV := v;
+end;
+
+{ Display rows a line occupies at width W. Empty line = one row. }
+function RMWrapCount(const line: string; W: Integer): Integer;
+var
+  b, v, n: Integer;
+  nextV: Integer;
+begin
+  n := 1;
+  b := 1;
+  v := 0;
+  while True do
+  begin
+    b := RMNextBreak(line, b, v, W, nextV);
+    if b > Length(line) then Break;
+    Inc(n);
+    v := nextV;
+  end;
+  Result := n;
+end;
+
+{ Rebuild the whole map. For document replacement (New, load) and patches whose
+  shape the cheap hooks do not own (paste, undo, redo, selection replace). }
+procedure RMRebuild;
+var
+  i: Integer;
+  r: LongInt;
+begin
+  SetLength(RowCnt, Length(Lines));
+  for i := 0 to High(Lines) do
+    RowCnt[i] := RMWrapCount(Lines[i], RMWrapWidth);
+  SetLength(RowChunk, (Length(Lines) - 1) div RM_CHUNK + 1);
+  r := 0;
+  for i := 0 to High(Lines) do
+  begin
+    if (i mod RM_CHUNK) = 0 then RowChunk[i div RM_CHUNK] := r;
+    Inc(r, RowCnt[i]);
+  end;
+  RowTotal := r;
+end;
+
+{ Add delta to every coarse entry whose start line is >= fromLine, and to the
+  total. The caller has already recomputed the changed lines' RowCnt. }
+procedure RMDelta(fromLine: Integer; delta: Integer);
+var
+  c: Integer;
+begin
+  if delta = 0 then Exit;
+  for c := (fromLine + RM_CHUNK - 1) div RM_CHUNK to High(RowChunk) do
+    Inc(RowChunk[c], delta);
+  Inc(RowTotal, delta);
+end;
+
+{ Line i's content changed; the line count did not. Lines from i+1 on shift by
+  the count delta; line i's own start row is untouched. }
+procedure RMLineChanged(i: Integer);
+var
+  old: Word;
+begin
+  old := RowCnt[i];
+  RowCnt[i] := RMWrapCount(Lines[i], RMWrapWidth);
+  RMDelta(i + 1, Integer(RowCnt[i]) - Integer(old));
+end;
+
+{ Line i was split into i and i+1; the caller has already grown Lines. }
+procedure RMSplit(i: Integer);
+var
+  old: Word;
+  n, c, k, need: Integer;
+  r: LongInt;
+begin
+  n := Length(Lines);
+  old := RowCnt[i];
+  need := (n - 1) div RM_CHUNK + 1;
+  if need > Length(RowChunk) then
+  begin
+    { The document just crossed a chunk boundary: the new last chunk starts at
+      line n-1. Seed it from the PRE-split counts so RMDelta below shifts it
+      like every other affected entry. }
+    SetLength(RowChunk, need);
+    r := 0;
+    for k := 0 to n - 2 do Inc(r, RowCnt[k]);
+    RowChunk[need - 1] := r;
+  end;
+  SetLength(RowCnt, n);
+  for c := n - 1 downto i + 2 do
+    RowCnt[c] := RowCnt[c - 1];
+  RowCnt[i]   := RMWrapCount(Lines[i], RMWrapWidth);
+  RowCnt[i+1] := RMWrapCount(Lines[i+1], RMWrapWidth);
+  RMDelta(i + 1, Integer(RowCnt[i]) + Integer(RowCnt[i+1]) - Integer(old));
+end;
+
+{ Lines i and i+1 were joined into i; the caller has already shrunk Lines. }
+procedure RMJoin(i: Integer);
+var
+  old: Word;
+  n, c, need: Integer;
+begin
+  n := Length(Lines);
+  old := RowCnt[i] + RowCnt[i+1];   { pre-join counts of the two lines }
+  for c := i + 1 to n - 1 do
+    RowCnt[c] := RowCnt[c + 1];
+  RowCnt[i] := RMWrapCount(Lines[i], RMWrapWidth);
+  SetLength(RowCnt, n);
+  RMDelta(i + 1, Integer(RowCnt[i]) - Integer(old));
+  { The document may have shrunk past a chunk boundary: drop the stale entry. }
+  need := (n - 1) div RM_CHUNK + 1;
+  if need < Length(RowChunk) then SetLength(RowChunk, need);
+end;
+
+{ The display row where line i begins: the coarse entry plus the per-line
+  counts inside its chunk. O(RM_CHUNK). }
+function RMLineStart(i: Integer): LongInt;
+var
+  c, k: Integer;
+begin
+  c := i div RM_CHUNK;
+  Result := RowChunk[c];
+  for k := c * RM_CHUNK to i - 1 do
+    Inc(Result, RowCnt[k]);
+end;
+
+{ The line that owns display row `row` (row must be < RowTotal): binary search
+  over the coarse table, then a per-line scan inside the chunk. }
+function RMLineAt(row: LongInt): Integer;
+var
+  lo, hi, mid, c: Integer;
+  r: LongInt;
+begin
+  lo := 0;
+  hi := High(RowChunk);
+  while lo < hi do
+  begin
+    mid := (lo + hi + 1) div 2;
+    if RowChunk[mid] <= row then lo := mid
+    else hi := mid - 1;
+  end;
+  c := lo * RM_CHUNK;
+  r := RowChunk[lo];
+  while (c < Length(Lines)) and (r + RowCnt[c] <= row) do
+  begin
+    Inc(r, RowCnt[c]);
+    Inc(c);
+  end;
+  Result := c;
+end;
+
+{ The display row (within the line) holding byte col, and the caret's visual
+  column inside that row. The walk stops at the caret, so it costs O(col) like
+  the VCols the caret maths already paid. }
+procedure RMCaretPos(const line: string; W: Integer; col: Integer;
+  out rowIdx, colInRow: Integer);
+var
+  b, v, C, nextV: Integer;
+begin
+  C := VCols(line, col);
+  rowIdx := 0;
+  b := 1;
+  v := 0;
+  while True do
+  begin
+    b := RMNextBreak(line, b, v, W, nextV);
+    if (b > Length(line)) or (nextV > C) then Break;
+    Inc(rowIdx);
+    v := nextV;
+  end;
+  colInRow := C - v;
+end;
+
+{ The caret's row and in-row column, cached per (document revision, line, col,
+  tab stop): UpdateScroll and RenderAll both need it per frame, and recomputing
+  twice doubles the walk. Any edit bumps DocRev, so the cache cannot go stale; a
+  TabStop change re-wraps every line, so it is keyed too. }
+var
+  CaretRev: LongInt = -1;
+  CaretLine, CaretCol: Integer;
+  CaretTab: Word;
+  CaretRowIdx, CaretColInRow: Integer;
+
+procedure CaretPos(out rowIdx, colInRow: Integer);
+begin
+  if (CaretRev = DocRev) and (CaretLine = CurLine) and (CaretCol = CurCol) and
+     (CaretTab = TabStop) then
+  begin
+    rowIdx := CaretRowIdx;
+    colInRow := CaretColInRow;
+    Exit;
+  end;
+  RMCaretPos(Lines[CurLine], RMWrapWidth, CurCol, rowIdx, colInRow);
+  CaretRev := DocRev;
+  CaretLine := CurLine;
+  CaretCol := CurCol;
+  CaretTab := TabStop;
+  CaretRowIdx := rowIdx;
+  CaretColInRow := colInRow;
+end;
+
+{ Wrap on: the view moves in display-row units, so the caret's LINE must sit
+  inside the viewport's line range -- the first and last lines the viewport's
+  rows own. SetVScroll, WheelScroll and the drag auto-scroll all carry the
+  caret this way. No-op with wrap off (their legacy line maths already does it). }
+procedure ClampCaretToViewport;
+var
+  lo, hi: Integer;
+  edge: LongInt;
+begin
+  if not WrapOn then Exit;
+  lo := RMLineAt(VScroll);
+  edge := VScroll + (EDIT_BOTTOM - EDIT_TOP + 1) - 1;
+  if edge >= RowTotal then hi := High(Lines)
+  else hi := RMLineAt(edge);
+  if CurLine < lo then CurLine := lo
+  else if CurLine > hi then CurLine := hi;
+  if CurCol > Length(Lines[CurLine]) then CurCol := Length(Lines[CurLine]);
+end;
+
 procedure AddLine(const s: string);
 begin
   EditIdx := -1;
@@ -1860,6 +2172,7 @@ begin
   Modified := False;
   CurFile  := '';
   UseCRLF  := False;
+  if WrapOn then RMRebuild;
 end;
 
 { s may be a multi-byte UTF-8 sequence (from OemToUtf8); CurCol is a byte
@@ -1876,6 +2189,7 @@ begin
   line := line + c;
   line := line + Copy(Lines[CurLine], CurCol+1, MaxInt);
   Lines[CurLine] := line;
+  if WrapOn then RMLineChanged(CurLine);
   Inc(CurCol, Length(c));
   Inc(DocRev);
   LineDirty[CurLine] := True;
@@ -1902,6 +2216,8 @@ begin
   Inc(CurLine);
   CurCol := 0;
   Modified := True;
+  { The split line is now CurLine-1 and CurLine: re-wrap just those two. }
+  if WrapOn then RMSplit(CurLine - 1);
 end;
 
 procedure DoBackspace;
@@ -1921,6 +2237,7 @@ begin
     EditIdx := CurLine;
     EditOldLen := Length(line);
     Lines[CurLine] := Copy(line, 1, start-1) + Copy(line, CurCol+1, MaxInt);
+    if WrapOn then RMLineChanged(CurLine);
     CurCol := start-1;
     Inc(DocRev);
     LineDirty[CurLine] := True;
@@ -1933,6 +2250,8 @@ begin
     CurCol := Length(prev);
     Dec(CurLine);
     DeleteLine(CurLine+1);
+    { The joined line is CurLine: re-wrap it, fold the two counts into one. }
+    if WrapOn then RMJoin(CurLine);
     Inc(DocRev);
     LineDirty[CurLine] := True;
   end
@@ -1958,6 +2277,7 @@ begin
     EditIdx := CurLine;
     EditOldLen := Length(line);
     Lines[CurLine] := Copy(line, 1, CurCol) + Copy(line, CurCol+n+1, MaxInt);
+    if WrapOn then RMLineChanged(CurLine);
     Inc(DocRev);
     LineDirty[CurLine] := True;
   end
@@ -1967,6 +2287,8 @@ begin
     EditIdx := -1;
     Lines[CurLine] := line + Lines[CurLine+1];
     DeleteLine(CurLine+1);
+    { The joined line is CurLine: re-wrap it, fold the two counts into one. }
+    if WrapOn then RMJoin(CurLine);
     LineDirty[CurLine] := True;
   end
   else did := False;   { cursor at the very end of the document }
@@ -1984,6 +2306,9 @@ begin
   Inc(DocRev);
   MarkAllDirty;      { also blanks the tail rows a shortened document uncovers }
   SelClear;          { the anchor can only dangle now }
+  { A patch may have reshaped several lines (paste, undo, redo, selection
+    replace): the cheap single-line hooks do not own that shape, so rebuild. }
+  if WrapOn then RMRebuild;
 end;
 
 procedure DoUndo;
@@ -2312,23 +2637,32 @@ begin
   SelRepaint;
 end;
 
-{ Move the view to document line `want`, carrying the caret with it. UpdateScroll
-  runs after every event and snaps VScroll back to keep the caret visible, so a view
-  move that leaves the caret behind is silently undone. }
-procedure SetVScroll(want: Integer);
+{ Move the view to display row `want` (line `want` with wrap off), carrying the
+  caret with it. UpdateScroll runs after every event and snaps VScroll back to keep
+  the caret visible, so a view move that leaves the caret behind is silently undone. }
+procedure SetVScroll(want: LongInt);
 var visH, nl: Integer;
 begin
   if want < 0 then want := 0;
-  if want > High(Lines) then want := High(Lines);
-  VScroll := want;
-  visH := EDIT_BOTTOM - EDIT_TOP + 1;
-  nl := CurLine;
-  if nl < VScroll then nl := VScroll
-  else if nl >= VScroll + visH then nl := VScroll + visH - 1;
-  if nl <> CurLine then
+  if WrapOn then
   begin
-    CurLine := nl;
-    if CurCol > Length(Lines[CurLine]) then CurCol := Length(Lines[CurLine]);
+    if want > RowTotal - 1 then want := RowTotal - 1;
+    VScroll := want;
+    ClampCaretToViewport;
+  end
+  else
+  begin
+    if want > High(Lines) then want := High(Lines);
+    VScroll := want;
+    visH := EDIT_BOTTOM - EDIT_TOP + 1;
+    nl := CurLine;
+    if nl < VScroll then nl := VScroll
+    else if nl >= VScroll + visH then nl := VScroll + visH - 1;
+    if nl <> CurLine then
+    begin
+      CurLine := nl;
+      if CurCol > Length(Lines[CurLine]) then CurCol := Length(Lines[CurLine]);
+    end;
   end;
 end;
 
@@ -2355,20 +2689,28 @@ begin
   while MouseWheelAcc > 0 do     { WheelAPI: positive = rolled down/away from the user }
   begin
     Dec(MouseWheelAcc);
-    if VScroll + visH - 1 < High(Lines) then Inc(VScroll);
+    if WrapOn then
+      if VScroll + visH - 1 < RowTotal - 1 then Inc(VScroll)
+    else
+      if VScroll + visH - 1 < High(Lines) then Inc(VScroll);
   end;
   while MouseWheelAcc < 0 do
   begin
     Inc(MouseWheelAcc);
     if VScroll > 0 then Dec(VScroll);
   end;
-  nl := CurLine;
-  if nl < VScroll then nl := VScroll
-  else if nl >= VScroll + visH then nl := VScroll + visH - 1;
-  if nl <> CurLine then
+  if WrapOn then
+    ClampCaretToViewport
+  else
   begin
-    CurLine := nl;
-    if CurCol > Length(Lines[CurLine]) then CurCol := Length(Lines[CurLine]);
+    nl := CurLine;
+    if nl < VScroll then nl := VScroll
+    else if nl >= VScroll + visH then nl := VScroll + visH - 1;
+    if nl <> CurLine then
+    begin
+      CurLine := nl;
+      if CurCol > Length(Lines[CurLine]) then CurCol := Length(Lines[CurLine]);
+    end;
   end;
 end;
 
@@ -2406,8 +2748,11 @@ begin
         visH := EDIT_BOTTOM - EDIT_TOP + 1;
         if (MouseRow <= EDIT_TOP) and (VScroll > 0) then
           Dec(VScroll)
-        else if (MouseRow >= EDIT_BOTTOM) and (VScroll + visH - 1 < High(Lines)) then
-          Inc(VScroll);
+        else if (MouseRow >= EDIT_BOTTOM) then
+          if WrapOn then
+            if VScroll + visH - 1 < RowTotal - 1 then Inc(VScroll)
+          else
+            if VScroll + visH - 1 < High(Lines) then Inc(VScroll);
         PlaceCaretAtCell(MouseCol, MouseRow);
         SelRepaint;
       end;
@@ -2532,26 +2877,42 @@ begin
 end;
 
 procedure UpdateScroll;
-var visH, visW, curV, hsV: Integer;
+var visH, visW, curV, hsV, rowIdx, colInRow: Integer;
   line: string;
+  caretRow: LongInt;
 begin
   line := Lines[CurLine];
   visH := EDIT_BOTTOM - EDIT_TOP + 1;
   visW := EDIT_RIGHT - EDIT_LEFT + 1;
-  if CurLine < VScroll then VScroll := CurLine;
-  if CurLine >= VScroll + visH then VScroll := CurLine - visH + 1;
-  if VScroll < 0 then VScroll := 0;
-  if VScroll > High(Lines) then VScroll := High(Lines);
-  if VScroll < 0 then VScroll := 0;
-  { columns, not bytes: a TAB spans several columns, so byte maths scrolls at
-    the wrong point -- and part-way into a TAB -- on a tabbed line }
-  curV := VCols(line, CurCol);
-  hsV  := VCols(line, HScroll);
-  if curV < hsV then
-    HScroll := CurCol
-  else if curV >= hsV + visW then
-    HScroll := ByteAtCol(line, curV - visW + 1) - 1;   { ByteAtCol returns 1-based }
-  if HScroll < 0 then HScroll := 0;
+  if WrapOn then
+  begin
+    { The caret's DISPLAY row must sit in the viewport; HScroll is inert: a row
+      is exactly the window wide, so there is nothing to scroll sideways. }
+    if HScroll <> 0 then HScroll := 0;
+    CaretPos(rowIdx, colInRow);
+    caretRow := RMLineStart(CurLine) + rowIdx;
+    if caretRow < VScroll then VScroll := caretRow;
+    if caretRow >= VScroll + visH then VScroll := caretRow - visH + 1;
+    if VScroll < 0 then VScroll := 0;
+    if VScroll > RowTotal - 1 then VScroll := RowTotal - 1;
+  end
+  else
+  begin
+    if CurLine < VScroll then VScroll := CurLine;
+    if CurLine >= VScroll + visH then VScroll := CurLine - visH + 1;
+    if VScroll < 0 then VScroll := 0;
+    if VScroll > High(Lines) then VScroll := High(Lines);
+    if VScroll < 0 then VScroll := 0;
+    { columns, not bytes: a TAB spans several columns, so byte maths scrolls at
+      the wrong point -- and part-way into a TAB -- on a tabbed line }
+    curV := VCols(line, CurCol);
+    hsV  := VCols(line, HScroll);
+    if curV < hsV then
+      HScroll := CurCol
+    else if curV >= hsV + visW then
+      HScroll := ByteAtCol(line, curV - visW + 1) - 1;   { ByteAtCol returns 1-based }
+    if HScroll < 0 then HScroll := 0;
+  end;
   { a scroll change re-exposes different lines: everything must be rebuilt }
   if (VScroll <> LastVScroll) or (HScroll <> LastHScroll) then
   begin
@@ -2893,6 +3254,7 @@ begin
   StatusMsg := StatusMsg + 'B ';
   StatusMsg := StatusMsg + Int16ToStr(Length(Lines));
   StatusMsg := StatusMsg + 'L';
+  if WrapOn then RMRebuild;
   RenderAll;
 end;
 
@@ -3775,6 +4137,8 @@ begin
   if TabStop = 0 then StatusMsg := StatusMsg + 'raw'
   else StatusMsg := StatusMsg + Int16ToStr(TabStop);
   MarkAllDirty;
+  { A new tab width re-wraps every line: the whole row map is stale. }
+  if WrapOn then RMRebuild;
 end;
 
 { Left column of menu i's caption: captions pack from column 1 with a one-column gap, and a
@@ -3846,9 +4210,159 @@ begin
     PutCell(FRAME_LCOL, r, G_V, aBody);
 end;
 
-procedure DrawTextArea;
+{ F1: paint one display row of a line -- the segment from byte b to the wrap
+  break -- and on exit leave (b, vcol) at the NEXT row's start (b =
+  Length(line)+1 when the line ends). The walk emits the cells and finds the
+  break in one pass, so a line costs one walk per dirty repaint. screenRow is
+  1-based; base = the Shadow index of that row's first text cell. The break
+  rule is RMNextBreak's: after the last whitespace that fit, or hard at the
+  character that does not. }
+procedure PaintWrappedLineRow(screenRow, base: Integer; const line: string;
+  var b, vcol: Integer; visW: Integer; selLo, selHi: Integer);
 var
-  i, j, b, cell, base, n, vcol, pad, tail: Integer;
+  v0, p, w, cell, pad: Integer;
+  ch, oem: Byte;
+  attr: Byte;
+  lastBreak, lastBreakByte: Integer;
+begin
+  for cell := 0 to visW-1 do
+  begin
+    Shadow[base + cell].Ch   := 32;
+    Shadow[base + cell].Attr := bBody;
+  end;
+  RowDirty[screenRow] := True;
+  DirtyAny := True;
+  v0 := vcol;
+  p := b;
+  lastBreak := -1;
+  lastBreakByte := b;
+  while p <= Length(line) do
+  begin
+    if vcol >= v0 + visW then
+    begin
+      if lastBreak >= 0 then
+      begin
+        { The row ends at the break, NOT the edge: the walk already painted the
+          cells between the break and the edge, and the next row repaints them --
+          blank the overlap or every word-broken row shows its tail twice. }
+        for cell := lastBreak - v0 to visW - 1 do
+        begin
+          Shadow[base + cell].Ch   := 32;
+          Shadow[base + cell].Attr := bBody;
+        end;
+        b := lastBreakByte;
+        vcol := lastBreak;
+      end
+      else
+        b := p;   { hard break: vcol already holds this character's start }
+      Exit;
+    end;
+    ch := Ord(line[p]);
+    if ch = 9 then w := TabWidth(vcol)
+    else if IsCont(ch) then w := 0
+    else w := 1;
+    if (ch = 32) or (ch = 9) then
+    begin
+      lastBreak := vcol + w;
+      lastBreakByte := p + 1;   { space and TAB are single bytes }
+    end;
+    if w > 0 then
+    begin
+      pad := w;
+      if vcol + pad > v0 + visW then pad := v0 + visW - vcol;   { clip at the edge }
+      { b is 1-based, the span is 0-based: a cell belongs to the selection when
+        its FIRST byte does, so a TAB shades every cell it expands into }
+      if (p - 1 >= selLo) and (p - 1 < selHi) then attr := iBody
+      else attr := aBody;
+      if (ch = 9) and (TabStop = 0) then
+      begin
+        { raw tab: one cell holding the tab byte, the CP437 tab glyph }
+        Shadow[base + (vcol - v0)].Ch   := 9;
+        Shadow[base + (vcol - v0)].Attr := attr;
+      end
+      else if ch = 9 then
+        for cell := 0 to pad-1 do
+        begin
+          Shadow[base + (vcol - v0) + cell].Ch   := 32;
+          Shadow[base + (vcol - v0) + cell].Attr := attr;
+        end
+      else
+      begin
+        if ch < $80 then oem := ch
+        else oem := OemFromCp(Utf8CpAt(line, p));
+        Shadow[base + (vcol - v0)].Ch   := oem;
+        Shadow[base + (vcol - v0)].Attr := attr;
+      end;
+    end;
+    Inc(vcol, w);
+    if IsCont(ch) then Inc(p)
+    else Inc(p, Utf8CharLen(ch));
+  end;
+  b := Length(line) + 1;   { the line ends inside this row }
+end;
+
+{ F1: the wrapped text area. VScroll is in display-row units: the first visible
+  line is RMLineAt(VScroll), and each visible line paints its rows in turn.
+  Clean lines are skipped (their rows are already in the shadow) but their row
+  count still advances the row cursor. HScroll is inert: a row is exactly the
+  window wide, so there is nothing to scroll sideways. }
+procedure DrawTextAreaWrapped;
+var
+  j, b, painted, vcol: Integer;
+  line: string;
+  visH, visW: Integer;
+  selLo, selHi: Integer;
+  row, tail: LongInt;
+  firstLine: Integer;
+begin
+  visH := EDIT_BOTTOM - EDIT_TOP + 1;
+  visW := EDIT_RIGHT - EDIT_LEFT + 1;
+  if VScroll < 0 then VScroll := 0;
+  if VScroll >= RowTotal then VScroll := RowTotal - 1;
+  firstLine := RMLineAt(VScroll);
+  row := VScroll;
+  j := firstLine;
+  while (row < VScroll + visH) and (j < Length(Lines)) do
+  begin
+    painted := 0;
+    if LineDirty[j] then
+    begin
+      LineDirty[j] := False;
+      line := Lines[j];
+      SelSpanFor(j, Length(line), selLo, selHi);
+      b := 1;
+      vcol := 0;
+      while (painted < RowCnt[j]) and (row < VScroll + visH) and (b <= Length(line)) do
+      begin
+        PaintWrappedLineRow(row - VScroll + EDIT_TOP,
+          (row - VScroll + EDIT_TOP - 1) * COLS + EDIT_LEFT - 1,
+          line, b, vcol, visW, selLo, selHi);
+        Inc(row);
+        Inc(painted);
+      end;
+    end;
+    Inc(row, RowCnt[j] - painted);
+    Inc(j);
+  end;
+  { Blank the rows below the last display row. LineDirty cannot reach them
+    (sized to Lines), so this is the only thing that clears overlay pixels
+    there. }
+  if TailDirty then
+  begin
+    tail := RowTotal - VScroll;   { first viewport row past the document }
+    if tail < 0 then tail := 0;
+    if tail < visH then
+      FillRect(EDIT_LEFT, EDIT_TOP + tail, EDIT_RIGHT, EDIT_BOTTOM, 32, bBody);
+    TailDirty := False;
+  end;
+end;
+
+{ The wrap-off paint, kept intact: Phase 4's gate is that wrap-off reproduces
+  the pre-wrap screen byte-for-byte. }
+procedure DrawTextAreaLegacy;
+var
+  i, j, b, cell, base, n, vcol, pad: Integer;
+  tail: LongInt;   { VScroll is LongInt; wrap-off keeps it within Integer range }
   line: string;
   visH, visW: Integer;
   ch, oem: Byte;
@@ -3940,9 +4454,16 @@ begin
   end;
 end;
 
+procedure DrawTextArea;
+begin
+  if WrapOn then DrawTextAreaWrapped
+  else DrawTextAreaLegacy;
+end;
+
 procedure DrawVScrollBar;
 var
-  r, visH, trackH, total, thumbTop: Integer;
+  r, visH, trackH, thumbTop: Integer;
+  total: LongInt;   { RowTotal when wrapped: display rows, not lines }
 begin
   { EDIT puts the up/down arrows ON the first and last text rows of the scrollbar
     column -- they used to sit on the border rows, and the bottom one no longer
@@ -3951,7 +4472,8 @@ begin
     those two counts are no longer equal, and conflating them mis-scales the thumb. }
   visH  := EDIT_BOTTOM - EDIT_TOP + 1;
   trackH := EDIT_BOTTOM - EDIT_TOP - 1;
-  total := Length(Lines);
+  if WrapOn then total := RowTotal
+  else total := Length(Lines);
   { The thumb is ONE CELL marking POSITION, not a bar whose length encodes the
     visible fraction -- measured off EDIT.COM's video RAM, where the thumb is a single
     space carrying the inverse attribute, sitting at the head of the track when the
@@ -3975,6 +4497,16 @@ procedure DrawHScrollBar;
 var
   c, visW, trackW, total, thumbLeft: Integer;
 begin
+  if WrapOn then
+  begin
+    { No horizontal scroll while wrapped: a row is exactly the window wide. The
+      row blanks, but the end bars stay -- the left border and the scrollbar
+      column must not gap. }
+    FillRect(1, HSCROLL_ROW, COLS, HSCROLL_ROW, 32, bBody);
+    PutCell(FRAME_LCOL,  HSCROLL_ROW, G_V, aBody);
+    PutCell(VSCROLL_COL, HSCROLL_ROW, G_V, aBody);
+    Exit;
+  end;
   { Measured off EDIT: this row carries a vertical bar at BOTH ends (col 1 and the
     scrollbar column -- EDIT's right bar is how the scrollbar column terminates), the
     arrows one cell inside them, and the track between. The row fills and draws its
@@ -3991,7 +4523,8 @@ begin
     the inverse attr, not a bar whose length encodes the visible fraction. }
   thumbLeft := 0;
   if (total > visW) and (trackW > 1) then
-    thumbLeft := HScroll * (trackW - 1) div (total - visW);
+    { LongInt: HScroll x (trackW-1) overflows 16-bit past ~437 bytes scrolled }
+    thumbLeft := LongInt(HScroll) * (trackW - 1) div (total - visW);
   if thumbLeft > trackW - 1 then thumbLeft := trackW - 1;  { clamp: HScroll is trusted, not assumed }
   for c := 3 to FRAME_RCOL-1 do
     PutCell(c, HSCROLL_ROW, G_TRACK, aBody);
@@ -4282,7 +4815,8 @@ end;
   drag repeats both -- ME_DRAG fires once per motion, so jiggling the held button on an
   arrow scrolls. Holding it perfectly still still does nothing: there is no timer. }
 procedure HandleMouseVBar;
-var visH, trackH, total, slot: Integer;
+var visH, trackH, slot: Integer;
+  total: LongInt;   { RowTotal when wrapped: display rows, not lines }
 begin
   if (MouseRow < EDIT_TOP) or (MouseRow > EDIT_BOTTOM) then Exit;   { corner cells inert }
   if MouseRow = EDIT_TOP then begin SetVScroll(VScroll - 1); Exit; end;
@@ -4292,9 +4826,11 @@ begin
   if trackH < 2 then Exit;
   slot := MouseRow - (EDIT_TOP + 1);
   if slot > trackH - 1 then slot := trackH - 1;
-  total := Length(Lines);
+  if WrapOn then total := RowTotal
+  else total := Length(Lines);
   if total <= visH then begin SetVScroll(0); Exit; end;
-  SetVScroll(slot * (total - visH) div (trackH - 1));   { inverse of the thumb map }
+  { LongInt: slot x (total - visH) overflows 16-bit on a wrapped document }
+  SetVScroll(LongInt(slot) * (total - visH) div (trackH - 1));   { inverse of the thumb map }
 end;
 
 { Horizontal bar, same shape. The step is one BYTE, the unit HScroll and the thumb map
@@ -4634,9 +5170,11 @@ end;
 procedure RenderAll;
 var
   c, r, b, m: Integer;
+  rowIdx, colInRow: Integer;
   line: string;
   Overlay, ForceChrome: Boolean;
   sig: LongInt;
+  caretRow: LongInt;
   t0, t1, t2, t3, t4, p0: LongInt;
 begin
   { overlays and menu popdowns paint over text rows: when they open or
@@ -4647,8 +5185,10 @@ begin
   if (Overlay <> PrevOverlay) or (InMenu <> PrevInMenu) or
      (InMenu and ((MenuSel <> PrevMenuSel) or (SubOpen <> PrevSubOpen))) then MarkAllDirty;
   { A document that shrank (deleted last line, New, loading a shorter file) can
-    leave the old last rows showing with no line dirty at all - T34 backstop. }
-  if (Length(Lines) <> LastVSCount) or (VScroll <> LastVSRow) then TailDirty := True;
+    leave the old last rows showing with no line dirty at all - T34 backstop.
+    When wrapped, a line's wrap count changing moves the tail too. }
+  if (Length(Lines) <> LastVSCount) or (VScroll <> LastVSRow) or
+     (RowTotal <> LastRowTotal) then TailDirty := True;
   { Chrome (menu/title/frame/scrollbars/status) is static unless an input
     changes, and typing changes none; overlays force a redraw as insurance. }
   ForceChrome := Overlay or InMenu or (Overlay <> PrevOverlay) or
@@ -4673,8 +5213,14 @@ begin
   if ForceChrome then
   begin DrawFrame; ChromeStaticOk := True; end;   { no bottom border: EDIT has none }
 
-  if ForceChrome or (VScroll <> LastVSRow) or (Length(Lines) <> LastVSCount) then
-  begin DrawVScrollBar; LastVSRow := VScroll; LastVSCount := Length(Lines); end;
+  if ForceChrome or (VScroll <> LastVSRow) or (Length(Lines) <> LastVSCount) or
+     (RowTotal <> LastRowTotal) then
+  begin
+    DrawVScrollBar;
+    LastVSRow := VScroll;
+    LastVSCount := Length(Lines);
+    LastRowTotal := RowTotal;
+  end;
 
   m := MaxLineLen;
   if ForceChrome or (HScroll <> LastHSRow) or (m <> LastHSMax) then
@@ -4716,13 +5262,28 @@ begin
   begin c := 1; r := STATUS_ROW; end
   else
   begin
-    { the caret sits at a screen COLUMN: one cell per character, a TAB to its
-      stop, counted from the first visible character }
-    line := Lines[CurLine];
-    b := HScroll + 1;
-    while (b > 1) and (b <= Length(line)) and IsCont(Ord(line[b])) do Dec(b);
-    c := EDIT_LEFT + (VCols(line, CurCol) - VCols(line, b - 1));
-    r := EDIT_TOP + (CurLine - VScroll);
+    if WrapOn then
+    begin
+      { The caret sits on the display row that holds its byte: the row map gives
+        the row, CaretPos the column inside it. Clamped in LongInt first: the
+        off-screen offset can exceed the 16-bit range on a wrapped document. }
+      CaretPos(rowIdx, colInRow);
+      caretRow := RMLineStart(CurLine) + rowIdx - VScroll;
+      if caretRow < 0 then caretRow := 0;
+      if caretRow > EDIT_BOTTOM - EDIT_TOP then caretRow := EDIT_BOTTOM - EDIT_TOP;
+      r := EDIT_TOP + Integer(caretRow);
+      c := EDIT_LEFT + colInRow;
+    end
+    else
+    begin
+      { the caret sits at a screen COLUMN: one cell per character, a TAB to its
+        stop, counted from the first visible character }
+      line := Lines[CurLine];
+      b := HScroll + 1;
+      while (b > 1) and (b <= Length(line)) and IsCont(Ord(line[b])) do Dec(b);
+      c := EDIT_LEFT + (VCols(line, CurCol) - VCols(line, b - 1));
+      r := EDIT_TOP + (CurLine - VScroll);
+    end;
     if c < EDIT_LEFT then c := EDIT_LEFT;
     if c > EDIT_RIGHT then c := EDIT_RIGHT;
     if r < EDIT_TOP then r := EDIT_TOP;
@@ -5598,7 +6159,7 @@ begin
   for i := 1 to ROWS do RowDirty[i] := True;
   DirtyAny := True;
   ChromeStaticOk := False;
-  LastMenuSig := -1; LastVSRow := -1; LastVSCount := -1;
+  LastMenuSig := -1; LastVSRow := -1; LastVSCount := -1; LastRowTotal := -1;
   LastHSRow := -1;   LastHSMax := -1;
   LastStLine := -1;  LastStCol := -1; LastStItem := -1;
   TapeInit;
