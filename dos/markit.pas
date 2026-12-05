@@ -23,22 +23,24 @@ const
   APP_VERSION = 'v0.1.0';
   APP_BUILD   = 26;
 
-  COLS = 80;
-  ROWS = 25;
-  CELLS = COLS * ROWS;
+  COLS    = 80;
+  MAXROWS = 50;   { F7: static video buffers are sized to the tallest mode (80x50) }
+  CELLS   = COLS * MAXROWS;
+  ROWVALS: array[0..2] of Byte = (25, 43, 50);  { F7: the row choices, index 0..2 }
 
   { EDIT frame, measured off MS-DOS EDIT 6.22 by reading its screen cells rather than
     eyeballing a screenshot: 1 menu, 2 top border, 3..23 text, 24 h-scrollbar,
     25 status. EDIT draws NO bottom border row and NO right border column -- the text
     runs straight into the scrollbar, and that is what buys the extra row and column
     (21 x 78 where the bordered frame fitted 20 x 77). The right vertical appears only
-    when the scrollbars are switched off, a future Options setting. }
+    when the scrollbars are switched off, a future Options setting.
+    F7: the three bottom rows are DERIVED from the live ScreenRows (25/43/50) by
+    SetupLayout -- STATUS_ROW=ScreenRows, HSCROLL_ROW=ScreenRows-1,
+    EDIT_BOTTOM=ScreenRows-2 -- so the text area grows with the mode; MENU_ROW,
+    TITLE_ROW and EDIT_TOP stay fixed at the top. }
   MENU_ROW    = 1;
   TITLE_ROW   = 2;
   EDIT_TOP    = 3;
-  EDIT_BOTTOM = 23;
-  HSCROLL_ROW = 24;
-  STATUS_ROW  = 25;
   VSCROLL_COL = 80;
   FRAME_LCOL  = 1;
   FRAME_RCOL  = 79;   { last text column, and the last dash of the top border }
@@ -167,6 +169,14 @@ var
   IsMono: Boolean;
   VideoKind: TVideoKind;   { measured class, set by InitVideo; drives theming }
   OrigMode: Byte;   { video mode to restore on exit }
+  { F7: live text-row count (25/43/50) and the adapter's ceiling (MDA/CGA 25, EGA 43,
+    VGA 50). The three bottom layout rows are derived from ScreenRows by SetupLayout.
+    1..ScreenRows is the visible span; the static buffers above are sized to MAXROWS. }
+  ScreenRows:    Byte;
+  MaxScreenRows: Byte;
+  EDIT_BOTTOM:   Byte;   { = ScreenRows - 2 }
+  HSCROLL_ROW:   Byte;   { = ScreenRows - 1 }
+  STATUS_ROW:    Byte;   { = ScreenRows }
   Shadow:  array[0..CELLS-1] of TCell;  { what we want on screen }
   RealBuf: array[0..CELLS-1] of TCell;  { what is actually in video memory }
   { Word aliases: the diff loop compares one Word per cell, not two fields }
@@ -260,7 +270,7 @@ var
 
   { Video dirty rows (1-based); every Shadow writer marks its row and FlushVideo
     diffs only those. A DirtyTop..DirtyBot box spanned 23 of 25 rows per key. }
-  RowDirty: array[1..ROWS] of Boolean;
+  RowDirty: array[1..MAXROWS] of Boolean;
   DirtyAny: Boolean;
 
   { Static chrome layers are redrawn only when their inputs change. }
@@ -608,14 +618,14 @@ begin
     { Plain element loops, NOT Move(): in the LARGE model a Move to the absolute
       $B000/$B800 arrays did not land in video memory; direct writes do. }
     if IsMono then
-      for k := 0 to CELLS-1 do
+      for k := 0 to ScreenRows*COLS-1 do
         VMonoW[k] := ShadowW[k]
     else
-      for k := 0 to CELLS-1 do
+      for k := 0 to ScreenRows*COLS-1 do
         VColorW[k] := ShadowW[k];
     Move(Shadow, RealBuf, SizeOf(RealBuf));  { DGROUP->DGROUP: fine }
     FullRedraw := False;
-    for r := 1 to ROWS do RowDirty[r] := False;   { everything matches video }
+    for r := 1 to ScreenRows do RowDirty[r] := False;   { everything matches video }
     DirtyAny := False;
     Exit;
   end;
@@ -623,7 +633,7 @@ begin
     touches ~160 cells instead of the 2000 the full-screen diff walked. }
   if not DirtyAny then Exit;      { nothing changed at all: zero work }
   MouseHideNow;                   { a no-op flush must not hide the pointer }
-  for r := 1 to ROWS do
+  for r := 1 to ScreenRows do
     if RowDirty[r] then
     begin
       FlushRows((r-1)*COLS, (r-1)*COLS + COLS - 1);
@@ -640,7 +650,7 @@ begin
     Shadow[i].Ch   := 32;
     Shadow[i].Attr := attr;
   end;
-  for i := 1 to ROWS do RowDirty[i] := True;
+  for i := 1 to ScreenRows do RowDirty[i] := True;
   DirtyAny := True;
 end;
 
@@ -1082,6 +1092,105 @@ begin
   Halt(1);
 end;
 
+{ F7: derive the three bottom layout rows from the live ScreenRows. Must run after
+  any ScreenRows change and before the next paint. }
+procedure SetupLayout;
+begin
+  STATUS_ROW  := ScreenRows;
+  HSCROLL_ROW := ScreenRows - 1;
+  EDIT_BOTTOM := ScreenRows - 2;
+end;
+
+{ F7: the adapter's row ceiling, independent of the mono/colour display (row count
+  is an adapter property, not a display one). MDA/CGA have a fixed ROM font (25);
+  EGA is 350-scanline (43); VGA is 400-scanline (50, or 43 via the 350-scanline). }
+function AdapterMaxRows: Byte;
+var egaMono: Boolean;
+begin
+  if VgaClass then Result := 50
+  else if EgaBiosPresent(egaMono) then Result := 43
+  else Result := 25;
+end;
+
+{ F7: switch the live text-row count (25/43/50). Clamps to the adapter ceiling,
+  and verifies the row count took effect via the BDA (0040:0084 = rows-1),
+  falling back to 25. The row count is scanlines / font-height, so BOTH must be
+  set, and the scanline choice is STICKY: per RBIL (AH=12h/BL=30h) it "takes
+  effect on the next mode set", so it is stated explicitly in EVERY case BEFORE
+  the mode set -- otherwise a transition inherits the previous count (43->50
+  stays at 350 scanlines = 43 rows; 43->25 lands at 350/16 = 21 rows).
+    25 = 400-scanline + the BIOS-default font the mode set restores;
+    43 = 350-scanline + ROM 8x8 font (AX=1112h, the container-measured call);
+    50 = 400-scanline + ROM 8x8 font.
+  The scanline select (AH=12h/BL=30h) is a VGA function; EGA is natively
+  350-scanline (its row count is the font's) and MDA/CGA are 25-only, so they
+  skip it. CRTC 0x12 = rows-1 is belt-and-suspenders. The cursor (CH=$06
+  CL=$07) is already 8-line-safe, so it is left alone. }
+procedure SetScreenRows(n: Byte);
+var want: Byte;
+    reg: Registers;
+    crt: Word;
+
+  { 25 rows: 400-scanline (VGA) + the BIOS-default font the mode set restores.
+    Used for the default and for the fallback. }
+  procedure To25;
+  begin
+    if VgaClass then
+    begin
+      FillChar(reg, SizeOf(reg), 0);
+      reg.AX := $1202; reg.BL := $30;   { 400 scanlines }
+      Intr($10, reg);
+    end;
+    if IsMono then SetVideoMode(7) else SetVideoMode(3);
+  end;
+
+begin
+  if (n <> 25) and (n <> 43) and (n <> 50) then n := 25;
+  if n > MaxScreenRows then n := MaxScreenRows;
+  if n = ScreenRows then Exit;
+  want := n;
+  ScreenRows := n;
+  SetupLayout;
+  { Select the scanline count FIRST (sticky; applied by the mode set below). }
+  if VgaClass then
+  begin
+    FillChar(reg, SizeOf(reg), 0);
+    reg.BL := $30;
+    if want = 43 then reg.AX := $1201   { 350 scanlines }
+    else reg.AX := $1202;               { 400 scanlines }
+    Intr($10, reg);
+  end;
+  { Set the mode: wipes video memory (-> FullRedraw) and applies the scanline
+    selection; the font resets to the BIOS default (25 rows). }
+  if IsMono then SetVideoMode(7) else SetVideoMode(3);
+  if want = 43 then
+  begin
+    FillChar(reg, SizeOf(reg), 0);
+    reg.AX := $1112;          { ROM 8x8 font: 350/8 = 43 }
+    Intr($10, reg);
+    crt := BdaCrtcPort;
+    Port[crt] := $12; Port[crt+1] := 42;
+  end
+  else if want = 50 then
+  begin
+    FillChar(reg, SizeOf(reg), 0);
+    reg.AX := $1112;          { ROM 8x8 font: 400/8 = 50 }
+    Intr($10, reg);
+    crt := BdaCrtcPort;
+    Port[crt] := $12; Port[crt+1] := 49;
+  end;
+  { 25 rows needs nothing more: the mode set restored the BIOS-default font. }
+  { Verify the row count took effect; an adapter that refused it falls back to 25.
+    BDA read via Ptr()^, never Mem[] -- the standing rule. }
+  if (want > 25) and (PByte(Ptr($0040, $0084))^ <> want - 1) then
+  begin
+    ScreenRows := 25;
+    SetupLayout;
+    To25;
+  end;
+  FullRedraw := True;
+end;
+
 procedure InitVideo;
 var useColor, egaMono: Boolean;
 begin
@@ -1150,6 +1259,13 @@ begin
       SetTextPalette(True);
     end;
   end;
+  { F7: set the row count BEFORE the first FlushVideo below (ScreenRows is a
+    plain var; at 0 the flush would be a no-op and the first paint skipped).
+    Default is 25 rows; extended rows are the user's choice from the Display
+    window. The ceiling is an adapter property, so measure it here. }
+  MaxScreenRows := AdapterMaxRows;
+  ScreenRows := 25;
+  SetupLayout;
   ClearShadow(bBody);
   FlushVideo;
   { Hardware truth-check after the mode is set (it can change the class), then
@@ -1165,7 +1281,7 @@ end;
 procedure PutCell(c, r: Integer; ch: Byte; attr: Byte);
 var i: Integer;
 begin
-  if (c < 1) or (c > COLS) or (r < 1) or (r > ROWS) then Exit;
+  if (c < 1) or (c > COLS) or (r < 1) or (r > ScreenRows) then Exit;
   i := (r-1)*COLS + (c-1);
   Shadow[i].Ch   := ch;
   Shadow[i].Attr := attr;
@@ -1177,7 +1293,7 @@ end;
 procedure PutStr(c, r: Integer; const s: string; attr: Byte);
 var i, base: Integer;
 begin
-  if (r < 1) or (r > ROWS) then Exit;
+  if (r < 1) or (r > ScreenRows) then Exit;
   RowDirty[r] := True; DirtyAny := True;
   base := (r-1)*COLS;
   for i := 1 to Length(s) do
@@ -1194,7 +1310,7 @@ begin
   if c1 < 1 then c1 := 1;
   if r1 < 1 then r1 := 1;
   if c2 > COLS then c2 := COLS;
-  if r2 > ROWS then r2 := ROWS;
+  if r2 > ScreenRows then r2 := ScreenRows;
   if (c2 < c1) or (r2 < r1) then Exit;
   for r := r1 to r2 do RowDirty[r] := True;
   DirtyAny := True;
@@ -1232,7 +1348,7 @@ begin
   if c < 1 then c := 1;
   if c > COLS then c := COLS;
   if r < 1 then r := 1;
-  if r > ROWS then r := ROWS;
+  if r > ScreenRows then r := ScreenRows;
   FillChar(reg, SizeOf(reg), 0);
   reg.AH := $02; reg.DH := r-1; reg.DL := c-1; reg.BH := 0;
   Intr($10, reg);
@@ -1334,7 +1450,7 @@ begin
   if c < 1 then c := 1;
   if c > COLS then c := COLS;
   if r < 1 then r := 1;
-  if r > ROWS then r := ROWS;
+  if r > ScreenRows then r := ScreenRows;
   MouseCol := c; MouseRow := r;
 end;
 
@@ -1380,10 +1496,10 @@ begin
   FillChar(reg, SizeOf(reg), 0);
   reg.AX := $0026;               { max virtual coordinates (a read) }
   Intr($33, reg);
-  if (Integer(reg.CX) >= COLS) and (Integer(reg.DX) >= ROWS) then
+  if (Integer(reg.CX) >= COLS) and (Integer(reg.DX) >= ScreenRows) then
   begin
     MouseCellW := (Integer(reg.CX) + 1) div COLS;
-    MouseCellH := (Integer(reg.DX) + 1) div ROWS;
+    MouseCellH := (Integer(reg.DX) + 1) div ScreenRows;
     if MouseCellW = 0 then MouseCellW := 8;
     if MouseCellH = 0 then MouseCellH := 8;
   end;
@@ -6631,17 +6747,31 @@ end;
   Each repaint is a genuine full 4000-cell push: changing a theme changes every
   attribute byte on screen, so there is nothing for the row diff to skip. That is
   one keypress, not a per-frame cost, and it is what the work costs. }
+{ F7: step the row selector (0=25, 1=43, 2=50), wrapping, skipping values the
+  adapter can't do. Always terminates: 25 fits every adapter. }
+function RowStep(cur, dir: Integer): Integer;
+begin
+  repeat
+    Inc(cur, dir);
+    if cur < 0 then cur := 2
+    else if cur > 2 then cur := 0;
+  until ROWVALS[cur] <= MaxScreenRows;
+  Result := cur;
+end;
+
 procedure ShowDisplayDialog;
 const
-  DF_LIST = 0; DF_OK = 1; DF_CANCEL = 2;
+  DF_LIST = 0; DF_ROWS = 1; DF_OK = 2; DF_CANCEL = 3;
   BL = 21; BR = 60;
   { Everything the box needs that is NOT a theme row: top border, title, 'Theme:'
-    label, the blank under it, the list's two borders, the gap above the buttons,
-    the button row, the gap below it and the bottom border. }
-  OUTSIDE_LIST = 10;
+    label, the blank under it, the list's two borders, the Rows line, the gap
+    above the buttons, the button row, the gap below it and the bottom border. }
+  OUTSIDE_LIST = 11;
 
 var
   n, sel, focus, i, idx, listBot, orig: Integer;
+  rowSel, rowPrev: Integer;   { F7: row-choice index and the last one applied }
+  origRows: Byte;             { F7: the row count the window was opened with }
   BT, BB, boxH: Integer;      { computed: the box GROWS with the theme list }
   res: Char;
   lab: string;
@@ -6653,13 +6783,20 @@ begin
     visible for as long as it can be, since that editor IS the preview. Two themes
     still land on exactly the rows they always did (BT 7, BB 18). }
   boxH := n + OUTSIDE_LIST;
-  BT := (ROWS - boxH) div 2 + 1;
+  BT := (ScreenRows - boxH) div 2 + 1;
   BB := BT + boxH - 1;
   sel := ThemeIndex;
   { Saved BEFORE the first preview: ApplyTheme overwrites ThemeIndex on every
     cursor move, so ThemeIndex is the theme being PREVIEWED by the time the user
     leaves, and reading it to restore would keep the very thing Cancel must undo. }
   orig := ThemeIndex;
+  { F7: same save for the row count -- it is applied live, so ScreenRows is the
+    PREVIEWED value by the time the user leaves. }
+  if ScreenRows = 50 then rowSel := 2
+  else if ScreenRows = 43 then rowSel := 1
+  else rowSel := 0;
+  rowPrev := rowSel;
+  origRows := ScreenRows;
   focus := DF_LIST;
   listBot := BT + 4 + n + 1;
   res := #0;
@@ -6692,6 +6829,21 @@ begin
       end
       else
         PutStr(BL + 4, BT + 5 + i, TThemes[idx].Name, aDialog);
+    end;
+    { F7: the row count, one line. The live value is inverse (it IS the screen
+      behind the box); values the adapter can't do are dim, not just unselected. }
+    PutStr(BL + 3, listBot + 1, 'Rows:', aDialog);
+    for i := 0 to 2 do
+    begin
+      if (i = rowSel) and (ROWVALS[i] <= MaxScreenRows) then
+      begin
+        FillRect(BL + 10 + i*7, listBot + 1, BL + 11 + i*7, listBot + 1, 32, iDialog);
+        PutStr(BL + 10 + i*7, listBot + 1, Int16ToStr(ROWVALS[i]), iDialog);
+      end
+      else if ROWVALS[i] > MaxScreenRows then
+        PutStr(BL + 10 + i*7, listBot + 1, Int16ToStr(ROWVALS[i]), aDim)
+      else
+        PutStr(BL + 10 + i*7, listBot + 1, Int16ToStr(ROWVALS[i]), aDialog);
     end;
     { No help line: Up/Down to preview, Tab to move and Esc to cancel are standard
       DOS dialog behaviour and restating them cost a row (user). BB is one row
@@ -6736,6 +6888,19 @@ begin
             MousePressCol := MouseCol;
             MousePressRow := MouseRow;
           end;
+        end
+        { F7: the Rows line. Each value is a 2-cell hit box at BL+10+i*7; a dim
+          value (above MaxScreenRows) is ignored, not selected. }
+        else if (MouseRow = listBot + 1) then
+        begin
+          { A dim value must not even select: SetScreenRows clamps, so a stray
+            rowSel would switch the screen to the ceiling instead of nothing. }
+          if (MouseCol >= BL + 10) and (MouseCol <= BL + 11) and (ROWVALS[0] <= MaxScreenRows) then
+            begin rowSel := 0; focus := DF_ROWS; end
+          else if (MouseCol >= BL + 17) and (MouseCol <= BL + 18) and (ROWVALS[1] <= MaxScreenRows) then
+            begin rowSel := 1; focus := DF_ROWS; end
+          else if (MouseCol >= BL + 24) and (MouseCol <= BL + 25) and (ROWVALS[2] <= MaxScreenRows) then
+            begin rowSel := 2; focus := DF_ROWS; end;
         end;
       end;
     end
@@ -6747,8 +6912,10 @@ begin
         $0F:                                    { Shift+Tab: extended, scan $0F }
              begin if focus > DF_LIST then Dec(focus) else focus := DF_CANCEL; end;
         $4B: if focus = DF_LIST then sel := ThemeStep(sel, -1)
-             else if focus = DF_OK then focus := DF_CANCEL else focus := DF_OK;
+             else if focus = DF_ROWS then rowSel := RowStep(rowSel, -1)
+             else if focus = DF_OK then focus := DF_ROWS else focus := DF_OK;
         $4D: if focus = DF_LIST then sel := ThemeStep(sel,  1)
+             else if focus = DF_ROWS then rowSel := RowStep(rowSel,  1)
              else if focus = DF_OK then focus := DF_CANCEL else focus := DF_OK;
       end;
     end
@@ -6761,6 +6928,20 @@ begin
                begin if focus < DF_CANCEL then Inc(focus) else focus := DF_LIST; end;
         #13: if focus = DF_CANCEL then res := 'C' else res := 'O';
       end;
+    { F7: apply a row change LIVE -- the screen behind the box IS the preview,
+      the same contract as the theme cursor. SetScreenRows re-sets the mode
+      (video wiped, FullRedraw set), so the next loop iteration repaints all. }
+    if rowSel <> rowPrev then
+    begin
+      rowPrev := rowSel;
+      SetScreenRows(ROWVALS[rowSel]);
+      { The BDA verify may have refused the ask and fallen back to 25: re-sync
+        the cursor to what the screen actually has. }
+      if ScreenRows = 50 then rowSel := 2
+      else if ScreenRows = 43 then rowSel := 1
+      else rowSel := 0;
+      rowPrev := rowSel;
+    end;
   until res <> #0;
 
   { Cancel restores the theme the window was OPENED with (orig, not ThemeIndex).
@@ -6769,8 +6950,16 @@ begin
     again: ApplyTheme does that for the Cancel path, and MarkAllDirty covers the
     OK path, where the theme is already the one on screen and only the window
     needs erasing. }
-  if res = 'C' then ApplyTheme(orig) else MarkAllDirty;
-  StatusMsg := 'Display: ' + ThemeName(ThemeIndex);
+  if res = 'C' then
+  begin
+    ApplyTheme(orig);
+    { F7: Cancel undoes the row preview too, not just the theme. }
+    if origRows <> ScreenRows then SetScreenRows(origRows);
+  end
+  else
+    MarkAllDirty;
+  StatusMsg := 'Display: ' + ThemeName(ThemeIndex) + ', ' +
+               Int16ToStr(ScreenRows) + ' rows';
   RenderAll;
 end;
 
@@ -7255,7 +7444,7 @@ begin
   EditIdx     := -1;
   EditOldLen  := 0;
   { first frame: nothing has been drawn and everything must be }
-  for i := 1 to ROWS do RowDirty[i] := True;
+  for i := 1 to ScreenRows do RowDirty[i] := True;
   DirtyAny := True;
   ChromeStaticOk := False;
   LastMenuSig := -1; LastVSRow := -1; LastVSCount := -1; LastRowTotal := -1;
