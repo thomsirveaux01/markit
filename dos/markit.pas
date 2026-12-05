@@ -369,8 +369,8 @@ const
     (Title: 'Format';    Start: 36; Count: 9;  Width: 18; RightAlign: False),
     (Title: 'View';      Start: 45; Count: 1;  Width: 18; RightAlign: False),
     (Title: 'Tools';     Start: 46; Count: 1;  Width: 14; RightAlign: False),
-    (Title: 'Options';   Start: 47; Count: 3;  Width: 20; RightAlign: False),
-    (Title: 'Help';      Start: 50; Count: 2;  Width: 18; RightAlign: True));
+    (Title: 'Options';   Start: 47; Count: 4;  Width: 20; RightAlign: False),
+    (Title: 'Help';      Start: 51; Count: 2;  Width: 18; RightAlign: True));
 
   { A DIVIDER is a menu row whose MenuTxt entry is the EMPTY STRING. It is a row in
     every sense -- it occupies a line and counts toward Count -- but it is never
@@ -378,7 +378,7 @@ const
     ONLY test for one; navigation skips it, DrawPopdown paints G_H across the row
     instead of a label, and MenuIsEnabled reports False so ExecuteMenuItem no-ops.
     Adding one is table data: insert an '' entry and bump that menu's Count. }
-  MenuTxt: array[0..51] of string =
+  MenuTxt: array[0..52] of string =
     ('New', 'Open...', 'Save', 'Save As...', '', 'Export HTML...', '', 'Exit',
      'Undo', 'Redo', '', 'Cut', 'Copy', 'Paste', '',
      'Windows Line Endings (CRLF)', 'Unix Line Endings (LF)', 'Insert Final Newline On Save',
@@ -391,9 +391,9 @@ const
      'Hyperlink', 'Insert Image', '', 'Clear Format',
      'Source Code View',
      'Spell Check',
-     'Display', 'Tabs', 'Wrap',
+     'Display', 'Tabs', 'Wrap', 'Save Settings',
      'Help', 'About...');
-  MenuDescs: array[0..51] of string =
+  MenuDescs: array[0..52] of string =
     ('Removes currently loaded file from memory',
      'Opens an existing file',
      'Saves the current file',
@@ -444,13 +444,14 @@ const
      'Chooses the color theme applied to the whole display',
      'Sets the tab stop used to display and insert tabs',
      'Turns word wrap on or off',
+     'Saves the remembered settings to MARKIT.INI',
      'Shows the help screen',
      'About this program');
   { Accelerators (the MS-Edit highlighted letter) are scoped to their own menu, so
     File's 'X' (Exit) and Edit's 'X' (Cut) coexist -- only the menu LETTERS are global.
     #0 = no accelerator; the label then draws with no highlighted letter. The Paragraph
     menu carries no accelerators at all (user, 2026-12-04: no shortcuts there). }
-  MenuHot: array[0..51] of Char =
+  MenuHot: array[0..52] of Char =
     ('N','O','S','A', #0,'E', #0,'X',
      'U','R', #0,'X','C','V', #0,#0,#0,#0,
      #0,#0,#0,#0,#0,#0, #0,#0,#0, #0,
@@ -461,12 +462,12 @@ const
      'H','I', #0,'F',
      #0,
      #0,
-     'D','T','W',
+     'D','T','W','S',
      'H','A');
   { The control chord each item actually binds, for the key handler. #0 = none.
     Shown nowhere in the popdown (MS-Edit style highlights the accelerator only); this
     table is the single source the chord case in the key handler is checked against. }
-  MenuChord: array[0..51] of Char =
+  MenuChord: array[0..52] of Char =
     (#0,#0,'S',#0, #0,#0, #0,#0,
      'Z','Y', #0,'X','C','V', #0,#0,#0,#0,
      #0,#0,#0,#0,#0,#0, #0,#0,#0, #0,
@@ -477,7 +478,7 @@ const
      'K',#0, #0,#0,
      #0,
      #0,
-     #0,#0,#0,
+     #0,#0,#0,#0,
      #0,#0);
   { FreeDOS Edit's list: raw tabs, then four widths. Name and value in one string so
     the flyout is one PutStr per row. 0 means no expansion: the tab draws as one cell
@@ -5245,6 +5246,123 @@ begin
   MarkAllDirty;
 end;
 
+{ ---- remembered settings: MARKIT.INI -----------------------------------------
+  The .ini is MARKIT.INI in the DOS current directory, which the app never
+  changes, so it is the directory the user launched from for the whole session.
+  Load is silent when the file is absent (first run) and ignores unknown keys,
+  so a hand-edited or newer file cannot break startup. Save happens only on
+  Options > Save Settings -- the settings never write themselves (user). }
+const
+  INI_NAME = 'MARKIT.INI';
+
+{ Digits only, 0..255; anything else (including empty) is refused. SetScreenRows
+  sanitises its own input, so the only job here is to keep the value in Byte. }
+function IniByte(const s: string; var v: Byte): Boolean;
+var
+  i, n: Integer;
+begin
+  { Integer accumulator: a Byte one would truncate at the assignment and the
+    > 255 rejection below would be dead code. }
+  n := 0;
+  Result := s <> '';
+  for i := 1 to Length(s) do
+    if (s[i] < '0') or (s[i] > '9') then
+    begin
+      Result := False;
+      Break;
+    end
+    else
+    begin
+      n := n * 10 + (Ord(s[i]) - Ord('0'));
+      if n > 255 then
+      begin
+        Result := False;
+        Break;
+      end;
+    end;
+  if Result then v := Byte(n);
+end;
+
+{ One KEY=VALUE line: the key matches case-insensitively, the value exactly. }
+procedure IniApplyLine(const line: string);
+var
+  eq, n: Integer;
+  key, val: string;
+  rows: Byte;
+begin
+  eq := Pos('=', line);
+  if eq < 2 then Exit;
+  key := UpCase(Copy(line, 1, eq - 1));
+  val := Copy(line, eq + 1, Length(line) - eq);
+  if key = 'THEME' then
+  begin
+    { Only a theme this adapter can show: a saved colour theme on a mono boot
+      keeps the default rather than applying an invisible one. }
+    for n := 0 to High(TThemes) do
+      if ThemeVisible(n) and (UpCase(ThemeName(n)) = UpCase(val)) then
+      begin
+        ApplyTheme(n);
+        Break;
+      end;
+  end
+  else if key = 'WRAP' then WrapOn := (val = '1')
+  else if key = 'CRLF' then UseCRLF := (val = '1')
+  else if key = 'FINALNL' then InsertFinalNL := (val = '1')
+  else if key = 'ROWS' then
+    { SetScreenRows clamps to the adapter ceiling and its BDA verify falls back
+      to 25 if the mode is refused, so a stale value is harmless. }
+    if IniByte(val, rows) then SetScreenRows(rows);
+end;
+
+procedure LoadSettings;
+var
+  s, line: string;
+  i: Integer;
+begin
+  if not ReadFileAll(INI_NAME, s) then
+  begin
+    { First run has no file: absence is the normal case, not a failure to
+      leave sitting in FileErrKind for the next real operation to misreport. }
+    FileErrKind := FIO_OK;
+    FileErrCode := 0;
+    Exit;
+  end;
+  line := '';
+  for i := 1 to Length(s) do
+    if s[i] = #10 then
+    begin
+      { CRLF tolerance: a #13 right before the #10 is line end, not content. }
+      if (Length(line) > 0) and (line[Length(line)] = #13) then
+        SetLength(line, Length(line) - 1);
+      IniApplyLine(line);
+      line := '';
+    end
+    else
+      line := line + s[i];
+  { A last line without a trailing #10: ours always ends one, a hand-edited
+    one may not. }
+  IniApplyLine(line);
+end;
+
+procedure SaveSettings;
+var s: string;
+begin
+  { LF endings: the .ini is our own file and new files are LF (locked). The
+    values are the LIVE ones, whatever the user has set this session. }
+  s := 'THEME=' + ThemeName(ThemeIndex) + #10;
+  if WrapOn then s := s + 'WRAP=1' + #10
+  else s := s + 'WRAP=0' + #10;
+  if UseCRLF then s := s + 'CRLF=1' + #10
+  else s := s + 'CRLF=0' + #10;
+  if InsertFinalNL then s := s + 'FINALNL=1' + #10
+  else s := s + 'FINALNL=0' + #10;
+  s := s + 'ROWS=' + Int16ToStr(ScreenRows) + #10;
+  if WriteFileAll(INI_NAME, s) then
+    StatusMsg := 'Settings saved'
+  else
+    StatusMsg := FileFailMsg('Settings save failed');
+end;
+
 { Left column of menu i's caption: captions pack from column 1 with a one-column gap, and a
   RightAlign menu pins to the right edge. Recomputed per call (four iterations) so there is no
   cached layout to invalidate when a title changes. }
@@ -6716,11 +6834,13 @@ begin
   else if MenuSel = MENU_OPTIONS then
   begin
     { Display is 0 and opens its own window; Tabs is 1, the flyout, and was
-      handled above before this case ran; Wrap is 2, a plain toggle. Indices
-      follow the table order -- Display was moved above Tabs (user). }
+      handled above before this case ran; Wrap is 2, a plain toggle; Save
+      Settings is 3. Indices follow the table order -- Display was moved
+      above Tabs (user). }
     case MenuItem of
       0: ShowDisplayDialog;
       2: ToggleWrap;
+      3: SaveSettings;
     end;
   end
   else if MenuSel = MENU_HELP then
@@ -7456,6 +7576,10 @@ begin
   InitMouse;    { one IVT read when there is no driver, and that is the whole cost }
   ShowCursor;   { once; RenderAll only repositions, never re-shows }
   NewDoc;
+  { AFTER NewDoc: it resets UseCRLF to the new-file default (LF), and the ini's
+    CRLF value is the remembered default for the untitled document. A file
+    opened on the command line still re-detects and wins (F6). }
+  LoadSettings;
   RenderAll;
   { Open a file given on the command line: first non-switch parameter }
   for i := 1 to ParamCount do
