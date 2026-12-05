@@ -85,6 +85,9 @@ const
   { Submenu pointer in the Options flyout: the SOLID triangle, which is a different
     sign from a scrollbar arrow (it marks "this opens", not "scroll"). }
   G_PTR = $10;
+  { Checked-menu mark in the popdown's left margin: the same $18 the scrollbar
+    up-arrow uses (measured off EDIT's video RAM). }
+  G_CHECK = $18;
   { Track = $B0 LIGHT SHADING (the sparse half-filled checkerboard), MEASURED off
     EDIT.COM reading its video RAM, not guessed from a screenshot: EDIT's bar column
     is $B0 with the bar's normal attr, and its thumb is a single SPACE carrying the
@@ -205,6 +208,7 @@ var
   Modified: Boolean;
   CurFile:  string;
   UseCRLF:  Boolean;
+  InsertFinalNL: Boolean;  { Edit > Insert Final Newline On Save; off = no trailing EOL }
 
   TabStop:   Word = TAB_STOP_DEFAULT;  { Options > Tabs; 0 = raw tabs, no expansion }
 
@@ -350,13 +354,13 @@ const
 
   MenuDefs: array[0..7] of TMenuDef = (
     (Title: 'File';      Start: 0;  Count: 8;  Width: 18; RightAlign: False),
-    (Title: 'Edit';      Start: 8;  Count: 6;  Width: 18; RightAlign: False),
-    (Title: 'Paragraph'; Start: 14; Count: 18; Width: 26; RightAlign: False),
-    (Title: 'Format';    Start: 32; Count: 9;  Width: 18; RightAlign: False),
-    (Title: 'View';      Start: 41; Count: 1;  Width: 18; RightAlign: False),
-    (Title: 'Tools';     Start: 42; Count: 1;  Width: 14; RightAlign: False),
-    (Title: 'Options';   Start: 43; Count: 3;  Width: 20; RightAlign: False),
-    (Title: 'Help';      Start: 46; Count: 2;  Width: 18; RightAlign: True));
+    (Title: 'Edit';      Start: 8;  Count: 10; Width: 32; RightAlign: False),
+    (Title: 'Paragraph'; Start: 18; Count: 18; Width: 26; RightAlign: False),
+    (Title: 'Format';    Start: 36; Count: 9;  Width: 18; RightAlign: False),
+    (Title: 'View';      Start: 45; Count: 1;  Width: 18; RightAlign: False),
+    (Title: 'Tools';     Start: 46; Count: 1;  Width: 14; RightAlign: False),
+    (Title: 'Options';   Start: 47; Count: 3;  Width: 20; RightAlign: False),
+    (Title: 'Help';      Start: 50; Count: 2;  Width: 18; RightAlign: True));
 
   { A DIVIDER is a menu row whose MenuTxt entry is the EMPTY STRING. It is a row in
     every sense -- it occupies a line and counts toward Count -- but it is never
@@ -364,9 +368,10 @@ const
     ONLY test for one; navigation skips it, DrawPopdown paints G_H across the row
     instead of a label, and MenuIsEnabled reports False so ExecuteMenuItem no-ops.
     Adding one is table data: insert an '' entry and bump that menu's Count. }
-  MenuTxt: array[0..47] of string =
+  MenuTxt: array[0..51] of string =
     ('New', 'Open...', 'Save', 'Save As...', '', 'Export HTML...', '', 'Exit',
-     'Undo', 'Redo', '', 'Cut', 'Copy', 'Paste',
+     'Undo', 'Redo', '', 'Cut', 'Copy', 'Paste', '',
+     'Windows Line Endings (CRLF)', 'Unix Line Endings (LF)', 'Insert Final Newline On Save',
      'Heading 1', 'Heading 2', 'Heading 3', 'Heading 4', 'Heading 5', 'Heading 6',
      'Increase Heading Level', 'Decrease Heading Level', 'Paragraph', '',
      'Quote', '',
@@ -378,7 +383,7 @@ const
      'Spell Check',
      'Display', 'Tabs', 'Wrap',
      'Help', 'About...');
-  MenuDescs: array[0..47] of string =
+  MenuDescs: array[0..51] of string =
     ('Removes currently loaded file from memory',
      'Opens an existing file',
      'Saves the current file',
@@ -393,6 +398,10 @@ const
      'Deletes the selection and places it on the clipboard',
      'Copies the selection to the clipboard',
      'Inserts the clipboard at the cursor',
+     '',
+     'Saves line breaks as Windows CRLF',
+     'Saves line breaks as Unix LF',
+     'Adds a final newline when saving',
      'Formats the line as a level 1 heading',
      'Formats the line as a level 2 heading',
      'Formats the line as a level 3 heading',
@@ -431,9 +440,9 @@ const
     File's 'X' (Exit) and Edit's 'X' (Cut) coexist -- only the menu LETTERS are global.
     #0 = no accelerator; the label then draws with no highlighted letter. The Paragraph
     menu carries no accelerators at all (user, 2026-12-04: no shortcuts there). }
-  MenuHot: array[0..47] of Char =
+  MenuHot: array[0..51] of Char =
     ('N','O','S','A', #0,'E', #0,'X',
-     'U','R', #0,'X','C','V',
+     'U','R', #0,'X','C','V', #0,#0,#0,#0,
      #0,#0,#0,#0,#0,#0, #0,#0,#0, #0,
      #0, #0,
      #0,#0,#0,#0, #0,
@@ -447,9 +456,9 @@ const
   { The control chord each item actually binds, for the key handler. #0 = none.
     Shown nowhere in the popdown (MS-Edit style highlights the accelerator only); this
     table is the single source the chord case in the key handler is checked against. }
-  MenuChord: array[0..47] of Char =
+  MenuChord: array[0..51] of Char =
     (#0,#0,'S',#0, #0,#0, #0,#0,
-     'Z','Y', #0,'X','C','V',
+     'Z','Y', #0,'X','C','V', #0,#0,#0,#0,
      #0,#0,#0,#0,#0,#0, #0,#0,#0, #0,
      #0, #0,
      #0,#0,#0,#0, #0,
@@ -4143,10 +4152,14 @@ var
   i: Integer;
   need, have, extra: LongInt;
   pos, ll, elen: Integer;
+  finalnl: Boolean;
 begin
   Result := False;
   eol := #10;
   if UseCRLF then eol := #13#10;
+  { An empty document stays empty even with the flag on: one EOL would load
+    back as a one-line document and break the round trip. }
+  finalnl := InsertFinalNL and (High(Lines) >= 0);
   { Size pre-flight in LongInt arithmetic before assembling the document: an
     over-long string's negative Length() once created an EMPTY file silently. }
   need := 0;
@@ -4155,6 +4168,7 @@ begin
     need := need + Length(Lines[i]);
     if i < High(Lines) then need := need + Length(eol);
   end;
+  if finalnl then need := need + Length(eol);
   if need > MaxDocBytes then
   begin
     FileErrKind := FIO_TOOBIG;
@@ -4190,7 +4204,7 @@ begin
         Move(Lines[i][1], data[pos], ll);
         Inc(pos, ll);
       end;
-      if i < High(Lines) then
+      if (i < High(Lines)) or finalnl then
       begin
         Move(eol[1], data[pos], elen);
         Inc(pos, elen);
@@ -5025,7 +5039,21 @@ begin
     1: Result := TapeCanRedo;
     3: Result := SelHasSpan;      { Cut }
     4: Result := SelHasSpan;      { Copy }
+    7, 8, 9: Result := True;      { line endings + final newline: always available }
   else Result := ClipText <> '';  { Paste }
+  end;
+end;
+
+{ Checkable items: the line-ending pair (exactly one on; detection re-wins on
+  each load) and the final-newline toggle. Drawn as G_CHECK in the left margin. }
+function MenuIsChecked(sel, idx: Integer): Boolean;
+begin
+  Result := False;
+  if sel <> MENU_EDIT then Exit;
+  case idx of
+    7: Result := UseCRLF;
+    8: Result := not UseCRLF;
+    9: Result := InsertFinalNL;
   end;
 end;
 
@@ -5939,6 +5967,9 @@ begin
           PutCell(left+2+pos-1, top+1+i, Ord(lab[pos]), InvAttr(attr));
           Break;
         end;
+    { Checked items mark the left margin; label and accelerator are untouched. }
+    if MenuIsChecked(MenuSel, i) then
+      PutCell(left+1, top+1+i, G_CHECK, attr);
     if MenuHasFlyout(MenuSel, i) then
       PutCell(left+w-2, top+1+i, G_PTR, iDialog);  { solid triangle, not a scrollbar arrow }
   end;
@@ -6516,13 +6547,19 @@ begin
   end
   else if MenuSel = MENU_EDIT then
   begin
-    { Index 2 is the rule between the undo group and the clipboard group. }
+    { Index 2 is the rule between the undo group and the clipboard group; 6 is
+      the rule above the line-ending group. }
     case MenuItem of
       0: DoUndo;
       1: DoRedo;
       3: DoCut;
       4: DoCopy;
       5: DoPaste;
+      { Picking an ending changes only what Save writes: the document is
+        untouched, so no repaint and no Modified flip. }
+      7: UseCRLF := True;
+      8: UseCRLF := False;
+      9: InsertFinalNL := not InsertFinalNL;
     end;
   end
   else if MenuSel = MENU_FORMAT then
