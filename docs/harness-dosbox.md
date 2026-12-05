@@ -98,6 +98,10 @@ shutdown procedure is in `rules.md`.
   the only channel to trust for a measurement**, and `vread.py` (memory read of `0xB800`) is the fallback
   when the text endpoint is being sulky.
   `GET /api/v1/memory/0x40/0x6C/2` (BIOS tick, 18.2 ticks/s) reads live — the hang detector.
+- **The `0xB800` memory API is unreliable for MARKIT specifically** `[MEAS 2026-12-05]`: it returned
+  stale command-line data, not the live screen, and in-place file overwrites read back stale/0-byte.
+  Verify save bytes via **fresh-filename Save As + re-open detection** (or a real VM), never the
+  `0xB800` dump or an in-place `mtype`.
 - Better than vision: read 4000 B from `0xB800` (colour) or `0xB000` (mono) over the memory API, take every
   even byte — no GPU, no vision calls. Frame pulls via `container exec … cat f.png > local` get banner junk
   prepended: strip to the magic bytes.
@@ -630,6 +634,10 @@ exception tables, not features); most of the data segment is the engine's consta
   helper lists (`/root/engonly/engonly.pas` and both builds are in the container).
 - A `Halt(0)` from inside the app leaves the screen in text mode, so later `ECHO` markers print over the last
   editor frame. Cosmetic — read the log files, not the screen.
+- **Timing-window probes: size the window in ticks, and make the probe one-shot.** The `0040:006C` tick is
+  ~18.2 Hz, so a 25-s capture window needs ~450 ticks. The reliable container route is a one-shot pattern —
+  paint markers / log, wait on the tick, exit, no key-advance; the key-advance `ROWPROBE` wedged
+  `[MEAS 2026-12-05, tools/vmprobes/rowtrans.pas]`.
 
 ## Reference: MS-DOS EDIT.COM behaviour (measured in `dos622-test`, 2026-12-02)
 
