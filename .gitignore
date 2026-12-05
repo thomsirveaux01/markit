@@ -21,6 +21,7 @@ tools/vmprobes/rect
 # The native gates build these host binaries in tests/; they carry no extension.
 tests/cm_test
 tests/corpus_test
+tests/mdspan_test
 tests/undo_test
 
 # --- Emulator disk images: large binaries, not source ---
