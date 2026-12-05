@@ -1959,17 +1959,6 @@ begin
   TicksBetween := d;
 end;
 
-{ INT 1Ah AH=00 returns CX=DX=0 on the real 86Box genxt/XTIDE BIOS: use the tick
-  word at 0040:6C for aggregate time and the PIT bench for per-frame costs. }
-function ClockTicks: LongInt;
-var reg: Registers;
-begin
-  FillChar(reg, SizeOf(reg), 0);
-  reg.AX := $0000;
-  Intr($1A, reg);
-  ClockTicks := (LongInt(reg.CX) shl 16) or reg.DX;
-end;
-
 { ticks -> tenths of a millisecond (PIT counter 0: 1193.182 ticks per ms) }
 function PitToMs10(t: LongInt): LongInt;
 begin
@@ -1977,20 +1966,10 @@ begin
   PitToMs10 := (t * 1000 + 596) div 1193;
 end;
 
-{ ticks -> "ms.tenths" without ever overflowing a LongInt }
-function MsStr(t: LongInt): string;
-var ms, tenth: LongInt;
-begin
-  if t < 0 then t := 0;
-  ms    := t div 1193;
-  tenth := ((t mod 1193) * 10) div 1193;
-  Result := Int16ToStr(ms);
-  Result := Result + '.';
-  Result := Result + Chr(48 + tenth);
-end;
-
 { BIOS tick word (0040:6C) at 18.2065 Hz = 54.925 ms: too coarse for one frame,
-  but the one clock here known to advance, so time many iterations and divide. }
+  but the one clock here known to advance, so time many iterations and divide.
+  INT 1Ah AH=00 is not a candidate: it returns CX=DX=0 on the real 86Box
+  genxt/XTIDE BIOS. }
 function BiosTicks: LongInt;
 begin
   BiosTicks := PDWord(Ptr($0040, $006C))^;
@@ -2344,16 +2323,6 @@ begin
   if CurLine < lo then CurLine := lo
   else if CurLine > hi then CurLine := hi;
   if CurCol > Length(Lines[CurLine]) then CurCol := Length(Lines[CurLine]);
-end;
-
-procedure AddLine(const s: string);
-begin
-  EditIdx := -1;
-  Inc(DocRev);
-  SetLength(Lines, Length(Lines)+1);
-  SetLength(LineDirty, Length(LineDirty)+1);
-  LineDirty[High(LineDirty)] := True;
-  Lines[High(Lines)] := s;
 end;
 
 procedure DeleteLine(idx: Integer);
@@ -3049,7 +3018,6 @@ begin
       begin
         if SelOn and not SelHasSpan then SelOn := False;  { anchor met the caret again }
       end;
-    ME_WHEEL: WheelScroll;
   end;
 end;
 
@@ -4232,7 +4200,7 @@ begin
   end;
   Lines[li] := Copy(data, start, Length(data) - start + 1);
   LineDirty[li] := True;
-  { Same net effect AddLine had per line: one revision bump per line. }
+  { One revision bump per loaded line: the caches key off the revision changing. }
   Inc(DocRev, nlines);
   UseCRLF := (crlf >= lfcount);
   CurFile := path;
@@ -5757,13 +5725,6 @@ begin
     PutCell(3 + thumbLeft, HSCROLL_ROW, 32, iBody);
 end;
 
-function PadLeft(const s: string; len: Integer): string;
-begin
-  if Length(s) >= len then Exit(s);
-  { one allocation, not one per pad character (this ran twice per frame) }
-  Result := StringOfChar('0', len - Length(s)) + s;
-end;
-
 { two-digit uppercase hex, for the telemetry line }
 function HexB(b: Byte): string;
 const D: array[0..15] of Char = '0123456789ABCDEF';
@@ -5781,8 +5742,8 @@ function FormatPos: string;
 var s: string;
   v, i, col: LongInt;
 begin
-  { Builds "NNNNN:NNN" digit by digit: IntToStr + PadLeft allocated a new string
-    per digit, and this runs on every keystroke. }
+  { Builds "NNNNN:NNN" digit by digit: no per-digit allocation on this
+    per-keystroke path. }
   v := CurLine + 1;
   col := VCols(Lines[CurLine], CurCol) + 1;   { screen column, so TABs count }
   if col < 1000 then
