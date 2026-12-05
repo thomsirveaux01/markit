@@ -4274,9 +4274,9 @@ begin
   Result := False;
   eol := #10;
   if UseCRLF then eol := #13#10;
-  { An empty document stays empty even with the flag on: one EOL would load
-    back as a one-line document and break the round trip. }
-  finalnl := InsertFinalNL and (High(Lines) >= 0);
+  { An empty document (the single empty line) stays empty even with the flag
+    on: one EOL would load back as two empty lines and break the round trip. }
+  finalnl := InsertFinalNL and not ((High(Lines) = 0) and (Lines[0] = ''));
   { Size pre-flight in LongInt arithmetic before assembling the document: an
     over-long string's negative Length() once created an EMPTY file silently. }
   need := 0;
