@@ -1,17 +1,25 @@
 # 0.9 feature plans — feasibility, NOT decisions
 
 The features the user named as the bar for a 0.9 published on GitHub. F1–F4 were the original four;
-**F6 and F7 were added 2026-12-04** (F5, the Vim-style mode, is tracked in `rules.md` and gets its
-own feasibility pass before it lands here). This records what is **feasible, what it costs, and what
-is still undecided**. Nothing here is approved work; each item is taken up one at a time, and the
-open questions are resolved with the user before code.
+**F6 and F7 were added 2026-12-04, F8 (search / find-and-replace) 2026-12-05** (F5, the Vim-style
+mode, is tracked in `rules.md` and gets its own feasibility pass before it lands here). This records
+what is **feasible, what it costs, and what is still undecided**; landed items carry a status line
+and their resolved decisions. Each item is taken up one at a time, and the open questions are
+resolved with the user before code.
 
-Order of the master to-do entries in `rules.md` is F1..F7; the recommended *execution* order is at
+**Status (2026-12-06):** F1, F4, F6, F7, F8 done · F2 and F3 delegated to a subagent workstream,
+to be merged later · F5 awaits its feasibility pass.
+
+Order of the master to-do entries in `rules.md` is F1..F8; the recommended *execution* order is at
 the bottom, and it is not the same.
 
 ---
 
 ## F1 — Soft wrap (default on, toggle in Options)
+
+**Done (2026-12-04).** The 8088-floor keystroke-latency confirmation is owed in the VM block
+(Batch 9). Wrap persistence arrived with the separate `MARKIT.INI` config work (2026-12-05), not
+the F5 pass.
 
 **Contract:** display-only. The document bytes are never touched — no inserted newlines, real `$09`
 tabs stay real tabs, line endings untouched. The current model already satisfies this (logical lines
@@ -53,12 +61,17 @@ the horizontal scrollbar go inert on the wrapped path. That removes work rather 
 **Decisions (locked 2026-12-04, user approved the recommended set):** break at word boundaries,
 hard-break only when a single word exceeds the window · no continuation indent at first · the
 horizontal scrollbar vanishes when wrap is on (wrap-off documents keep it) · wrap column = window
-width, not user-set · global setting, not per-document (persistence comes with the F5 `.ini` work) ·
+width, not user-set · global setting, not per-document (persistence landed with the separate
+`MARKIT.INI` config work, 2026-12-05) ·
 Home/End on a wrapped line jump to the **logical** line's start/end, not the visible row's.
 
 ---
 
 ## F2 — Spellcheck (Tools menu)
+
+**Delegated to a subagent workstream (branch `bionic/f2-spellcheck`), to be merged later — not a
+main-agent task (2026-12-05).** The lookup-mechanism research (how the classic DOS word processors
+did it) rides with the subagent; the open questions below do too.
 
 **The governing fact, measured from upstream.** SCOWL/ESDB cumulative word counts (american+english):
 size **35 ≈ 50,044** · **50 ≈ 101,362** · **60 ≈ 123,248** · **70 ≈ 166,430**. At roughly 10 bytes per
@@ -94,6 +107,9 @@ repo/floppy at all, given the 1.44 MB budget?
 ---
 
 ## F3 — Syntax highlighting (non-WYSIWYG)
+
+**Delegated to the same subagent workstream (2026-12-05), to be merged later — not a main-agent
+task.** It consumes the shared inline scanner F2 needs, which is why the two travel together.
 
 **The governing hardware fact: text-mode DOS has no bold and no italic.** One character generator per
 adapter; there is no bold glyph and no oblique glyph to select. Under plain MS-DOS the only emphasis
@@ -158,6 +174,14 @@ knowing colour can't have it? Does highlighting default on?
 
 ## F4 — Paragraph + Format menus, and keyboard chords
 
+**Done (2026-12-04), container-verified** (all four phases plus the formal Phase 4 battery).
+**Resolved as built:** the bar is **seven** menus — File · Edit · Paragraph · Format · Tools ·
+Options · Help (`View` dropped by the user 2026-12-05, `Tools` kept for the spellcheck entry);
+letters F E P M T O H, so Format is Alt+M, not Alt+F. The Paragraph menu fits the popdown without
+splitting (14 rows including dividers); only List Indent uses the flyout. Chords that shipped:
+**Strong Ctrl+B · Emphasis Ctrl+I · Hyperlink Ctrl+K** — the proposed Ctrl+U (underline) and
+Ctrl+E (code span) did not ship, and Ctrl+U later went to F8's Replace.
+
 Mechanically the cheapest of the four: menu content is table data (`MenuDefs` row plus the flat
 `MenuTxt`/`MenuDescs`/`MenuHot` tables), and applying formatting is a text transform that goes through
 the existing patch-based undo tape — one operation, one patch, one Ctrl+Z reverts it. That machinery
@@ -186,14 +210,15 @@ arriving correctly). Starting proposal: `Ctrl+B` strong, `Ctrl+I` emphasis, `Ctr
 `Ctrl+K` link, `Ctrl+E` code span. Avoid chords needing backtick or punctuation — BIOS delivery for
 those is unreliable and unmeasured here.
 
-**Open questions:** the item-by-item pass through both Typora menus, which the user wants to do
-separately. Whether items act on the selection, the caret's line, or both. Toggle semantics — does
-applying Strong to already-strong text remove it (recommended) or nest? Do these menus need the
-`View` and `Tools` menus to exist first (Tools is required for F2's menu entry)?
+**Open questions — all resolved as built (2026-12-04/05):** layouts locked to the user's item
+lists; inline ops TOGGLE (applying Strong to strong text unwraps it); items act on the selection
+or the caret's word; `Tools` exists (kept for F2), `View` was dropped.
 
 ---
 
 ## F6 — Line-endings selector (Edit menu)
+
+**Done, container-verified (2026-12-05).**
 
 **What the code already does (read from the tree; no decision was ever recorded):** on load it counts
 CRLF vs LF in the file and **preserves the dominant ending** on save (`UseCRLF := (crlf >= lfcount)`);
@@ -211,16 +236,19 @@ the last line when the flag is set). The one genuinely new piece is **checkmark 
 popdown renderer has no per-item "checked" state — add a predicate plus a CP437 `$18` glyph in the
 left margin (~10 lines in the item-draw loop).
 
-**Semantics (recommended, pending user):** per-document, Typora's way — loading a file re-detects and
+**Semantics (approved):** per-document, Typora's way — loading a file re-detects and
 the checkmark follows the file; picking the other ending flips it for the current document only.
-`Insert Final Newline` defaults **off** (keeps the byte-identical round-trip). Nothing persists until
-the F5 `.ini` work.
+`Insert Final Newline` defaults **off** (keeps the byte-identical round-trip). Persisted with the `MARKIT.INI` config work (2026-12-05):
+`CRLF=` and `FINALNL=`.
 
-**Open:** per-document vs global (a global pick that survives across loads until changed).
+**Resolved:** line endings are per-document (detection re-wins on each load); `Insert Final
+Newline` is the global toggle, default off.
 
 ---
 
 ## F7 — Display rows: 80×43 and 80×50
+
+**Done, container-verified (2026-12-05).**
 
 **The hardware fact (four sources agree):** there are **no dedicated mode numbers** for 43/50-line
 text. The standard mechanism is the normal text mode (3 colour / 7 mono) followed by loading the ROM's
@@ -231,7 +259,9 @@ stay 80×25. Availability: MDA 25 · CGA 25 · EGA 25/43 · VGA 25/43/50, on bot
 paths. Sources: RBIL Table 00010 note [17] (via the `pc-video-adapters` skill), the Linux kernel's
 `arch/x86/boot/video-vga.c` (the same sequence, plus `AH=12h BL=20h`/`BL=34h` housekeeping and an
 explicit cursor shape), dosbench's INT 10h AH=11h guide, and Ferraro, *Programmer's Guide to the EGA,
-VGA and Super VGA Cards* 3rd ed, Table 2.3.
+VGA and Super VGA Cards* 3rd ed, Table 2.3. **Container measurement (2026-12-05) diverges from the
+sources above:** `AX=1112h` is what gives 43/50 rows in the container; `AX=1102h` gives 25. The app
+ships the 1112h call; the real-hardware re-check is owed in the VM block (Batch 9).
 
 **Why it is cheap for this app specifically (two lucky properties):**
 1. **The 160-byte row stride is unchanged.** 80×25 is 25 rows × 160 B; 80×50 is 50 rows × 160 B. The
@@ -254,9 +284,10 @@ VGA and Super VGA Cards* 3rd ed, Table 2.3.
 4. Verify in the container first (DOSBox implements the EGA/VGA font path, but it needs a
    measurement), then the EGA and VGA VMs in the final VM block.
 
-**Open:** where the entry lives — the Display window (which the user has reserved for "other features
-later") or its own Options item. Whether 43 is worth shipping at all, or 50-only on VGA (43 is the
-*only* extra on EGA, so keeping it seems right).
+**Resolved as built:** the entry lives in the **Display window** — a `Rows: 25 43 50` line under
+the theme list, Tab to it, ←/→ to pick, live preview as the cursor moves, Cancel restores the
+opened count, values above the adapter ceiling dimmed. 43 ships on EGA and VGA (user, 2026-12-05).
+The row count persists as `ROWS=` in `MARKIT.INI`.
 
 ---
 
@@ -293,6 +324,9 @@ only marks lines dirty, and the dialog's own paint never runs the text pass.
 
 ## Recommended execution order (differs from the list order)
 
+The order below was the plan; the bar has since been worked in a different order and is mostly
+landed — the status line at the top of the file is the current truth.
+
 1. **F1 wrap** — highest structural risk and everything else sits on the row map; do the risky
    refactor while the codebase is smallest. Latency must be measured on the 8088 floor VM.
 2. **F4 menus + chords** — independent of everything, cheapest visible value, and `Tools` has to exist
@@ -300,8 +334,6 @@ only marks lines dirty, and the dialog's own paint never runs the text pass.
 3. **F3 scanner + highlighting** — the scanner is shared infrastructure.
 4. **F2 spellcheck** — consumes the F3 scanner; also the item with the most undecided detail.
 
-Each is phased so it can ship partially. None is blocked.
-
-**F6 and F7 are recorded but NOT scheduled** — the user parked both on 2026-12-04 ("don't work on
-them now"). F6 is small and independent of everything above. F7 is independent of F2–F5 and only
-shares layout constants with the (done) F1 row map, so it can slot in whenever the user says so.
+**What happened instead:** F1 and F4 landed first (2026-12-04); F6 and F7 (parked 2026-12-04) were
+worked next (2026-12-05), then F8 (2026-12-05). F2 and F3 went to a subagent workstream rather
+than the main agent. F5 still needs its feasibility pass before it can be scheduled at all.
