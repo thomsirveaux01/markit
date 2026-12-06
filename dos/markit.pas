@@ -5521,10 +5521,9 @@ begin
       PutStr(col, MENU_ROW, cap, aChrome);
       hot := aChromeHot;
     end;
-    { The Alt letter is the EDIT highlight: bright on the selected field; on the
-      other items a bright-on-black cell (mono) or a white letter (colour).
-      Armed only -- a resting bar is plain, as in EDIT. } 
-    if armed then
+    { Alt letters highlight only the active object, as in EDIT (user 2026-12-06):
+      every menu's letter while the bar is armed, only the open menu's with a popdown. }
+    if (InMenuBar and not InMenu) or (InMenu and (MenuSel = i)) then
       for pos := 1 to Length(cap) do
         if UpCase(cap[pos]) = MenuLetter[i] then
         begin
