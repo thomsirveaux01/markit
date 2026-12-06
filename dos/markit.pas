@@ -371,12 +371,12 @@ const
 
   MenuDefs: array[0..6] of TMenuDef = (
     (Title: 'File';      Start: 0;  Count: 8;  Width: 18; RightAlign: False),
-    (Title: 'Edit';      Start: 8;  Count: 12; Width: 32; RightAlign: False),
-    (Title: 'Paragraph'; Start: 20; Count: 18; Width: 26; RightAlign: False),
-    (Title: 'Format';    Start: 38; Count: 9;  Width: 18; RightAlign: False),
-    (Title: 'Tools';     Start: 47; Count: 1;  Width: 14; RightAlign: False),
-    (Title: 'Options';   Start: 48; Count: 4;  Width: 20; RightAlign: False),
-    (Title: 'Help';      Start: 52; Count: 2;  Width: 18; RightAlign: True));
+    (Title: 'Edit';      Start: 8;  Count: 11; Width: 32; RightAlign: False),
+    (Title: 'Paragraph'; Start: 19; Count: 18; Width: 26; RightAlign: False),
+    (Title: 'Format';    Start: 37; Count: 9;  Width: 18; RightAlign: False),
+    (Title: 'Tools';     Start: 46; Count: 1;  Width: 14; RightAlign: False),
+    (Title: 'Options';   Start: 47; Count: 4;  Width: 20; RightAlign: False),
+    (Title: 'Help';      Start: 51; Count: 2;  Width: 18; RightAlign: True));
 
   { The Alt letter each menu answers to -- the letter DrawMenuBar highlights. It
     must name the letter that ACTUALLY opens the menu (DoAltLetter): Format is M,
@@ -389,11 +389,11 @@ const
     ONLY test for one; navigation skips it, DrawPopdown paints G_H across the row
     instead of a label, and MenuIsEnabled reports False so ExecuteMenuItem no-ops.
     Adding one is table data: insert an '' entry and bump that menu's Count. }
-  MenuTxt: array[0..53] of string =
+  MenuTxt: array[0..52] of string =
     ('New', 'Open...', 'Save', 'Save As...', '', 'Export HTML...', '', 'Exit',
-     'Undo', 'Redo', '', 'Cut', 'Copy', 'Paste',
+     'Undo', 'Redo', '', 'Cut', 'Copy', 'Paste', '',
      'Find', 'Replace', '',
-     'Windows Line Endings (CRLF)', 'Unix Line Endings (LF)', 'Insert Final Newline On Save',
+     'Line Endings',
      'Heading 1', 'Heading 2', 'Heading 3', 'Heading 4', 'Heading 5', 'Heading 6',
      'Increase Heading Level', 'Decrease Heading Level', 'Paragraph', '',
      'Quote', '',
@@ -404,7 +404,7 @@ const
      'Spell Check',
      'Display', 'Tabs', 'Wrap', 'Save Settings',
      'Help', 'About...');
-  MenuDescs: array[0..53] of string =
+  MenuDescs: array[0..52] of string =
     ('Removes currently loaded file from memory',
      'Opens an existing file',
      'Saves the current file',
@@ -419,12 +419,11 @@ const
      'Deletes the selection and places it on the clipboard',
      'Copies the selection to the clipboard',
      'Inserts the clipboard at the cursor',
+     '',
      'Finds the next occurrence of the text',
      'Finds and replaces occurrences of the text',
      '',
-     'Saves line breaks as Windows CRLF',
-     'Saves line breaks as Unix LF',
-     'Adds a final newline when saving',
+     'Sets the line-ending and final-newline save options',
      'Formats the line as a level 1 heading',
      'Formats the line as a level 2 heading',
      'Formats the line as a level 3 heading',
@@ -463,9 +462,9 @@ const
     File's 'X' (Exit) and Edit's 'X' (Cut) coexist -- only the menu LETTERS are global.
     #0 = no accelerator; the label then draws with no highlighted letter. The Paragraph
     menu carries no accelerators at all (user, 2026-12-04: no shortcuts there). }
-  MenuHot: array[0..53] of Char =
+  MenuHot: array[0..52] of Char =
     ('N','O','S','A', #0,'E', #0,'X',
-     'U','R', #0,'X','C','V', 'F',#0, #0,#0,#0,#0,
+     'U','R', #0,'X','C','V', #0,'F',#0, #0, 'L',
      #0,#0,#0,#0,#0,#0, #0,#0,#0, #0,
      #0, #0,
      #0,#0,#0,#0, #0,
@@ -478,9 +477,9 @@ const
   { The control chord each item actually binds, for the key handler. #0 = none.
     Shown nowhere in the popdown (MS-Edit style highlights the accelerator only); this
     table is the single source the chord case in the key handler is checked against. }
-  MenuChord: array[0..53] of Char =
+  MenuChord: array[0..52] of Char =
     (#0,#0,'S',#0, #0,#0, #0,#0,
-     'Z','Y', #0,'X','C','V', 'L','U', #0,#0,#0,#0,
+     'Z','Y', #0,'X','C','V', #0,'L','U', #0,#0,
      #0,#0,#0,#0,#0,#0, #0,#0,#0, #0,
      #0, #0,
      #0,#0,#0,#0, #0,
@@ -5194,15 +5193,18 @@ begin
 end;
 
 { A flyout is a menu item that opens a side list of choices instead of running
-  a command. There are two: Options|Tabs (a number) and Paragraph|List Indent
-  (a direction). The kind drives the box geometry, the entry names and the
-  commit, so a third flyout is one case per function.
+  a command. There are three: Options|Tabs (a number), Paragraph|List Indent
+  (a direction) and Edit|Line Endings (the save settings). The kind drives the
+  box geometry, the entry names and the commit, so a new flyout is one case
+  per function.
   ⚠ These are ITEM INDICES: Options is Display 0, Tabs 1 (Display was moved
-  above Tabs, user); Paragraph's List Indent is 15. Reordering a menu moves
-  them -- same hazard as MenuIsEnabled and ExecuteMenuItem. }
+  above Tabs, user); Paragraph's List Indent is 15; Edit's Line Endings is 10.
+  Reordering a menu moves them -- same hazard as MenuIsEnabled and
+  ExecuteMenuItem. }
 const
   FLY_TABS = 0;
   FLY_LISTINDENT = 1;
+  FLY_LINEENDINGS = 2;
 
 function FlyoutKind(sel, idx: Integer): Integer;
 begin
@@ -5210,6 +5212,8 @@ begin
     Result := FLY_TABS
   else if (sel = MENU_PARAGRAPH) and (idx = 15) then
     Result := FLY_LISTINDENT
+  else if (sel = MENU_EDIT) and (idx = 10) then
+    Result := FLY_LINEENDINGS
   else
     Result := -1;
 end;
@@ -5223,6 +5227,8 @@ function FlyoutCount(kind: Integer): Integer;
 begin
   if kind = FLY_TABS then
     Result := High(TabPickNames) + 1
+  else if kind = FLY_LINEENDINGS then
+    Result := 3
   else
     Result := 2;   { Indent, Outdent }
 end;
@@ -5231,6 +5237,14 @@ function FlyoutName(kind, i: Integer): string;
 begin
   if kind = FLY_TABS then
     Result := TabPickNames[i]
+  else if kind = FLY_LINEENDINGS then
+  begin
+    case i of
+      0: Result := 'Windows Line Endings (CRLF)';
+      1: Result := 'Unix Line Endings (LF)';
+    else  Result := 'Insert Final Newline On Save';
+    end;
+  end
   else if i = 0 then
     Result := 'Indent'
   else
@@ -5240,11 +5254,26 @@ end;
 function FlyoutWidth(kind: Integer): Integer;
 begin
   { TAB_FLY_W is the Tabs box (longest name + two margins); List Indent gets
-    its own: 'Outdent' (7) + two margins. }
+    its own: 'Outdent' (7) + two margins; Line Endings: longest name (28) + two. }
   if kind = FLY_TABS then
     Result := TAB_FLY_W
+  else if kind = FLY_LINEENDINGS then
+    Result := 30
   else
     Result := 11;
+end;
+
+{ Checked flyout entries: Line Endings shows the live save state in the margin;
+  the other flyouts have no checkable entries. }
+function FlyoutChecked(kind, i: Integer): Boolean;
+begin
+  Result := False;
+  if kind <> FLY_LINEENDINGS then Exit;
+  case i of
+    0: Result := UseCRLF;
+    1: Result := not UseCRLF;
+  else  Result := InsertFinalNL;
+  end;
 end;
 
 { Undo/Redo follow the tape, Cut/Copy need a selection and Paste needs a non-empty
@@ -5267,22 +5296,9 @@ begin
     1: Result := TapeCanRedo;
     3: Result := SelHasSpan;      { Cut }
     4: Result := SelHasSpan;      { Copy }
-    6, 7: Result := True;        { Find, Replace }
-    9, 10, 11: Result := True;    { line endings + final newline: always available }
+    7, 8: Result := True;        { Find, Replace }
+    10: Result := True;          { Line Endings: always available }
   else Result := ClipText <> '';  { Paste }
-  end;
-end;
-
-{ Checkable items: the line-ending pair (exactly one on; detection re-wins on
-  each load) and the final-newline toggle. Drawn as G_CHECK in the left margin. }
-function MenuIsChecked(sel, idx: Integer): Boolean;
-begin
-  Result := False;
-  if sel <> MENU_EDIT then Exit;
-  case idx of
-    9: Result := UseCRLF;
-    10: Result := not UseCRLF;
-    11: Result := InsertFinalNL;
   end;
 end;
 
@@ -5314,18 +5330,49 @@ end;
 
 { Commit whatever flyout is open. The menu closes either way; Tabs repaints
   through its own path (a new width re-wraps everything), List Indent is a text
-  op that repaints through the normal patch path. }
+  op that repaints through the normal patch path, Line Endings touches only
+  what Save writes (no repaint, no Modified flip). }
 procedure CommitFlyout;
-var indent: Boolean;
+var kind: Integer;
 begin
-  indent := (SubItem = 0);
+  kind := FlyoutKind(MenuSel, MenuItem);
   SubOpen := False;
   InMenu := False;
   InMenuBar := False;
-  if FlyoutKind(MenuSel, MenuItem) = FLY_TABS then
+  if kind = FLY_TABS then
     CommitTabStop
+  else if kind = FLY_LINEENDINGS then
+  begin
+    case SubItem of
+      0: UseCRLF := True;
+      1: UseCRLF := False;
+    else  InsertFinalNL := not InsertFinalNL;
+    end;
+  end
   else
-    DoListIndent(indent);
+    DoListIndent(SubItem = 0);
+end;
+
+{ Opening cursor for the flyout about to open: Tabs on the committed width,
+  Line Endings on the current ending item (user 2026-12-06), List Indent top. }
+function FlyoutOpenItem: Integer;
+begin
+  if FlyoutKind(MenuSel, MenuItem) = FLY_TABS then
+    Result := TabStopIndex
+  else if FlyoutKind(MenuSel, MenuItem) = FLY_LINEENDINGS then
+    Result := Ord(not UseCRLF)
+  else
+    Result := 0;
+end;
+
+{ Open the flyout for the item under the cursor -- Enter on it, or Right when it
+  is selected (user 2026-12-06). The menu stays open; the bar follows InMenu. }
+procedure OpenFlyout;
+begin
+  InMenu := True;
+  InMenuBar := False;
+  SubOpen := True;
+  SubItem := FlyoutOpenItem;
 end;
 
 { Options > Wrap: flip the display model. The document never changes -- only the
@@ -6269,6 +6316,10 @@ begin
       PutStr(FlyLeft+2, FlyTop+1+i, FlyoutName(kind, i), iDialog)
     else
       PutStr(FlyLeft+2, FlyTop+1+i, FlyoutName(kind, i), aDialog);
+    { Line Endings marks the live state in the margin; the margin is on the aDialog
+      field whatever the selection, so the mark is plain aDialog. }
+    if FlyoutChecked(kind, i) then
+      PutCell(FlyLeft+1, FlyTop+1+i, G_CHECK, aDialog);
   end;
 end;
 
@@ -6335,21 +6386,13 @@ begin
             PutCell(left+2+pos-1, top+1+i, Ord(lab[pos]), aDialogHot);
           Break;
         end;
-    { Checked items mark the left margin; label and accelerator are untouched.
-      On the selected row the margin sits ON the inverse bar, so the mark takes
-      the bright byte or it is field-on-field. }
-    if MenuIsChecked(MenuSel, i) then
-      if i = MenuItem then
-        PutCell(left+1, top+1+i, G_CHECK, iDialogHot)
-      else
-        PutCell(left+1, top+1+i, G_CHECK, attr);
-    { Same rule for the flyout pointer: on the selected row iDialog would be
-      black-on-black. Solid triangle, not a scrollbar arrow. }
+    { Flyout pointer: bright on the selected row (plain inverse is black-on-black),
+      the item's own field otherwise (user 2026-12-06: not inverted). Solid triangle. }
     if MenuHasFlyout(MenuSel, i) then
       if i = MenuItem then
         PutCell(left+w-2, top+1+i, G_PTR, iDialogHot)
       else
-        PutCell(left+w-2, top+1+i, G_PTR, iDialog);
+        PutCell(left+w-2, top+1+i, G_PTR, aDialog);
   end;
   if SubOpen then DrawFlyout(FlyoutKind(MenuSel, MenuItem));
 end;
@@ -6888,14 +6931,7 @@ begin
     STAYS open, so this must not tear the menu down before handing over. }
   if MenuHasFlyout(MenuSel, MenuItem) then
   begin
-    InMenu := True;
-    InMenuBar := False;
-    SubOpen := True;
-    { cursor starts on the committed value (Tabs); List Indent has none, top }
-    if FlyoutKind(MenuSel, MenuItem) = FLY_TABS then
-      SubItem := TabStopIndex
-    else
-      SubItem := 0;
+    OpenFlyout;
     Exit;
   end;
   InMenu := False;
@@ -6922,21 +6958,17 @@ begin
   end
   else if MenuSel = MENU_EDIT then
   begin
-    { Index 2 is the rule between the undo group and the clipboard group; 8 is
-      the rule above the line-ending group. }
+    { Index 2 is the rule between the undo group and the clipboard group, 6 the
+      rule between the clipboard group and find/replace, 9 the rule above the
+      Line Endings branch (10 is the flyout, handled above before this case). }
     case MenuItem of
       0: DoUndo;
       1: DoRedo;
       3: DoCut;
       4: DoCopy;
       5: DoPaste;
-      6: DoFind;
-      7: DoReplace;
-      { Picking an ending changes only what Save writes: the document is
-        untouched, so no repaint and no Modified flip. }
-      9: UseCRLF := True;
-      10: UseCRLF := False;
-      11: InsertFinalNL := not InsertFinalNL;
+      7: DoFind;
+      8: DoReplace;
     end;
   end
   else if MenuSel = MENU_FORMAT then
@@ -7827,11 +7859,14 @@ begin
       $50: MenuItem := MenuStepItem(MenuSel, MenuItem,  1);
       $4B: begin Dec(MenuSel); if MenuSel < 0 then MenuSel := MenuCountMenus-1;
              MenuItem := 0; end;
-      { Right ALWAYS moves menus. Opening the flyout here made Help unreachable: Right
-        landed in the flyout, and a flyout swallows Right by design, so the bar dead-ended.
-        Enter is the documented opener of a flyout (a setting, not a command). }
-      $4D: begin Inc(MenuSel); if MenuSel >= MenuCountMenus then MenuSel := 0;
-             MenuItem := 0; end;
+      { Right opens the flyout when the flyout item is selected (user 2026-12-06);
+        otherwise it moves menus. A flyout swallows Right, so getting past a branch
+        item is Up/Down or Esc -- EDIT's shape. }
+      $4D: if MenuHasFlyout(MenuSel, MenuItem) then
+             OpenFlyout
+           else
+             begin Inc(MenuSel); if MenuSel >= MenuCountMenus then MenuSel := 0;
+                   MenuItem := 0; end;
       $44, KEY_ALTARM: begin InMenu := False; InMenuBar := True; end;  { Alt / F10: back to the bar }
     else
       begin
