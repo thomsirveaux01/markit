@@ -1543,17 +1543,12 @@ begin
   MousePressTick := -1000;
 end;
 
-{ The driver is left exactly as found - no uninstall, no range, no sensitivity.
-  The one thing that must be undone is our own hidden cursor: 0000 hid it, and a
-  pointer left hidden would be missing at C:\> until some other program showed it. }
+{ Driver left as found - no uninstall, no range, no sensitivity - except the
+  cursor: hidden at C:\> (user 2026-12-06); the next program's init re-shows it. }
 procedure DoneMouse;
-var reg: Registers;
 begin
   if not MousePresent then Exit;
-  MouseShown := True;
-  FillChar(reg, SizeOf(reg), 0);
-  reg.AX := $0001;
-  Intr($33, reg);
+  MouseHideNow;
   MousePresent := False;
 end;
 
@@ -7674,7 +7669,7 @@ begin
   FlushVideo;
   SetCursor(1, 1);
   ShowCursor;
-  DoneMouse;   { the driver had the pointer visible at the prompt; leave it that way }
+  DoneMouse;   { no pointer at the prompt (user 2026-12-06) }
   Halt;
 end;
 
