@@ -195,6 +195,10 @@ var
   aChrome, iChrome         : Byte;  { menu bar / frame / scrollbars + inverse }
   aDialog, iDialog, aDim   : Byte;  { dialogs, popups, browser; dim = disabled }
   aStatus                  : Byte;  { its own surface, by user decision }
+  { Accelerator (hot) letter, per surface: a*Hot on an unselected item, i*Hot on
+    the selected one. Derived in RefreshTheme like the rest -- see there. }
+  aChromeHot, iChromeHot   : Byte;
+  aDialogHot, iDialogHot   : Byte;
   ThemeIndex: Integer = 0;          { index into TThemes, set by ApplyTheme }
 
   { TLines (undotape) so a patch applies to the very same thing the tape tests drive. }
@@ -224,7 +228,7 @@ var
 
   InMenu:    Boolean;  { dropdown open }
   InMenuBar: Boolean;  { menu bar active, no dropdown (EDIT-style Alt state) }
-  MenuSel:  Integer;   { index into MenuDefs: File, Edit, Paragraph, Format, View, Tools, Options, Help }
+  MenuSel:  Integer;   { index into MenuDefs: File, Edit, Paragraph, Format, Tools, Options, Help }
   MenuItem: Integer;
   SubOpen:  Boolean;   { submenu flyout open, to the right of MenuItem }
   SubItem:  Integer;   { cursor inside that flyout -- deliberately NOT the committed
@@ -261,6 +265,10 @@ var
   { Clipboard (T33): the text exactly as SpanText writes it, #10 = a line break, so a
     block survives New/Open and pastes back through the same patch path that cut it. } 
   ClipText: string;
+  { F8: the find/replace fields' text, session-persistent; a selection
+    preempts the find field. }
+  FindText:    string;
+  ReplaceText: string;
   LastVScroll: LongInt;   { mirrors VScroll's units (display rows when wrapped) }
   LastHScroll: Integer;
   LastCurC, LastCurR: Integer;    { hardware cursor position, -1 = unknown }
@@ -356,21 +364,24 @@ type
   end;
 
 const
-  { Bar order is the user's (2026-12-04): File Edit Paragraph Format View Tools
-    Options Help. A menu LETTER beats an item hotkey, so Format opens on Alt+M
-    (Alt+F is File's) and each title's first letter is its Alt opener. }
+  { Bar order is the user's: File Edit Paragraph Format Tools Options Help. A menu
+    LETTER beats an item hotkey (Format opens on Alt+M; Alt+F is File's). }
   MENU_FILE = 0; MENU_EDIT = 1; MENU_PARAGRAPH = 2; MENU_FORMAT = 3;
-  MENU_VIEW = 4; MENU_TOOLS = 5; MENU_OPTIONS = 6; MENU_HELP = 7;
+  MENU_TOOLS = 4; MENU_OPTIONS = 5; MENU_HELP = 6;
 
-  MenuDefs: array[0..7] of TMenuDef = (
+  MenuDefs: array[0..6] of TMenuDef = (
     (Title: 'File';      Start: 0;  Count: 8;  Width: 18; RightAlign: False),
-    (Title: 'Edit';      Start: 8;  Count: 10; Width: 32; RightAlign: False),
-    (Title: 'Paragraph'; Start: 18; Count: 18; Width: 26; RightAlign: False),
-    (Title: 'Format';    Start: 36; Count: 9;  Width: 18; RightAlign: False),
-    (Title: 'View';      Start: 45; Count: 1;  Width: 18; RightAlign: False),
-    (Title: 'Tools';     Start: 46; Count: 1;  Width: 14; RightAlign: False),
-    (Title: 'Options';   Start: 47; Count: 4;  Width: 20; RightAlign: False),
-    (Title: 'Help';      Start: 51; Count: 2;  Width: 18; RightAlign: True));
+    (Title: 'Edit';      Start: 8;  Count: 12; Width: 32; RightAlign: False),
+    (Title: 'Paragraph'; Start: 20; Count: 18; Width: 26; RightAlign: False),
+    (Title: 'Format';    Start: 38; Count: 9;  Width: 18; RightAlign: False),
+    (Title: 'Tools';     Start: 47; Count: 1;  Width: 14; RightAlign: False),
+    (Title: 'Options';   Start: 48; Count: 4;  Width: 20; RightAlign: False),
+    (Title: 'Help';      Start: 52; Count: 2;  Width: 18; RightAlign: True));
+
+  { The Alt letter each menu answers to -- the letter DrawMenuBar highlights. It
+    must name the letter that ACTUALLY opens the menu (DoAltLetter): Format is M,
+    not F, because Alt+F is File's. } 
+  MenuLetter: array[0..6] of Char = ('F','E','P','M','T','O','H');
 
   { A DIVIDER is a menu row whose MenuTxt entry is the EMPTY STRING. It is a row in
     every sense -- it occupies a line and counts toward Count -- but it is never
@@ -378,9 +389,10 @@ const
     ONLY test for one; navigation skips it, DrawPopdown paints G_H across the row
     instead of a label, and MenuIsEnabled reports False so ExecuteMenuItem no-ops.
     Adding one is table data: insert an '' entry and bump that menu's Count. }
-  MenuTxt: array[0..52] of string =
+  MenuTxt: array[0..53] of string =
     ('New', 'Open...', 'Save', 'Save As...', '', 'Export HTML...', '', 'Exit',
-     'Undo', 'Redo', '', 'Cut', 'Copy', 'Paste', '',
+     'Undo', 'Redo', '', 'Cut', 'Copy', 'Paste',
+     'Find', 'Replace', '',
      'Windows Line Endings (CRLF)', 'Unix Line Endings (LF)', 'Insert Final Newline On Save',
      'Heading 1', 'Heading 2', 'Heading 3', 'Heading 4', 'Heading 5', 'Heading 6',
      'Increase Heading Level', 'Decrease Heading Level', 'Paragraph', '',
@@ -389,11 +401,10 @@ const
      'Horizontal Line',
      'Strong', 'Emphasis', 'Strikethrough', 'Code', '',
      'Hyperlink', 'Insert Image', '', 'Clear Format',
-     'Source Code View',
      'Spell Check',
      'Display', 'Tabs', 'Wrap', 'Save Settings',
      'Help', 'About...');
-  MenuDescs: array[0..52] of string =
+  MenuDescs: array[0..53] of string =
     ('Removes currently loaded file from memory',
      'Opens an existing file',
      'Saves the current file',
@@ -408,6 +419,8 @@ const
      'Deletes the selection and places it on the clipboard',
      'Copies the selection to the clipboard',
      'Inserts the clipboard at the cursor',
+     'Finds the next occurrence of the text',
+     'Finds and replaces occurrences of the text',
      '',
      'Saves line breaks as Windows CRLF',
      'Saves line breaks as Unix LF',
@@ -439,7 +452,6 @@ const
      'Inserts an image tag',
      '',
      'Removes inline formatting from the selection',
-     'Toggles a plain source view',
      'Checks the document for spelling',
      'Chooses the color theme applied to the whole display',
      'Sets the tab stop used to display and insert tabs',
@@ -451,9 +463,9 @@ const
     File's 'X' (Exit) and Edit's 'X' (Cut) coexist -- only the menu LETTERS are global.
     #0 = no accelerator; the label then draws with no highlighted letter. The Paragraph
     menu carries no accelerators at all (user, 2026-12-04: no shortcuts there). }
-  MenuHot: array[0..52] of Char =
+  MenuHot: array[0..53] of Char =
     ('N','O','S','A', #0,'E', #0,'X',
-     'U','R', #0,'X','C','V', #0,#0,#0,#0,
+     'U','R', #0,'X','C','V', 'F',#0, #0,#0,#0,#0,
      #0,#0,#0,#0,#0,#0, #0,#0,#0, #0,
      #0, #0,
      #0,#0,#0,#0, #0,
@@ -461,22 +473,20 @@ const
      'S','E','T','C', #0,
      'H','I', #0,'F',
      #0,
-     #0,
      'D','T','W','S',
      'H','A');
   { The control chord each item actually binds, for the key handler. #0 = none.
     Shown nowhere in the popdown (MS-Edit style highlights the accelerator only); this
     table is the single source the chord case in the key handler is checked against. }
-  MenuChord: array[0..52] of Char =
+  MenuChord: array[0..53] of Char =
     (#0,#0,'S',#0, #0,#0, #0,#0,
-     'Z','Y', #0,'X','C','V', #0,#0,#0,#0,
+     'Z','Y', #0,'X','C','V', 'L','U', #0,#0,#0,#0,
      #0,#0,#0,#0,#0,#0, #0,#0,#0, #0,
      #0, #0,
      #0,#0,#0,#0, #0,
      #0,
      'B','I',#0,#0, #0,
      'K',#0, #0,#0,
-     #0,
      #0,
      #0,#0,#0,#0,
      #0,#0);
@@ -780,6 +790,28 @@ begin
   iDialog := InvOf(Ink[sfDialog]);
   aStatus := Byte((Ink[sfStatus].bg shl 4) or Ink[sfStatus].fg);
   aDim    := Byte((DimInk.bg        shl 4) or DimInk.fg);
+
+  { Accelerator letter. On the SELECTED item it sits on the inverse field: BRIGHT
+    ink on that field -- the "bright on black" of the Edit screenshots -- while the
+    other letters keep the plain inverse (iX) and read dim against it. One formula
+    for every display class. On an UNSELECTED item: mono has no white, so the
+    letter takes the Edit cell -- the same bright-on-inverse byte, which on a dark
+    field IS a black cell; colour spends a bright WHITE letter on the surface
+    field instead, because a black cell there is the MDA trick and reads worse.
+    Checked visible on all nine shipped themes. Light (mono) degrades on the
+    selected item to the bar byte itself -- degrade to normal, never to invisible. }
+  iChromeHot := Byte(((Ink[sfChrome].fg and $07) shl 4) or ((Ink[sfChrome].bg and $07) or $08));
+  iDialogHot := Byte(((Ink[sfDialog].fg and $07) shl 4) or ((Ink[sfDialog].bg and $07) or $08));
+  if IsMono then
+  begin
+    aChromeHot := iChromeHot;
+    aDialogHot := iDialogHot;
+  end
+  else
+  begin
+    aChromeHot := Byte((Ink[sfChrome].bg shl 4) or $0F);
+    aDialogHot := Byte((Ink[sfDialog].bg shl 4) or $0F);
+  end;
 
   { The erase byte.  On a COLOUR card fg := bg is genuinely invisible whatever
     glyph lands on it.  On MDA no byte is both lit and inkless: the field only
@@ -3133,6 +3165,122 @@ begin
   StatusMsg := 'Pasted';
 end;
 
+{ ---- Find / replace (F8) ----------------------------------------------------
+  Single-line, case-insensitive (ASCII fold only), forward from the caret,
+  wrap-around. The document is UTF-8 bytes; non-ASCII matches exactly. The
+  match IS the selection, so a hit shades like a Shift-arrow span. }
+
+const
+  { Field width in characters; also the input cap. }
+  FIND_FIELD_MAX = 32;
+
+{ Case-insensitive Pos: A-Z folds to lowercase, every other byte compares
+  exactly. 1-based hit column, 0 = none. }
+function PosCI(const needle, hay: string; From: Integer): Integer;
+var n, h, i, j: Integer;
+  c1, c2: Char;
+begin
+  Result := 0;
+  n := Length(needle);
+  h := Length(hay);
+  if (n = 0) or (n > h) or (From < 1) or (From > h - n + 1) then Exit;
+  for i := From to h - n + 1 do
+  begin
+    j := 1;
+    while j <= n do
+    begin
+      c1 := hay[i + j - 1];
+      c2 := needle[j];
+      if (c1 >= 'A') and (c1 <= 'Z') then c1 := Chr(Ord(c1) + 32);
+      if (c2 >= 'A') and (c2 <= 'Z') then c2 := Chr(Ord(c2) + 32);
+      if c1 <> c2 then Break;
+      Inc(j);
+    end;
+    if j > n then
+    begin
+      Result := i;
+      Exit;
+    end;
+  end;
+end;
+
+{ One bounded forward pass: the rest of FromLine, the following lines, then a
+  wrap to line 0 that stops before the start position, so a hit-free document
+  costs exactly one scan. Columns are 0-based. }
+function FindNext(const needle: string; FromLine, FromCol: Integer;
+  out HitLine, HitCol: Integer): Boolean;
+var i, c: Integer;
+begin
+  Result := False;
+  if (needle = '') or (Length(Lines) = 0) then Exit;
+  i := FromLine;
+  while True do
+  begin
+    if i = FromLine then c := PosCI(needle, Lines[i], FromCol + 1)
+    else c := PosCI(needle, Lines[i], 1);
+    if c <> 0 then
+    begin
+      HitLine := i;
+      HitCol := c - 1;
+      Result := True;
+      Exit;
+    end;
+    Inc(i);
+    if i > High(Lines) then i := 0;
+    if i = FromLine then Break;
+  end;
+end;
+
+{ The selection IS the match: anchor + caret + one repaint, the same
+  programmatic pattern the format ops use to re-select their span. }
+procedure SelectSpan(loLine, loCol, hiLine, hiCol: Integer);
+begin
+  SelOn := True;
+  SelLine := loLine; SelCol := loCol;
+  CurLine := hiLine; CurCol := hiCol;
+  SelRepaint;
+end;
+
+{ Defined with the other dialogs, below the paint code it needs. }
+procedure FindDialog; forward;
+procedure ReplaceDialog; forward;
+
+{ F8 Find: a single-line selection preempts the remembered text, then the
+  modal dialog walks hits from the caret. }
+procedure DoFind;
+var loLine, loCol, hiLine, hiCol: Integer;
+begin
+  if SelHasSpan then
+  begin
+    SelNorm(loLine, loCol, hiLine, hiCol);
+    if loLine = hiLine then
+    begin
+      FindText := SpanText(Lines, loLine, loCol, hiLine, hiCol);
+      if Length(FindText) > FIND_FIELD_MAX then
+        SetLength(FindText, FIND_FIELD_MAX);
+    end;
+  end;
+  FindDialog;
+end;
+
+{ F8 Replace: a single-line selection preempts the Find field, the Replace
+  field keeps its remembered text; the dialog stays open while replacing. }
+procedure DoReplace;
+var loLine, loCol, hiLine, hiCol: Integer;
+begin
+  if SelHasSpan then
+  begin
+    SelNorm(loLine, loCol, hiLine, hiCol);
+    if loLine = hiLine then
+    begin
+      FindText := SpanText(Lines, loLine, loCol, hiLine, hiCol);
+      if Length(FindText) > FIND_FIELD_MAX then
+        SetLength(FindText, FIND_FIELD_MAX);
+    end;
+  end;
+  ReplaceDialog;
+end;
+
 { ---- Format menu: inline Markdown transforms (F4 Phase 2) ------------------
   Every op is ONE patch on the undo tape (SplicePatch + TapeRecord), so a single
   Ctrl+Z reverts it. Inline ops TOGGLE: a span already bracketed by the marker on
@@ -5010,10 +5158,10 @@ begin
     BeginBrowser(3, ChangeExt(CurFile, '.htm'));
 end;
 
-{ MenuSel order is File, Edit, Paragraph, Format, View, Tools, Options, Help; the bar
+{ MenuSel order is File, Edit, Paragraph, Format, Tools, Options, Help; the bar
   draws left to right in that order and Left/Right wrap across MenuCountMenus. }
 const
-  MenuCountMenus = 8;
+  MenuCountMenus = 7;
 
 { Item count per menu. }
 function MenuCount(sel: Integer): Integer;
@@ -5114,9 +5262,9 @@ begin
   if MenuIsDivider(sel, idx) then Exit(False);
   if sel <> MENU_EDIT then
   begin
-    { F4: View and Tools are standing placeholders (View for a source view, Tools for
-      F2 spellcheck). Paragraph is live as of Phase 3; Format as of Phase 2. }
-    if (sel = MENU_VIEW) or (sel = MENU_TOOLS) then Exit(False);
+    { Tools is a standing placeholder for F2 spellcheck. Paragraph is live as of
+      Phase 3; Format as of Phase 2. }
+    if sel = MENU_TOOLS then Exit(False);
     Exit(True);
   end;
   case idx of
@@ -5124,7 +5272,8 @@ begin
     1: Result := TapeCanRedo;
     3: Result := SelHasSpan;      { Cut }
     4: Result := SelHasSpan;      { Copy }
-    7, 8, 9: Result := True;      { line endings + final newline: always available }
+    6, 7: Result := True;        { Find, Replace }
+    9, 10, 11: Result := True;    { line endings + final newline: always available }
   else Result := ClipText <> '';  { Paste }
   end;
 end;
@@ -5136,9 +5285,9 @@ begin
   Result := False;
   if sel <> MENU_EDIT then Exit;
   case idx of
-    7: Result := UseCRLF;
-    8: Result := not UseCRLF;
-    9: Result := InsertFinalNL;
+    9: Result := UseCRLF;
+    10: Result := not UseCRLF;
+    11: Result := InsertFinalNL;
   end;
 end;
 
@@ -5347,9 +5496,10 @@ end;
 
 procedure DrawMenuBar;
 var
-  i, col: Integer;
+  i, col, pos: Integer;
   armed: Boolean;
   cap: string;
+  hot: Byte;
 begin
   FillRect(1, MENU_ROW, COLS, MENU_ROW, 32, aChrome);
   armed := InMenu or InMenuBar;
@@ -5361,8 +5511,26 @@ begin
     cap := cap + ' ';
     col := MenuBarCol(i);
     if col + Length(cap) - 1 > COLS then col := COLS - Length(cap) + 1;
-    if armed and (MenuSel = i) then PutStr(col, MENU_ROW, cap, iChrome)
-    else PutStr(col, MENU_ROW, cap, aChrome);
+    if armed and (MenuSel = i) then
+    begin
+      PutStr(col, MENU_ROW, cap, iChrome);
+      hot := iChromeHot;
+    end
+    else
+    begin
+      PutStr(col, MENU_ROW, cap, aChrome);
+      hot := aChromeHot;
+    end;
+    { The Alt letter is the EDIT highlight: bright on the selected field; on the
+      other items a bright-on-black cell (mono) or a white letter (colour).
+      Armed only -- a resting bar is plain, as in EDIT. } 
+    if armed then
+      for pos := 1 to Length(cap) do
+        if UpCase(cap[pos]) = MenuLetter[i] then
+        begin
+          PutCell(col + pos - 1, MENU_ROW, Ord(cap[pos]), hot);
+          Break;
+        end;
   end;
 end;
 
@@ -6150,23 +6318,44 @@ begin
       lab := TabItemLabel
     else if (MenuSel = MENU_OPTIONS) and (i = 2) then lab := WrapItemLabel
     else lab := MenuTxt[idx];
+    { The selected row is a FULL-WIDTH inverse bar (EDIT's shape): the label is
+      only as wide as its text, the highlight spans the interior. }
+    if i = MenuItem then
+      FillRect(left + 1, top + 1 + i, left + w - 2, top + 1 + i, 32, iDialog);
     PutStr(left+2, top+1+i, lab, attr);
-    { MS-Edit style: the accelerator letter is a reverse-video character inside the
-      label, replacing the old right-hand shortcut column. The first occurrence is
-      highlighted; an item with no accelerator (MenuHot #0) shows a plain label. The
-      chord (MenuChord) is keyboard-only and never printed, exactly as in EDIT.COM. }
+    { MS-Edit style: the accelerator letter stands out of the item's own
+      attribute; the first occurrence, MenuHot #0 = none. The chord (MenuChord)
+      is keyboard-only and never printed, exactly as in EDIT.COM. Selected:
+      bright on the inverse bar, the other letters keep the plain inverse and
+      read dim. Unselected: bright-on-black cell (mono) / white letter (colour).
+      Disabled keeps the old InvAttr cell. }
     if MenuHot[idx] <> #0 then
       for pos := 1 to Length(lab) do
         if UpCase(lab[pos]) = UpCase(MenuHot[idx]) then
         begin
-          PutCell(left+2+pos-1, top+1+i, Ord(lab[pos]), InvAttr(attr));
+          if i = MenuItem then
+            PutCell(left+2+pos-1, top+1+i, Ord(lab[pos]), iDialogHot)
+          else if not MenuIsEnabled(MenuSel, i) then
+            PutCell(left+2+pos-1, top+1+i, Ord(lab[pos]), InvAttr(attr))
+          else
+            PutCell(left+2+pos-1, top+1+i, Ord(lab[pos]), aDialogHot);
           Break;
         end;
-    { Checked items mark the left margin; label and accelerator are untouched. }
+    { Checked items mark the left margin; label and accelerator are untouched.
+      On the selected row the margin sits ON the inverse bar, so the mark takes
+      the bright byte or it is field-on-field. }
     if MenuIsChecked(MenuSel, i) then
-      PutCell(left+1, top+1+i, G_CHECK, attr);
+      if i = MenuItem then
+        PutCell(left+1, top+1+i, G_CHECK, iDialogHot)
+      else
+        PutCell(left+1, top+1+i, G_CHECK, attr);
+    { Same rule for the flyout pointer: on the selected row iDialog would be
+      black-on-black. Solid triangle, not a scrollbar arrow. }
     if MenuHasFlyout(MenuSel, i) then
-      PutCell(left+w-2, top+1+i, G_PTR, iDialog);  { solid triangle, not a scrollbar arrow }
+      if i = MenuItem then
+        PutCell(left+w-2, top+1+i, G_PTR, iDialogHot)
+      else
+        PutCell(left+w-2, top+1+i, G_PTR, iDialog);
   end;
   if SubOpen then DrawFlyout(FlyoutKind(MenuSel, MenuItem));
 end;
@@ -6649,7 +6838,6 @@ begin
     'E': begin InMenu := True; MenuSel := MENU_EDIT; MenuItem := 0; SubOpen := False; end;
     'P': begin InMenu := True; MenuSel := MENU_PARAGRAPH; MenuItem := 0; SubOpen := False; end;
     'M': begin InMenu := True; MenuSel := MENU_FORMAT; MenuItem := 0; SubOpen := False; end;
-    'V': begin InMenu := True; MenuSel := MENU_VIEW; MenuItem := 0; SubOpen := False; end;
     'T': begin InMenu := True; MenuSel := MENU_TOOLS; MenuItem := 0; SubOpen := False; end;
     'O': begin InMenu := True; MenuSel := MENU_OPTIONS; MenuItem := 0; SubOpen := False; end;
     'H': begin InMenu := True; MenuSel := MENU_HELP; MenuItem := 0; SubOpen := False; end;
@@ -6680,8 +6868,6 @@ begin
   begin MenuSel := MENU_PARAGRAPH; MenuItem := 0; SubOpen := False; end
   else if UpCase(c) = 'M' then
   begin MenuSel := MENU_FORMAT; MenuItem := 0; SubOpen := False; end
-  else if UpCase(c) = 'V' then
-  begin MenuSel := MENU_VIEW; MenuItem := 0; SubOpen := False; end
   else if UpCase(c) = 'T' then
   begin MenuSel := MENU_TOOLS; MenuItem := 0; SubOpen := False; end
   else if UpCase(c) = 'O' then
@@ -6742,7 +6928,7 @@ begin
   end
   else if MenuSel = MENU_EDIT then
   begin
-    { Index 2 is the rule between the undo group and the clipboard group; 6 is
+    { Index 2 is the rule between the undo group and the clipboard group; 8 is
       the rule above the line-ending group. }
     case MenuItem of
       0: DoUndo;
@@ -6750,11 +6936,13 @@ begin
       3: DoCut;
       4: DoCopy;
       5: DoPaste;
+      6: DoFind;
+      7: DoReplace;
       { Picking an ending changes only what Save writes: the document is
         untouched, so no repaint and no Modified flip. }
-      7: UseCRLF := True;
-      8: UseCRLF := False;
-      9: InsertFinalNL := not InsertFinalNL;
+      9: UseCRLF := True;
+      10: UseCRLF := False;
+      11: InsertFinalNL := not InsertFinalNL;
     end;
   end
   else if MenuSel = MENU_FORMAT then
@@ -7114,6 +7302,309 @@ begin
   MarkAllDirty;
 end;
 
+{ F8 Find dialog: a field plus [Find Next] [Cancel]. Enter runs the search from
+  the caret; a hit selects and scrolls it, and the box stays open for the next,
+  EDIT-style. Focus 0 = field, 1 = Find Next, 2 = Cancel. }
+procedure FindDialog;
+const
+  BOX_L = 20; BOX_R = 60; BOX_T = 10; BOX_B = 14;
+  LABEL_C = 22; FIELD_C = 28;
+  BTN_FIND_C = 27; BTN_CANCEL_C = 43;
+  FOC_FIELD = 0; FOC_FIND = 1; FOC_CANCEL = 2;
+var
+  focus: Byte;
+  done: Boolean;
+  hint: string;
+  s: string;
+  hl, hc: Integer;
+
+  procedure FindStep;
+  begin
+    if FindText = '' then
+    begin
+      hint := 'Nothing to find';
+      Exit;
+    end;
+    if FindNext(FindText, CurLine, CurCol, hl, hc) then
+    begin
+      SelectSpan(hl, hc, hl, hc + Length(FindText));
+      UpdateScroll;
+      { the selection is painted by the text pass, which the dialog's own
+        paint never runs: one full render, then the loop repaints the box }
+      RenderAll;
+      hint := '';
+    end
+    else
+      hint := 'Not found';
+  end;
+
+begin
+  focus := FOC_FIELD;
+  done := False;
+  hint := '';
+  MousePressTick := -1000;   { a click from before the box opened is not half a pair }
+  repeat
+    FillRect(BOX_L, BOX_T, BOX_R, BOX_B, 32, aDialog);
+    DrawBox(BOX_L, BOX_T, BOX_R, BOX_B, aDialog);
+    PutStr(LABEL_C, 11, 'Find:', aDialog);
+    PutStr(FIELD_C, 11, FindText, aDialog);
+    if hint <> '' then PutStr(LABEL_C, 12, hint, aDialog);
+    DrawButton(BTN_FIND_C, 13, 'Find Next', focus = FOC_FIND);
+    DrawButton(BTN_CANCEL_C, 13, 'Cancel', focus = FOC_CANCEL);
+    FlushVideo;
+    NextKey;
+    { A mouse record IS an extended key (KeyCh=#0), so it is tested first; the
+      box is modal, so a press outside its boxes is ignored, and the wheel is
+      drained like every other KEY_MOUSE consumer. }
+    if KeyScan = KEY_MOUSE then
+    begin
+      if MouseEvt = ME_WHEEL then MouseWheelAcc := 0
+      else if MouseEvt = ME_PRESS then
+      begin
+        if MouseRow = 13 then
+        begin
+          if ButtonHit(BTN_FIND_C, 'Find Next') then
+          begin
+            focus := FOC_FIND;
+            FindStep;
+          end
+          else if ButtonHit(BTN_CANCEL_C, 'Cancel') then done := True;
+        end
+        else if (MouseRow = 11) and (MouseCol >= FIELD_C) and
+               (MouseCol <= FIELD_C + FIND_FIELD_MAX - 1) then
+          focus := FOC_FIELD;
+      end;
+    end
+    else if IsExtKey then
+    begin
+      if KeyScan = $4B then
+      begin
+        if focus = FOC_FIELD then focus := FOC_CANCEL
+        else Dec(focus);
+      end
+      else if KeyScan = $4D then
+      begin
+        if focus = FOC_FIELD then focus := FOC_FIND
+        else if focus = FOC_FIND then focus := FOC_CANCEL
+        else focus := FOC_FIELD;
+      end
+      else if KeyScan = $0F then          { Shift+Tab: extended, scan $0F (T31) }
+      begin
+        if focus = FOC_FIELD then focus := FOC_CANCEL
+        else Dec(focus);
+      end;
+    end
+    else
+    case KeyCh of
+      #$1B: done := True;
+      #8:  if (focus = FOC_FIELD) and (Length(FindText) > 0) then
+             SetLength(FindText, Length(FindText) - 1);
+      #9:  if (KeyFlags and $03) <> 0 then
+             begin
+               if focus = FOC_FIELD then focus := FOC_CANCEL
+               else Dec(focus);
+             end
+           else
+             begin
+               if focus = FOC_FIELD then focus := FOC_FIND
+               else if focus = FOC_FIND then focus := FOC_CANCEL
+               else focus := FOC_FIELD;
+             end;
+      #13: if focus = FOC_CANCEL then done := True
+           else FindStep;
+    else
+      if (focus = FOC_FIELD) and not AltHeld and (KeyCh >= #32) and (KeyCh <= #126) then
+      begin
+        if KeyCh < #128 then s := KeyCh
+        else s := OemToUtf8(Ord(KeyCh));
+        if Length(FindText) < FIND_FIELD_MAX then FindText := FindText + s;
+      end;
+    end;
+  until done;
+  { The dialog is painted outside the overlay model, so nothing else would
+    rebuild the rows it covered: without this its box stays on screen. }
+  MarkAllDirty;
+end;
+
+{ F8 Replace dialog: Find + Replace fields and [Replace] [All] [Cancel].
+  Enter replaces the next match and stays open; All does the whole document
+  in one forward pass. Focus 0/1 = fields, 2/3/4 = buttons. }
+procedure ReplaceDialog;
+const
+  BOX_L = 20; BOX_R = 60; BOX_T = 10; BOX_B = 15;
+  FIND_C = 28; REPL_C = 31;
+  BTN_REPL_C = 24; BTN_ALL_C = 38; BTN_CANCEL_C = 48;
+  FOC_FIND = 0; FOC_REPL = 1; FOC_BTN_REPL = 2; FOC_BTN_ALL = 3; FOC_BTN_CANCEL = 4;
+var
+  focus: Byte;
+  done: Boolean;
+  hint: string;
+  s: string;
+  hl, hc: Integer;
+
+  procedure ReplaceNextStep;
+  begin
+    if FindText = '' then
+    begin
+      hint := 'Nothing to find';
+      Exit;
+    end;
+    if not FindNext(FindText, CurLine, CurCol, hl, hc) then
+    begin
+      hint := 'Not found';
+      Exit;
+    end;
+    { the match is selected; EditSelection replaces it as one tape patch,
+      so one Ctrl+Z undoes it };
+    SelectSpan(hl, hc, hl, hc + Length(FindText));
+    if EditSelection(ReplaceText) then
+    begin
+      UpdateScroll;
+      RenderAll;
+      hint := '';
+    end
+    else
+      hint := 'Replace failed';
+  end;
+
+  procedure ReplaceAllStep;
+  var line, col, count: Integer;
+  begin
+    count := 0;
+    if FindText = '' then
+    begin
+      hint := 'Nothing to find';
+      Exit;
+    end;
+    { one forward pass from the start, NO wrap: a wrap would re-find text an
+      earlier replacement already wrote, and the loop would never end };
+    line := 0;
+    col := 0;
+    while line <= High(Lines) do
+    begin
+      while True do
+      begin
+        hc := PosCI(FindText, Lines[line], col + 1) - 1;
+        if hc < 0 then Break;
+        SelectSpan(line, hc, line, hc + Length(FindText));
+        if not EditSelection(ReplaceText) then
+        begin
+          line := High(Lines) + 1;
+          Break;
+        end;
+        Inc(count);
+        col := CurCol;   { caret after the replacement; continue past it }
+      end;
+      Inc(line);
+      col := 0;
+    end;
+    UpdateScroll;
+    RenderAll;
+    hint := Int16ToStr(count) + ' replaced';
+  end;
+
+begin
+  focus := FOC_FIND;
+  done := False;
+  hint := '';
+  MousePressTick := -1000;   { a click from before the box opened is not half a pair }
+  repeat
+    FillRect(BOX_L, BOX_T, BOX_R, BOX_B, 32, aDialog);
+    DrawBox(BOX_L, BOX_T, BOX_R, BOX_B, aDialog);
+    PutStr(22, 11, 'Find:', aDialog);
+    PutStr(FIND_C, 11, FindText, aDialog);
+    PutStr(22, 12, 'Replace:', aDialog);
+    PutStr(REPL_C, 12, ReplaceText, aDialog);
+    if hint <> '' then PutStr(22, 13, hint, aDialog);
+    DrawButton(BTN_REPL_C, 14, 'Replace', focus = FOC_BTN_REPL);
+    DrawButton(BTN_ALL_C, 14, 'All', focus = FOC_BTN_ALL);
+    DrawButton(BTN_CANCEL_C, 14, 'Cancel', focus = FOC_BTN_CANCEL);
+    FlushVideo;
+    NextKey;
+    { A mouse record IS an extended key (KeyCh=#0), so it is tested first; the
+      box is modal, so a press outside its boxes is ignored, and the wheel is
+      drained like every other KEY_MOUSE consumer. }
+    if KeyScan = KEY_MOUSE then
+    begin
+      if MouseEvt = ME_WHEEL then MouseWheelAcc := 0
+      else if MouseEvt = ME_PRESS then
+      begin
+        if MouseRow = 14 then
+        begin
+          if ButtonHit(BTN_REPL_C, 'Replace') then
+          begin
+            focus := FOC_BTN_REPL;
+            ReplaceNextStep;
+          end
+          else if ButtonHit(BTN_ALL_C, 'All') then
+          begin
+            focus := FOC_BTN_ALL;
+            ReplaceAllStep;
+          end
+          else if ButtonHit(BTN_CANCEL_C, 'Cancel') then done := True;
+        end
+        else if (MouseRow = 11) and (MouseCol >= FIND_C) and
+               (MouseCol <= FIND_C + FIND_FIELD_MAX - 1) then
+          focus := FOC_FIND
+        else if (MouseRow = 12) and (MouseCol >= REPL_C) and
+               (MouseCol <= BOX_R - 1) then
+          focus := FOC_REPL;
+      end;
+    end
+    else if IsExtKey then
+    begin
+      if KeyScan = $4B then
+      begin
+        if focus = FOC_FIND then focus := FOC_BTN_CANCEL
+        else if focus = FOC_REPL then focus := FOC_BTN_CANCEL
+        else if focus = FOC_BTN_REPL then focus := FOC_BTN_CANCEL
+        else if focus = FOC_BTN_ALL then focus := FOC_BTN_REPL
+        else focus := FOC_BTN_ALL;
+      end
+      else if KeyScan = $4D then
+      begin
+        if (focus = FOC_FIND) or (focus = FOC_REPL) then focus := FOC_BTN_REPL
+        else if focus = FOC_BTN_REPL then focus := FOC_BTN_ALL
+        else if focus = FOC_BTN_ALL then focus := FOC_BTN_CANCEL
+        else focus := FOC_BTN_REPL;
+      end
+      else if KeyScan = $0F then          { Shift+Tab: extended, scan $0F (T31) }
+        focus := (focus + 4) mod 5;
+    end
+    else
+    case KeyCh of
+      #$1B: done := True;
+      #8:  if (focus = FOC_FIND) and (Length(FindText) > 0) then
+             SetLength(FindText, Length(FindText) - 1)
+           else if (focus = FOC_REPL) and (Length(ReplaceText) > 0) then
+             SetLength(ReplaceText, Length(ReplaceText) - 1);
+      #9:  if (KeyFlags and $03) <> 0 then
+             focus := (focus + 4) mod 5
+           else
+             focus := (focus + 1) mod 5;
+      #13: if focus = FOC_BTN_CANCEL then done := True
+           else if focus = FOC_BTN_ALL then ReplaceAllStep
+           else ReplaceNextStep;
+    else
+      if (focus = FOC_FIND) and not AltHeld and (KeyCh >= #32) and (KeyCh <= #126) then
+      begin
+        if KeyCh < #128 then s := KeyCh
+        else s := OemToUtf8(Ord(KeyCh));
+        if Length(FindText) < FIND_FIELD_MAX then FindText := FindText + s;
+      end
+      else if (focus = FOC_REPL) and not AltHeld and (KeyCh >= #32) and (KeyCh <= #126) then
+      begin
+        if KeyCh < #128 then s := KeyCh
+        else s := OemToUtf8(Ord(KeyCh));
+        if Length(ReplaceText) < FIND_FIELD_MAX then ReplaceText := ReplaceText + s;
+      end;
+    end;
+  until done;
+  { The dialog is painted outside the overlay model, so nothing else would
+    rebuild the rows it covered: without this its box stays on screen. }
+  MarkAllDirty;
+end;
+
 { True when `path` names an existing FILE (a directory is not an overwrite target).
   $10 = directory attribute; FindFirstCls takes the raw DOS attribute mask. }
 function PathIsExistingFile(const path: string): Boolean;
@@ -7276,6 +7767,10 @@ begin
         any other binding. }
       #$02: DoStrong;
       #$0B: DoHyperlink;
+      { Ctrl+L (Find) and Ctrl+U (Replace) are EDIT.COM's own chords, the same
+        measured plain-byte family. }
+      #$0C: DoFind;
+      #$15: DoReplace;
       { Esc must never quit the editor (exit is File|Exit -> HandleEsc); here its only
         job is to drop the selection. }
       #$1B: SelClear;

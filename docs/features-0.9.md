@@ -260,6 +260,37 @@ later") or its own Options item. Whether 43 is worth shipping at all, or 50-only
 
 ---
 
+## F8 — Basic search and find-and-replace
+
+Named by the user 2026-12-05 as part of the 0.9 bar. **Done, container-verified (2026-12-05).**
+
+**Scope (approved):** Find = single-line, case-insensitive (ASCII fold), from caret, wrap-around,
+a hit is selected and scrolled into view, the dialog stays open (Enter = next, Esc = close).
+Replace = the same search plus [Replace] (next hit, stays open) and [Replace All] (whole document,
+"N replaced"). Out: multi-line, case-sensitivity/whole-word/regex options, per-hit Y/N/A.
+
+**UI (approved):** Edit menu after Paste (EDIT-style; the item-index shift is accepted); chords
+Ctrl+L / Ctrl+U (EDIT.COM's own); Find accelerator `F`, Replace gets none for now (`R` collides
+with Redo).
+
+**Decisions (user-approved 2026-12-05):** Replace All costs **N undo steps** (one per replacement;
+`core/undotape.pas` untouched); search semantics are case-insensitive, single-line, from caret,
+wrap-around ("yes for now").
+
+**Design points:** the match **is** the selection (`SelectSpan`), so a hit shades like a Shift-arrow
+span; Replace routes through `EditSelection`, one `TapeRecord` patch per replacement, so undo/redo,
+Modified and the row map come free exactly as in the Paste path. **Replace All uses a dedicated
+non-wrapping forward scan** — `FindNext`'s wrap would re-find text an earlier replacement wrote and
+loop forever ('a'→'aa' on "aaa" cycles with wrap); the forward scan continues from the caret after
+each replacement and terminates by construction. `RenderAll` after every hit/replace: `SelRepaint`
+only marks lines dirty, and the dialog's own paint never runs the text pass.
+
+**Cost (measured whole, per the house rule):** Phase 2 build 222,656 B EXE / DGROUP 0xC9B4
+(51,636 B, 13,900 B headroom); Phase 2 delta +2,680 B EXE / +92 B DGROUP over the Phase 1 build
+(219,976 B / 0xC8E8).
+
+---
+
 ## Recommended execution order (differs from the list order)
 
 1. **F1 wrap** — highest structural risk and everything else sits on the row map; do the risky
