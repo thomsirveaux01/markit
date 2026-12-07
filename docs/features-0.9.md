@@ -301,8 +301,8 @@ Replace = the same search plus [Replace] (next hit, stays open) and [Replace All
 "N replaced"). Out: multi-line, case-sensitivity/whole-word/regex options, per-hit Y/N/A.
 
 **UI (approved):** Edit menu after Paste (EDIT-style; the item-index shift is accepted); chords
-Ctrl+L / Ctrl+U (EDIT.COM's own); Find accelerator `F`, Replace gets none for now (`R` collides
-with Redo).
+Ctrl+L / Ctrl+U (EDIT.COM's own); Find accelerator `F`, Replace accelerator `R` (Redo moved to `E`
+to free it, 2026-12-07).
 
 **Decisions (user-approved 2026-12-05):** Replace All costs **N undo steps** (one per replacement;
 `core/undotape.pas` untouched); search semantics are case-insensitive, single-line, from caret,

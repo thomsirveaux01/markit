@@ -87,9 +87,9 @@ const
   { Submenu pointer in the Options flyout: the SOLID triangle, which is a different
     sign from a scrollbar arrow (it marks "this opens", not "scroll"). }
   G_PTR = $10;
-  { Checked-menu mark in the popdown's left margin: the same $18 the scrollbar
-    up-arrow uses (measured off EDIT's video RAM). }
-  G_CHECK = $18;
+  { Checked-menu mark: CP437 $FB radical -- the code page's only checkmark glyph
+    ($18 is G_UP, a thin arrow). The mark is the screenshot's mark, per user. }
+  G_CHECK = $FB;
   { Track = $B0 LIGHT SHADING (the sparse half-filled checkerboard), MEASURED off
     EDIT.COM reading its video RAM, not guessed from a screenshot: EDIT's bar column
     is $B0 with the bar's normal attr, and its thumb is a single SPACE carrying the
@@ -373,10 +373,10 @@ const
     (Title: 'File';      Start: 0;  Count: 8;  Width: 18; RightAlign: False),
     (Title: 'Edit';      Start: 8;  Count: 11; Width: 32; RightAlign: False),
     (Title: 'Paragraph'; Start: 19; Count: 18; Width: 26; RightAlign: False),
-    (Title: 'Format';    Start: 37; Count: 9;  Width: 18; RightAlign: False),
+    (Title: 'Format';    Start: 37; Count: 9;  Width: 20; RightAlign: False),
     (Title: 'Tools';     Start: 46; Count: 1;  Width: 14; RightAlign: False),
-    (Title: 'Options';   Start: 47; Count: 4;  Width: 20; RightAlign: False),
-    (Title: 'Help';      Start: 51; Count: 2;  Width: 18; RightAlign: True));
+    (Title: 'Options';   Start: 47; Count: 5;  Width: 20; RightAlign: False),
+    (Title: 'Help';      Start: 52; Count: 2;  Width: 18; RightAlign: True));
 
   { The Alt letter each menu answers to -- the letter DrawMenuBar highlights. It
     must name the letter that ACTUALLY opens the menu (DoAltLetter): Format is M,
@@ -389,7 +389,7 @@ const
     ONLY test for one; navigation skips it, DrawPopdown paints G_H across the row
     instead of a label, and MenuIsEnabled reports False so ExecuteMenuItem no-ops.
     Adding one is table data: insert an '' entry and bump that menu's Count. }
-  MenuTxt: array[0..52] of string =
+  MenuTxt: array[0..53] of string =
     ('New', 'Open...', 'Save', 'Save As...', '', 'Export HTML...', '', 'Exit',
      'Undo', 'Redo', '', 'Cut', 'Copy', 'Paste', '',
      'Find', 'Replace', '',
@@ -402,9 +402,9 @@ const
      'Strong', 'Emphasis', 'Strikethrough', 'Code', '',
      'Hyperlink', 'Insert Image', '', 'Clear Format',
      'Spell Check',
-     'Display', 'Tabs', 'Wrap', 'Save Settings',
+     'Display', 'Tabs', 'Wrap', '', 'Save Settings',
      'Help', 'About...');
-  MenuDescs: array[0..52] of string =
+  MenuDescs: array[0..53] of string =
     ('Removes currently loaded file from memory',
      'Opens an existing file',
      'Saves the current file',
@@ -455,6 +455,7 @@ const
      'Chooses the color theme applied to the whole display',
      'Sets the tab stop used to display and insert tabs',
      'Turns word wrap on or off',
+     '',
      'Saves the remembered settings to MARKIT.INI',
      'Shows the help screen',
      'About this program');
@@ -462,9 +463,9 @@ const
     File's 'X' (Exit) and Edit's 'X' (Cut) coexist -- only the menu LETTERS are global.
     #0 = no accelerator; the label then draws with no highlighted letter. The Paragraph
     menu carries no accelerators at all (user, 2026-12-04: no shortcuts there). }
-  MenuHot: array[0..52] of Char =
+  MenuHot: array[0..53] of Char =
     ('N','O','S','A', #0,'E', #0,'X',
-     'U','R', #0,'X','C','V', #0,'F',#0, #0, 'L',
+     'U','E', #0,'X','C','V', #0,'F','R', #0, 'L',
      #0,#0,#0,#0,#0,#0, #0,#0,#0, #0,
      #0, #0,
      #0,#0,#0,#0, #0,
@@ -472,12 +473,11 @@ const
      'S','E','T','C', #0,
      'H','I', #0,'F',
      #0,
-     'D','T','W','S',
+     'D','T','W', #0,'S',
      'H','A');
-  { The control chord each item actually binds, for the key handler. #0 = none.
-    Shown nowhere in the popdown (MS-Edit style highlights the accelerator only); this
-    table is the single source the chord case in the key handler is checked against. }
-  MenuChord: array[0..52] of Char =
+  { The control chord each item actually binds, for the key handler. #0 = none; the
+    popdown prints it right-aligned ("Ctrl+S" form). }
+  MenuChord: array[0..53] of Char =
     (#0,#0,'S',#0, #0,#0, #0,#0,
      'Z','Y', #0,'X','C','V', #0,'L','U', #0,#0,
      #0,#0,#0,#0,#0,#0, #0,#0,#0, #0,
@@ -487,7 +487,7 @@ const
      'B','I',#0,#0, #0,
      'K',#0, #0,#0,
      #0,
-     #0,#0,#0,#0,
+     #0,#0,#0,#0, #0,
      #0,#0);
   { FreeDOS Edit's list: raw tabs, then four widths. Name and value in one string so
     the flyout is one PutStr per row. 0 means no expansion: the tab draws as one cell
@@ -6111,14 +6111,6 @@ begin
   TabItemLabel := s;
 end;
 
-{ Same idiom for the Wrap toggle: "Wrap (on)" / "Wrap (off)" -- the state is the
-  label, so reopening the menu shows what a toggle will do. }
-function WrapItemLabel: string;
-begin
-  if WrapOn then WrapItemLabel := 'Wrap (on)'
-  else WrapItemLabel := 'Wrap (off)';
-end;
-
 { ---- Mouse on the chrome -------------------------------------------------------
   Every box below is the SAME arithmetic as the draw code that paints it, kept side by
   side rather than shared: the same mirroring the caret placement does for DrawTextArea.
@@ -6357,11 +6349,10 @@ begin
     else attr := aDialog;
     { A flyout item is a setting, not a command: its label carries the live " (N)"
       value -- but only Tabs HAS a live value (a number). List Indent is a direction
-      with no committed value, so it keeps its plain label. The Wrap toggle (Options
-      item 2, an ITEM INDEX like MenuHasFlyout's) shows its state the same way. }
+      with no committed value, so it keeps its plain label. Wrap shows its state as
+      the margin check below, never in the label. }
     if MenuHasFlyout(MenuSel, i) and (FlyoutKind(MenuSel, i) = FLY_TABS) then
       lab := TabItemLabel
-    else if (MenuSel = MENU_OPTIONS) and (i = 2) then lab := WrapItemLabel
     else lab := MenuTxt[idx];
     { The selected row is a FULL-WIDTH inverse bar (EDIT's shape): the label is
       only as wide as its text, the highlight spans the interior. }
@@ -6369,11 +6360,11 @@ begin
       FillRect(left + 1, top + 1 + i, left + w - 2, top + 1 + i, 32, iDialog);
     PutStr(left+2, top+1+i, lab, attr);
     { MS-Edit style: the accelerator letter stands out of the item's own
-      attribute; the first occurrence, MenuHot #0 = none. The chord (MenuChord)
-      is keyboard-only and never printed, exactly as in EDIT.COM. Selected:
+      attribute; the first occurrence, MenuHot #0 = none. Selected:
       bright on the inverse bar, the other letters keep the plain inverse and
       read dim. Unselected: bright-on-black cell (mono) / white letter (colour).
-      Disabled keeps the old InvAttr cell. }
+      DISABLED: no highlight at all -- the letter takes the row's dim attr, so
+      a not-active item stands out nowhere (user 2026-12-07). }
     if MenuHot[idx] <> #0 then
       for pos := 1 to Length(lab) do
         if UpCase(lab[pos]) = UpCase(MenuHot[idx]) then
@@ -6381,11 +6372,19 @@ begin
           if i = MenuItem then
             PutCell(left+2+pos-1, top+1+i, Ord(lab[pos]), iDialogHot)
           else if not MenuIsEnabled(MenuSel, i) then
-            PutCell(left+2+pos-1, top+1+i, Ord(lab[pos]), InvAttr(attr))
+            PutCell(left+2+pos-1, top+1+i, Ord(lab[pos]), attr)
           else
             PutCell(left+2+pos-1, top+1+i, Ord(lab[pos]), aDialogHot);
           Break;
         end;
+    { Wrap shows its state as the margin check (the flyout's idiom), on only; the
+      mark takes the row's attr so it inverts with the selected bar. }
+    if (MenuSel = MENU_OPTIONS) and (i = 2) and WrapOn then
+      PutCell(left+1, top+1+i, G_CHECK, attr);
+    { The Ctrl chord prints right-aligned ("Ctrl+Z"); widths are checked so no
+      label reaches the chord column (Format is 20 wide: Hyperlink + Ctrl+K). }
+    if MenuChord[idx] <> #0 then
+      PutStr(left+w-8, top+1+i, 'Ctrl+' + MenuChord[idx], attr);
     { Flyout pointer: bright on the selected row (plain inverse is black-on-black),
       the item's own field otherwise (user 2026-12-06: not inverted). Solid triangle. }
     if MenuHasFlyout(MenuSel, i) then
@@ -7009,13 +7008,13 @@ begin
   else if MenuSel = MENU_OPTIONS then
   begin
     { Display is 0 and opens its own window; Tabs is 1, the flyout, and was
-      handled above before this case ran; Wrap is 2, a plain toggle; Save
-      Settings is 3. Indices follow the table order -- Display was moved
-      above Tabs (user). }
+      handled above before this case ran; Wrap is 2, a plain toggle; 3 is the
+      divider; Save Settings is 4. Indices follow the table order -- Display
+      was moved above Tabs (user). }
     case MenuItem of
       0: ShowDisplayDialog;
       2: ToggleWrap;
-      3: SaveSettings;
+      4: SaveSettings;
     end;
   end
   else if MenuSel = MENU_HELP then
