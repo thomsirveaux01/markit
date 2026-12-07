@@ -6465,28 +6465,19 @@ begin
 end;
 
 procedure DrawHelp;
-var r: Integer;
+var BT: Integer;
 const
-  txt: array[0..12] of string = (
-    'Time to Mark It!',
-    '',
-    'A Markdown editor for DOS.',
-    '',
-    '  F10 / Alt   activate the menu bar',
-    '  Alt+F/O/H   File / Options / Help menu',
-    '  F1          this help',
-    '  Arrows      move the cursor',
-    '  PgUp/PgDn   scroll a page',
-    '  Home/End    line start / end',
-    '  Enter       new line',
-    '  Backspace   delete left',
-    '  Del         delete right');
+  L1 = 'Help is on the way!';
+  L2 = '(It''s coming soon, we have our best people on it.)';
 begin
-  FillRect(12, 4, 68, 20, 32, aDialog);
-  DrawBox(12, 4, 68, 20, aDialog);
-  for r := 0 to High(txt) do
-    PutStr(16, 6+r, txt[r], aDialog);
-  PutStr(30, 19, '< Press any key >', iDialog);
+  { Placeholder until real help lands: one centred message in a box sized to it,
+    centred on the live ScreenRows so it sits mid-screen at 25/43/50 alike. }
+  BT := (ScreenRows - 6) div 2 + 1;
+  FillRect(12, BT, 68, BT + 5, 32, aDialog);
+  DrawBox(12, BT, 68, BT + 5, aDialog);
+  PutStr(12 + (57 - Length(L1)) div 2, BT + 1, L1, aDialog);
+  PutStr(12 + (57 - Length(L2)) div 2, BT + 2, L2, aDialog);
+  PutStr(32, BT + 4, '< Press any key >', iDialog);
 end;
 
 procedure DrawAbout;
