@@ -7050,10 +7050,11 @@ procedure ShowDisplayDialog;
 const
   DF_LIST = 0; DF_ROWS = 1; DF_OK = 2; DF_CANCEL = 3;
   BL = 21; BR = 60;
-  { Everything the box needs that is NOT a theme row: top border, title, 'Theme:'
-    label, the blank under it, the list's two borders, the Rows line, the gap
-    above the buttons, the button row, the gap below it and the bottom border. }
-  OUTSIDE_LIST = 11;
+  { Everything the box needs that is NOT a theme row: top border, title, the list's
+    two borders, the Rows line, the gap above the buttons, the button row, the gap
+    below it and the bottom border. 'Theme:' shares the list's top-border row, so
+    it costs no row of its own. }
+  OUTSIDE_LIST = 9;
 
 var
   n, sel, focus, i, idx, listBot, orig: Integer;
@@ -7085,7 +7086,7 @@ begin
   rowPrev := rowSel;
   origRows := ScreenRows;
   focus := DF_LIST;
-  listBot := BT + 4 + n + 1;
+  listBot := BT + 2 + n + 1;
   res := #0;
   MousePressTick := -1000;   { the click that opened this box is not half a double-click }
   repeat
@@ -7095,13 +7096,13 @@ begin
     DrawBox(BL, BT, BR, BB, aDialog);
     lab := 'Display';
     PutStr((BL + BR - Length(lab)) div 2, BT + 1, lab, aDialog);
-    PutStr(BL + 3, BT + 2, 'Theme:', aDialog);
+    PutStr(BL + 2, BT + 2, 'Theme:', aDialog);
     { Always the plain attr: a border cell carries the BACKGROUND as well as the glyph,
       so an inverse frame paints a black band with a pale line in it instead of a line.
       The list needs no frame cue of its own -- the previewed theme is inverse AND the
       screen behind the window changes as the cursor moves, which is stronger feedback
       than a border. A focused button marks itself by its caption. }
-    DrawBox(BL + 2, BT + 4, BR - 2, listBot, aDialog);
+    DrawBox(BL + 8, BT + 2, BR - 2, listBot, aDialog);
     for i := 0 to n - 1 do
     begin
       { The list is dense but the table is not (a theme hidden on this display
@@ -7111,26 +7112,32 @@ begin
         currently on the screen, which is the fact the user is reading. }
       if idx = sel then
       begin
-        FillRect(BL + 3, BT + 5 + i, BR - 3, BT + 5 + i, 32, iDialog);
-        PutStr(BL + 4, BT + 5 + i, TThemes[idx].Name, iDialog);
+        FillRect(BL + 9, BT + 3 + i, BR - 3, BT + 3 + i, 32, iDialog);
+        PutStr(BL + 10, BT + 3 + i, TThemes[idx].Name, iDialog);
       end
       else
-        PutStr(BL + 4, BT + 5 + i, TThemes[idx].Name, aDialog);
+        PutStr(BL + 10, BT + 3 + i, TThemes[idx].Name, aDialog);
     end;
-    { F7: the row count, one line. The live value is inverse (it IS the screen
-      behind the box); values the adapter can't do are dim, not just unselected. }
-    PutStr(BL + 3, listBot + 1, 'Rows:', aDialog);
+    { F7: the row count. Live value is inverse (it IS the screen behind the box);
+      values above the ceiling are dim; the committed count carries a G_CHECK. }
+    PutStr(BL + 2, listBot + 1, 'Rows:', aDialog);
     for i := 0 to 2 do
     begin
       if (i = rowSel) and (ROWVALS[i] <= MaxScreenRows) then
       begin
-        FillRect(BL + 10 + i*7, listBot + 1, BL + 11 + i*7, listBot + 1, 32, iDialog);
+        FillRect(BL + 9 + i*7, listBot + 1, BL + 11 + i*7, listBot + 1, 32, iDialog);
         PutStr(BL + 10 + i*7, listBot + 1, Int16ToStr(ROWVALS[i]), iDialog);
+        if ROWVALS[i] = ScreenRows then
+          PutCell(BL + 9 + i*7, listBot + 1, G_CHECK, iDialog);
       end
       else if ROWVALS[i] > MaxScreenRows then
         PutStr(BL + 10 + i*7, listBot + 1, Int16ToStr(ROWVALS[i]), aDim)
       else
+      begin
         PutStr(BL + 10 + i*7, listBot + 1, Int16ToStr(ROWVALS[i]), aDialog);
+        if ROWVALS[i] = ScreenRows then
+          PutCell(BL + 9 + i*7, listBot + 1, G_CHECK, aDialog);
+      end;
     end;
     { No help line: Up/Down to preview, Tab to move and Esc to cancel are standard
       DOS dialog behaviour and restating them cost a row (user). BB is one row
@@ -7158,8 +7165,8 @@ begin
           res := 'O'
         else if (MouseRow = BB - 2) and ButtonHit(BL + 23, 'Cancel') then
           res := 'C'
-        else if (MouseRow >= BT + 5) and (MouseRow <= BT + 4 + n) and
-                (MouseCol >= BL + 3) and (MouseCol <= BR - 3) then
+        else if (MouseRow >= BT + 3) and (MouseRow <= BT + 2 + n) and
+                (MouseCol >= BL + 9) and (MouseCol <= BR - 3) then
         begin
           { A second click on the same row is that row's OK, as a double on a file
             row is that file's Open in the browser. }
@@ -7168,7 +7175,7 @@ begin
             res := 'O'
           else
           begin
-            i := MouseRow - (BT + 5);   { dense list, sparse table: see ThemeIndexAt }
+            i := MouseRow - (BT + 3);   { dense list, sparse table: see ThemeIndexAt }
             sel := ThemeIndexAt(i);
             focus := DF_LIST;           { arrow keys keep working from the clicked row }
             MousePressTick := BiosTicks;
