@@ -1,32 +1,41 @@
 program RowProbe;
-{ F7 measurement: can the container display MORE than 25 text rows?
-  Each phase paints a distinct per-row marker (row N shows "NN" repeated),
-  logs the CRTC readback + BDA rows-1/points + mouse Y-range, then waits for
-  a key so a frame can be captured before advancing. Phases:
-    P0 baseline   mode 3/7, default 8x16 font            (expect 25 rows)
-    P1 font-only  + 8x8 font, no CRTC change             (does BIOS auto-grow?)
-    P2 crtc-50    + 8x8 font, CRTC 0x12 -> 49 only       (400-scanline 50 rows)
-    P3 350-43     350-scan call + mode reset + 8x8 font  (Linux video-vga.c)
-  Logs to C:\ROWP.LOG; restores the original mode on exit.
-  8.3 name: ROWPROBE. }
+{ F7 real-hardware probe: what does the display ACTUALLY show at 43/50 rows?
+  The app's SetScreenRows trusts the BDA (0040:0084 rows-1, 0040:0085 font
+  height) to verify the row count. The container shows the BDA can report
+  43 rows / 8-pt while the display stays 25 rows, so the BDA is not display
+  truth. This probe runs the app's EXACT sequences for every row count the
+  app offers on this machine (25 baseline, then up to the app's own ceiling:
+  VGA 50 / EGA 43), with BOTH font calls the evidence names (AX=1112h, the
+  app's; AX=1102h, RBIL note [17]'s), and for each:
+    - logs BDA 0040:0084 (rows-1), 0040:0085 (font height), CRTC 0x12 and
+      the AH=0Fh mode -- the BIOS's claim;
+    - draws a row-number ladder (1..50, one per row, at four columns) with
+      direct video-memory writes (the app's own path; INT 10h cursor
+      positioning is not trusted past row 31) so you can COUNT the rows
+      that are actually visible on the glass.
+  Compare the BIOS claim against the counted rows. A mismatch is the bug;
+  the second font-call round says whether the other call works. Logs to
+  C:\ROWPROBE.LOG. Waits for a key between each state.
+  8.3 name: ROWPROBE. Run: ROWPROBE   (from C:\) }
 {$mode objfpc}{$H+}
 uses Dos;
 
 const
-  COLS    = 80;
-  MAXROWS = 50;
+  COLS = 80;
 
 var
   CrtcIdx: Word;
-  IsMono: Boolean;
+  IsMono, IsVga: Boolean;
   OrigMode: Byte;
+  MaxRows: Byte;
   LogF: TextFile;
 
-  { Two absolute buffers; only the one matching the display is written. }
-  VColorW: array[0..(MAXROWS*COLS)-1] of Word absolute $B800:$0000;
-  VMonoW:  array[0..(MAXROWS*COLS)-1] of Word absolute $B000:$0000;
+  { The app's own video path: direct element stores (Move() does not land in
+    the LARGE model; only element writes do). Only the buffer matching the
+    display is ever written. }
+  VColorW: array[0..(50*COLS)-1] of Word absolute $B800:$0000;
+  VMonoW:  array[0..(50*COLS)-1] of Word absolute $B000:$0000;
 
-{ Self-contained conversions (the app avoids SysUtils; keep the probe so too). }
 function H2(v: Byte): String;
 const H = '0123456789ABCDEF';
 begin
@@ -38,7 +47,7 @@ begin
   Result := H2(v shr 8) + H2(v and $FF);
 end;
 
-function B2S(v: Byte): String;
+function B2S(v: Word): String;
 var s: String;
 begin
   s := '';
@@ -58,56 +67,24 @@ begin
   Flush(LogF);
 end;
 
-function CrtcPort: Word;
-var lo, hi: Byte;
-begin
-  lo := Mem[$0040:$0063];
-  hi := Mem[$0040:$0064];
-  Result := Word(lo) or (Word(hi) shl 8);
-end;
-
-function CrtcRead(idx: Byte): Byte;
-begin
-  Port[CrtcIdx] := idx;
-  Result := Port[CrtcIdx + 1];
-end;
-
 procedure CrtcWrite(idx, val: Byte);
 begin
   Port[CrtcIdx] := idx;
   Port[CrtcIdx + 1] := val;
 end;
 
-procedure PutCell(row, col: Byte; ch, attr: Byte);
-var w: Word;
+function CrtcRead(idx: Byte): Byte;
 begin
-  w := Word(ch) or (Word(attr) shl 8);
-  if IsMono then VMonoW[row*COLS + col] := w
-  else VColorW[row*COLS + col] := w;
+  Port[CrtcIdx] := idx;
+  CrtcRead := Port[CrtcIdx + 1];
 end;
 
-procedure FillRow(row: Byte; tens, ones: Byte; attr: Byte);
-var c: Byte;
-begin
-  for c := 0 to COLS-1 do
-    if (c mod 2) = 0 then PutCell(row, c, tens, attr)
-    else PutCell(row, c, ones, attr);
-end;
-
-procedure MarkAllRows;
-var r: Byte;
-begin
-  for r := 0 to MAXROWS-1 do
-    FillRow(r, Ord('0') + (r div 10), Ord('0') + (r mod 10), $07);
-end;
-
-procedure Int10(ax: Word; bl: Byte; cx: Word);
+procedure Int10(ax: Word; bl: Byte);
 var r: Registers;
 begin
   FillChar(r, SizeOf(r), 0);
   r.AX := ax;
   r.BL := bl;
-  r.CX := cx;
   Intr($10, r);
 end;
 
@@ -120,115 +97,136 @@ begin
   Result := r.AL;
 end;
 
-procedure SetCursorHidden;
+{ The app's VGA-class test: AX=1A00 answers (AL=$1A, BX<>0) on VGA; MDA/CGA/EGA
+  echo AX back, leaving AL=$00. }
+function VgaClass: Boolean;
 var r: Registers;
 begin
   FillChar(r, SizeOf(r), 0);
-  r.AX := $0100;
-  r.CH := $30;
-  r.CL := $00;
+  r.AX := $1A00;
   Intr($10, r);
+  Result := (r.AL = $1A) and (r.BX <> 0);
 end;
 
-procedure LogState(tag: String);
-var rows1, pts: Byte;
-begin
-  rows1 := Mem[$0040:$0084];
-  pts   := Mem[$0040:$0085];
-  Log(tag + ' mode=' + H2(GetMode)
-      + ' BDA84_rows-1=' + B2S(rows1)
-      + ' BDA85_pts=' + B2S(pts)
-      + ' CRTC 09=' + H2(CrtcRead($09))
-      + ' 0E=' + H2(CrtcRead($0E))
-      + ' 0F=' + H2(CrtcRead($0F))
-      + ' 11=' + H2(CrtcRead($11))
-      + ' 12=' + H2(CrtcRead($12))
-      + ' 0B=' + H2(CrtcRead($0B)));
-end;
-
-procedure LogMouse(tag: String);
-var r: Registers; mx, my, maxy: Word;
+{ The app's EGA test: AH=12h/BL=10h with the BH=$FF sentinel. }
+function EgaBiosPresent: Boolean;
+var r: Registers;
 begin
   FillChar(r, SizeOf(r), 0);
-  r.AX := $0003;
-  Intr($33, r);
-  mx := r.BX; my := r.DX;
-  FillChar(r, SizeOf(r), 0);
-  r.AX := $0010;
-  Intr($33, r);
-  maxy := r.DX;
-  Log(tag + ' MOUSE pos=(' + H4(mx) + ',' + H4(my) + ') maxy=' + H4(maxy));
+  r.AX := $1210;
+  r.BH := $FF;
+  Intr($10, r);
+  Result := (r.BL <= 3) and (r.BH <> $FF);
 end;
 
-{ This BIOS keeps the 18.2 Hz tick at 0040:006C, not the textbook 0040:0046
-  (which reads 0 here); a delay loop on 0046 would spin forever. }
-function GetTick: Word;
-var lo, hi: Byte;
+{ Mirror the app's SetScreenRows EXACTLY: scanline select (VGA only) BEFORE
+  the mode set, then the 8x8 font + CRTC 0x12 = rows-1 for 43/50. fontAx
+  selects the font call: $1112 (the app's) or $1102 (RBIL note [17]'s). }
+procedure SetRows(n: Byte; fontAx: Word);
 begin
-  lo := Mem[$0040:$006C];
-  hi := Mem[$0040:$006D];
-  Result := Word(lo) or (Word(hi) shl 8);
-end;
-
-procedure WaitForKey;
-var r: Registers; t0, t1: Word;
-begin
-  while True do
+  if IsVga then
   begin
-    t0 := GetTick;
-    repeat t1 := GetTick; until (t1 - t0) >= 1;
-    FillChar(r, SizeOf(r), 0);
-    r.AX := $0010;
-    Intr($16, r);
-    if r.AX <> 0 then
-    begin
-      FillChar(r, SizeOf(r), 0);
-      r.AX := $0000;
-      Intr($16, r);
-      Exit;
-    end;
+    if n = 43 then Int10($1201, $30)   { 350 scanlines }
+    else Int10($1202, $30);            { 400 scanlines (25 and 50) }
+  end;
+  if IsMono then Int10($0007, 0) else Int10($0003, 0);
+  if n > 25 then
+  begin
+    Int10(fontAx, 0);
+    CrtcWrite($12, n - 1);
   end;
 end;
 
-procedure Phase(tag: String);
+procedure DrawCell(row, col: Integer; ch: Char);
+var w: Word;
 begin
-  SetCursorHidden;
-  MarkAllRows;
-  LogState(tag);
-  LogMouse(tag);
-  Log(tag + ': waiting for key');
-  WaitForKey;
+  w := Word(Ord(ch)) or ($07 shl 8);   { bright white on black, no blink }
+  if IsMono then VMonoW[row*COLS + col] := w
+  else VColorW[row*COLS + col] := w;
 end;
 
+procedure DrawStrAt(const s: String; row, col: Integer);
+var k: Integer;
 begin
-  CrtcIdx := CrtcPort;
-  IsMono  := (CrtcIdx = $3B4);
+  for k := 1 to Length(s) do
+    DrawCell(row, col + k - 1, s[k]);
+end;
+
+{ Row-number ladder: row r (0-based) shows r+1 at columns 1, 20, 40, 60. The
+  highest VISIBLE number is the actual row count. }
+procedure DrawLadder;
+var row, k, c: Integer;
+    s: String;
+    cols: array[1..4] of Integer = (1, 20, 40, 60);
+begin
+  for row := 0 to 49 do
+  begin
+    s := B2S(row + 1);
+    for k := 1 to 4 do
+      for c := 1 to Length(s) do
+        DrawCell(row, cols[k] + c - 1, s[c]);
+  end;
+end;
+
+procedure WaitKey;
+var r: Registers;
+begin
+  FillChar(r, SizeOf(r), 0);
+  r.AX := $0000;
+  Intr($16, r);
+end;
+
+var
+  i, f: Integer;
+  fontAx: Word;
+  phase: array[0..2] of Byte = (25, 43, 50);
+begin
+  { CRTC port from BDA 40:63 (16-bit: $3B4 mono / $3D4 colour), the app's own
+    source. }
+  CrtcIdx := Word(Mem[$0040:$0063]) or (Word(Mem[$0040:$0064]) shl 8);
+  IsMono := (CrtcIdx = $3B4);
+  IsVga := VgaClass;
   OrigMode := GetMode;
 
-  Assign(LogF, 'C:\ROWP.LOG');
+  { The app's row ceiling: VGA 50, EGA 43, else 25. }
+  if IsVga then MaxRows := 50
+  else if EgaBiosPresent then MaxRows := 43
+  else MaxRows := 25;
+
+  Assign(LogF, 'C:\ROWPROBE.LOG');
   Rewrite(LogF);
-  Log('ROWPROBE start');
-  Log('CrtcIdx=' + H4(CrtcIdx) + ' mono=' + B2S(Ord(IsMono))
-      + ' OrigMode=' + H2(OrigMode));
+  Log('ROWPROBE: CRTC=' + H4(CrtcIdx) +
+      ' mono=' + B2S(Word(Ord(IsMono))) +
+      ' vga=' + B2S(Word(Ord(IsVga))) +
+      ' maxRows=' + B2S(Word(MaxRows)) +
+      ' origMode=' + H2(OrigMode));
 
-  if IsMono then Int10($0007, 0, 0) else Int10($0003, 0, 0);
-  Phase('P0');
+  for f := 0 to 1 do
+  begin
+    if f = 0 then fontAx := $1112    { the app's call }
+    else fontAx := $1102;            { RBIL note [17]'s call }
+    Log('=== font call AX=' + H4(fontAx) + ' ===');
+    for i := 0 to High(phase) do
+    begin
+      if phase[i] > MaxRows then Break;
+      if (f = 1) and (phase[i] = 25) then Continue;   { font call is moot at 25 }
+      SetRows(phase[i], fontAx);
+      Log('--- ' + B2S(Word(phase[i])) + '-row sequence ---');
+      Log('BDA 0040:0084 (rows-1) = ' + B2S(Word(Mem[$0040:$0084])) +
+          '  0040:0085 (font ht) = ' + B2S(Word(Mem[$0040:$0085])) +
+          '  CRTC 0x12 = ' + B2S(Word(CrtcRead($12))) +
+          '  AH=0Fh mode = ' + H2(GetMode));
+      Log('COUNT the highest visible row number on the ladder, then press a key.');
 
-  Int10($1112, 0, 0);
-  Phase('P1');
+      DrawLadder;
+      DrawStrAt('PRESS A KEY', 0, 64);
+      WaitKey;
+    end;
+  end;
 
-  CrtcWrite($12, $31);
-  Phase('P2');
-
-  Int10($1201, $30, 0);
-  if IsMono then Int10($0007, 0, 0) else Int10($0003, 0, 0);
-  Int10($1112, 0, 0);
-  Int10($1200, $20, 0);
-  Int10($1201, $34, 0);
-  Phase('P3');
-
-  if IsMono then Int10($0007, 0, 0) else Int10($0003, 0, 0);
-  Int10($1100, 0, 0);
-  Log('ROWPROBE done');
-  Close(LogF);
+  { Restore the original mode (wipes the screen). }
+  Int10(Word(OrigMode), 0);
+  Log('restored mode ' + H2(OrigMode));
+  CloseFile(LogF);
+  DrawStrAt('DONE - SEE C:\ROWPROBE.LOG', 12, 10);
 end.
