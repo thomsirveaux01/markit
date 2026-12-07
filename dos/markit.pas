@@ -1212,9 +1212,11 @@ begin
     Port[crt] := $12; Port[crt+1] := 49;
   end;
   { 25 rows needs nothing more: the mode set restored the BIOS-default font. }
-  { Verify the row count took effect; an adapter that refused it falls back to 25.
-    BDA read via Ptr()^, never Mem[] -- the standing rule. }
-  if (want > 25) and (PByte(Ptr($0040, $0084))^ <> want - 1) then
+  { Verify rows AND the 8-point font (0040:0085=8): a BIOS can report the asked
+    rows while the font is still 16-point, leaving the bottom chrome offscreen. }
+  if (want > 25) and
+     ((PByte(Ptr($0040, $0084))^ <> want - 1) or
+      (PByte(Ptr($0040, $0085))^ <> 8)) then
   begin
     ScreenRows := 25;
     SetupLayout;
