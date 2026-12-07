@@ -467,8 +467,8 @@ const
     (Title: 'Paragraph'; Start: 19; Count: 18; Width: 26; RightAlign: False),
     (Title: 'Format';    Start: 37; Count: 10; Width: 23; RightAlign: False),
     (Title: 'Tools';     Start: 47; Count: 1;  Width: 14; RightAlign: False),
-    (Title: 'Options';   Start: 48; Count: 5;  Width: 20; RightAlign: False),
-    (Title: 'Help';      Start: 53; Count: 2;  Width: 18; RightAlign: True));
+    (Title: 'Options';   Start: 48; Count: 6;  Width: 28; RightAlign: False),
+    (Title: 'Help';      Start: 54; Count: 2;  Width: 18; RightAlign: True));
 
   { The Alt letter each menu answers to -- the letter DrawMenuBar highlights. It
     must name the letter that ACTUALLY opens the menu (DoAltLetter): Format is M,
@@ -481,7 +481,7 @@ const
     ONLY test for one; navigation skips it, DrawPopdown paints G_H across the row
     instead of a label, and MenuIsEnabled reports False so ExecuteMenuItem no-ops.
     Adding one is table data: insert an '' entry and bump that menu's Count. }
-  MenuTxt: array[0..54] of string =
+  MenuTxt: array[0..55] of string =
     ('New', 'Open...', 'Save', 'Save As...', '', 'Export HTML...', '', 'Exit',
      'Undo', 'Redo', '', 'Cut', 'Copy', 'Paste', '',
      'Find', 'Find and replace', '',
@@ -494,9 +494,9 @@ const
      'Strong', 'Emphasis', 'Underline', 'Strikethrough', 'Code', '',
      'Hyperlink', 'Insert Image', '', 'Clear Format',
      'Spell Check',
-     'Display', 'Tabs', 'Wrap', '', 'Save Settings',
+     'Display', 'Tabs', 'Wrap', 'Syntax highlighting', '', 'Save Settings',
      'Help', 'About...');
-  MenuDescs: array[0..54] of string =
+  MenuDescs: array[0..55] of string =
     ('Removes currently loaded file from memory',
      'Opens an existing file',
      'Saves the current file',
@@ -548,6 +548,7 @@ const
      'Chooses the color theme applied to the whole display',
      'Sets the tab stop used to display and insert tabs',
      'Turns word wrap on or off',
+     'Turns syntax highlighting on or off',
      '',
      'Saves the remembered settings to MARKIT.INI',
      'Shows the help screen',
@@ -555,7 +556,7 @@ const
   { Accelerators (the MS-Edit highlighted letter) are scoped to their own menu, so a
     letter may repeat across menus (T is Cut/Task/Strikethrough/Tabs) -- only the menu
     LETTERS are global. #0 = none. }
-  MenuHot: array[0..54] of Char =
+  MenuHot: array[0..55] of Char =
     ('N','O','S','A', #0,'E', #0,'X',
      'U','E', #0,'T','C','V', #0,'F','R', #0, 'L',
      '1','2','3','4','5','6', 'I','D','P', #0,
@@ -565,13 +566,13 @@ const
      'S','E','U','T','C', #0,
      'H','I', #0,'F',
      #0,
-     'D','T','W', #0,'S',
+     'D','T','W', #0, #0,'S',
      'H','A');
   { The control chord each item actually binds, for the key handler. #0 = none; the
     popdown prints it right-aligned ("Ctrl+S" form). Increase/Decrease Heading and
     List Indent/Outdent have no chord: Ctrl+Plus collapses to $1D and Ctrl+[ is the
     Esc byte ($1B), both unbindable. }
-  MenuChord: array[0..54] of Char =
+  MenuChord: array[0..55] of Char =
     ('N','O','S',#0, #0,'E', #0,#0,
      'Z','Y', #0,'X','C','V', #0,'F',#0, #0,#0,
      #0,#0,#0,#0,#0,#0, #0,#0,#0, #0,
@@ -581,7 +582,7 @@ const
      'B','I','U',#0,#0, #0,
      'K',#0, #0,'\',
      #0,
-     #0,#0,#0,#0, #0,
+     #0,#0,#0,#0, #0, #0,
      #0,#0);
   { FreeDOS Edit's list: raw tabs, then four widths. Name and value in one string so
     the flyout is one PutStr per row. 0 means no expansion: the tab draws as one cell
@@ -6224,6 +6225,7 @@ begin
       end;
   end
   else if key = 'WRAP' then WrapOn := (val = '1')
+  else if key = 'HIGHLIGHT' then HighlightEnabled := (val = '1')
   else if key = 'CRLF' then UseCRLF := (val = '1')
   else if key = 'FINALNL' then InsertFinalNL := (val = '1')
   else if key = 'ROWS' then
@@ -6270,6 +6272,8 @@ begin
   s := 'THEME=' + ThemeName(ThemeIndex) + #10;
   if WrapOn then s := s + 'WRAP=1' + #10
   else s := s + 'WRAP=0' + #10;
+  if HighlightEnabled then s := s + 'HIGHLIGHT=1' + #10
+  else s := s + 'HIGHLIGHT=0' + #10;
   if UseCRLF then s := s + 'CRLF=1' + #10
   else s := s + 'CRLF=0' + #10;
   if InsertFinalNL then s := s + 'FINALNL=1' + #10
@@ -6279,6 +6283,20 @@ begin
     StatusMsg := 'Settings saved'
   else
     StatusMsg := FileFailMsg('Settings save failed');
+end;
+{ Options > Syntax highlighting: flip the F3 role layer. No document change and
+  no scroll state -- only the attribute bytes re-derive (RefreshTheme) and every
+  text row is marked dirty so it rescans and repaints under the new aRole. The
+  status row reports the new state, the same convention Wrap uses. Chrome is
+  untouched, so unlike ToggleWrap this does NOT force a chrome repaint.
+  Session-only, like Wrap and Tabs: no config file exists in this build. }
+procedure ToggleHighlight;
+begin
+  HighlightEnabled := not HighlightEnabled;
+  RefreshTheme;
+  MarkAllDirty;
+  if HighlightEnabled then StatusMsg := 'Syntax highlighting on'
+  else StatusMsg := 'Syntax highlighting off';
 end;
 
 { Left column of menu i's caption: captions pack from column 1 with a one-column gap, and a
@@ -6952,6 +6970,14 @@ begin
   TabItemLabel := s;
 end;
 
+{ Same idiom for the Syntax highlighting toggle: "Syntax highlighting (on)" /
+  "(off)" -- the state is the label. }
+function HighlightItemLabel: string;
+begin
+  if HighlightEnabled then HighlightItemLabel := 'Syntax highlighting (on)'
+  else HighlightItemLabel := 'Syntax highlighting (off)';
+end;
+
 { Mouse on the chrome.
   Every box below is the SAME arithmetic as the draw code that paints it, kept side by
   side rather than shared: the same mirroring the caret placement does for DrawTextArea.
@@ -7194,6 +7220,7 @@ begin
       the margin check below, never in the label. }
     if MenuHasFlyout(MenuSel, i) and (FlyoutKind(MenuSel, i) = FLY_TABS) then
       lab := TabItemLabel
+    else if (MenuSel = MENU_OPTIONS) and (i = 3) then lab := HighlightItemLabel
     else lab := MenuTxt[idx];
     { The selected row is a FULL-WIDTH inverse bar (EDIT's shape): the label is
       only as wide as its text, the highlight spans the interior. }
@@ -7900,11 +7927,12 @@ begin
   begin
     { Display is 0 and opens its own window; Tabs is 1, the flyout, and was
       handled above before this case ran; Wrap is 2, a plain toggle; 3 is the
-      divider; Save Settings is 4. Indices follow the table order. }
+      divider is 4; Save Settings is 5. Indices follow the table order. }
     case MenuItem of
       0: ShowDisplayDialog;
       2: ToggleWrap;
-      4: SaveSettings;
+      3: ToggleHighlight;
+      5: SaveSettings;
     end;
   end
   else if MenuSel = MENU_HELP then
