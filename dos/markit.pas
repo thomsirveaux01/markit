@@ -21,7 +21,7 @@ uses Dos, cmark, cmarkutil, undotape;
 const
   { APP_BUILD moves only on a deploy (rules.md), never for a test build. }
   APP_VERSION = 'v0.1.0';
-  APP_BUILD   = 30;
+  APP_BUILD   = 31;
 
   COLS    = 80;
   MAXROWS = 50;   { F7: static video buffers are sized to the tallest mode (80x50) }
