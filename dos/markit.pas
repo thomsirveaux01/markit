@@ -12,7 +12,7 @@ program markit;
   per-keystroke render sits at the ~0.1 ms container floor either way. }
 {$HUGECODE on}
 
-uses Dos, cmark, cmarkutil, undotape;
+uses Dos, cmark, cmarkutil, undotape, mdspan;
 
 { [RBIL] = Ralf Brown's Interrupt List, https://fd.lod.bz/rbil/ }
 
@@ -67,6 +67,47 @@ const
   { Attribute bytes are never constants: RefreshTheme derives each from a per-surface
     ink pair, so a theme colours body, chrome, dialogs and status bar independently.
     No derivation ever sets bit 7, so no theme can make CGA/EGA/VGA blink. }
+
+  { F3 role designs (user decisions 2026-12-07, checkbot.md F3 Step 2): the
+    final attribute per span role, per adapter class, consumed through aRole
+    (RefreshTheme is the only producer). RA_BODY = "use the body ink (aBody)"
+    -- a sentinel RefreshTheme substitutes, never emitted. Rules inherited from
+    the theme table: no entry may be $01 (never-underline) and none sets bit 7
+    (never-blink). MDA has no dim below mid ink on a dark field, so the mono
+    scheme brightens tagged content ($0F) against dim plain text ($07);
+    plumbing (markers, link dest, raw HTML) stays dim while autolinks and bare
+    URLs stay bright. Colour dims markers to fg 8 (dark grey -- real on CGA's
+    4-bit fg AND EGA/VGA palette index 8) and gives each content role a hue.
+    v1 scope: only a black body field (bg = $00) lights up -- Dark everywhere,
+    Terminal on colour; field themes and Light render plain. Order must match
+    TSpanRole's declaration in core/mdspan.pas. }
+  RA_BODY = $FF;
+  RoleDesignMono: array[TSpanRole] of Byte =
+    (RA_BODY,   { rsText }
+     RA_BODY,   { rsMarker }
+     $0F,       { rsCode }
+     $0F,       { rsFence }
+     $0F,       { rsHeading }
+     $0F,       { rsStrong }
+     $0F,       { rsEmph }
+     $0F,       { rsLinkText }
+     RA_BODY,   { rsLinkDest }
+     $0F,       { rsAutolink }
+     $0F,       { rsUrl }
+     RA_BODY);  { rsHtml }
+  RoleDesignColor: array[TSpanRole] of Byte =
+    (RA_BODY,   { rsText }
+     $08,       { rsMarker }
+     $0A,       { rsCode }
+     $0A,       { rsFence }
+     $0E,       { rsHeading }
+     $0F,       { rsStrong }
+     $05,       { rsEmph }
+     $0B,       { rsLinkText }
+     $08,       { rsLinkDest }
+     $0B,       { rsAutolink }
+     $0B,       { rsUrl }
+     $08);      { rsHtml }
 
   { CP437 glyphs }
   G_NW  = $DA; G_NE = $BF; G_SE = $D9; G_SW = $C0;
@@ -189,6 +230,35 @@ var
   aDialogHot, iDialogHot   : Byte;
   iChord                   : Byte;  { dim Ctrl chord on the selected inverse bar }
   ThemeIndex: Integer = 0;          { index into TThemes, set by ApplyTheme }
+
+  { ---- F3: the role layer + scan state -------------------------------------
+    aRole holds the FINAL attribute byte per span role, produced ONLY by
+    RefreshTheme (same producer rule as the surface bytes above). With
+    HighlightOn False every entry equals aBody, so the paint walk reads
+    aRole[role] unconditionally and highlighting-off costs one table read.
+    HighlightEnabled is the user's on/off (Options toggle, Step 5); default
+    ON per the 2026-12-07 decision. }
+  aRole: array[TSpanRole] of Byte;
+  HighlightOn: Boolean;             { theme x kind gate, set by RefreshTheme }
+  HighlightEnabled: Boolean = True;
+
+  { Spans for the line being painted: one reusable heap buffer (fixed cap; a
+    line that needs more spans paints plain past the cap -- graceful).
+    SpanIdx is the parallel-walk cursor, reset per dirty line; spans tile the
+    line, so it only ever moves forward. }
+  SpanBuf: PSpan;
+  SpanCap: Integer = 0;
+  SpanN:   Integer = 0;
+  SpanIdx: Integer = 0;
+
+  { Fence-state cache: MdScanLine carries fenced-code state across lines (the
+    one cross-line concern), so painting line k needs the state ENTERING line
+    k. One TFenceState per line, heap, parallel to Lines; FenceW is the
+    watermark -- entries 0..FenceW hold the state entering their line, and
+    entry 0 is the default state by construction (nothing precedes line 0;
+    the chain below only writes entries above the watermark). }
+  FenceCache: array of TFenceState;
+  FenceW: Integer = 0;
 
   { TLines (undotape) so a patch applies to the very same thing the tape tests drive. }
   Lines:   TLines;
@@ -779,6 +849,9 @@ begin
 end;
 
 procedure RefreshTheme;
+var
+  r: TSpanRole;
+  design: array[TSpanRole] of Byte;
 begin
   aBody   := Byte((Ink[sfBody].bg   shl 4) or Ink[sfBody].fg);
   iBody   := InvOf(Ink[sfBody]);
@@ -836,6 +909,24 @@ begin
   end
   else
     bBody := Byte((Ink[sfBody].bg shl 4) or Ink[sfBody].fg);
+
+  { F3 role layer, produced HERE -- the only producer, same rule as the
+    surface bytes -- so the paint walk never computes an attribute itself.
+    HighlightOn = the user toggle AND a black body field (the designs are
+    tuned for a dark page; field themes and Light stay plain in v1). Every
+    entry is written on every call: with the gate False all entries are aBody,
+    so the paint walk needs no gate test of its own. }
+  HighlightOn := HighlightEnabled and (Ink[sfBody].bg = 0);
+  if HighlightOn then
+  begin
+    if VideoKind = vkMono then design := RoleDesignMono
+    else design := RoleDesignColor;
+    for r := Low(TSpanRole) to High(TSpanRole) do
+      if design[r] = RA_BODY then aRole[r] := aBody
+      else aRole[r] := design[r];
+  end
+  else
+    for r := Low(TSpanRole) to High(TSpanRole) do aRole[r] := aBody;
 end;
 
 { MarkAllDirty lives with the document code, far below; ApplyTheme needs it to
@@ -1062,6 +1153,71 @@ begin
   else if VideoKind = vkMono then VideoKind := vkCga;
   { IsMono FIRST: the dim/dimMono choice and DefaultThemeIndex all read it. }
   ApplyTheme(DefaultThemeIndex);
+end;
+
+{ ---- F3: role scan + fence-state cache --------------------------------------
+  MdScanLine (core/mdspan.pas) tiles one line with (start, finish, role)
+  spans and carries fenced-code state across lines in a TFenceState. The cache
+  below makes "the state entering line k" an O(1) lookup in the common case
+  and a bounded forward chain otherwise; a structural edit invalidates from
+  the edited line down, a fence flip invalidates from the flipping line down,
+  and both are repaired lazily by the chain. }
+
+procedure SyncFenceCache;
+begin
+  if Length(FenceCache) <> Length(Lines) then
+  begin
+    SetLength(FenceCache, Length(Lines));
+    if FenceW > High(FenceCache) then FenceW := High(FenceCache);
+  end;
+end;
+
+{ A structural edit at line j (insert/delete) shifts the lines whose entering
+  states the cache holds: entries j and above are suspect, everything below is
+  untouched. The chain recomputes them on demand. }
+procedure FenceInvalidateFrom(j: Integer);
+begin
+  if j < 0 then j := 0;
+  if j < FenceW then FenceW := j;
+end;
+
+{ The fence state entering line k. Past the watermark, chain forward from it:
+  each line is scanned with a zero span cap (spans discarded -- only the state
+  matters), which MdScanLine tolerates (EmitSpan guards the cap). }
+function FenceStateAt(k: Integer): TFenceState;
+var m: Integer; st: TFenceState;
+begin
+  SyncFenceCache;
+  if k <= FenceW then Exit(FenceCache[k]);
+  st := FenceCache[FenceW];
+  for m := FenceW to k - 1 do
+  begin
+    MdScanLine(PChar(Lines[m]), Length(Lines[m]), st, nil, 0);
+    FenceCache[m + 1] := st;
+  end;
+  FenceW := k;
+  Result := FenceCache[k];
+end;
+
+{ Scan dirty line j into the span buffer for the paint walk, maintaining the
+  cache. A flip -- the line's fence-ness changed under the edit -- invalidates
+  the entries above it. Span overflow is graceful: MdScanLine stops at the cap
+  and the paint walk falls back to body ink past the last span. }
+procedure ScanLineForRoles(j: Integer; const line: string);
+var st: TFenceState;
+begin
+  if SpanCap = 0 then
+  begin
+    GetMem(SpanBuf, 1024 * SizeOf(TSpan));
+    SpanCap := 1024;
+  end;
+  st := FenceStateAt(j);
+  SpanN := MdScanLine(PChar(line), Length(line), st, SpanBuf, SpanCap);
+  if (j + 1 < Length(Lines)) and
+     ((st.InFence <> FenceCache[j + 1].InFence) or
+      (st.FenceChar <> FenceCache[j + 1].FenceChar) or
+      (st.FenceLen <> FenceCache[j + 1].FenceLen)) then
+    FenceInvalidateFrom(j);
 end;
 
 { Teletype through the BIOS (INT 10h AH=0Eh), which reaches the screen through
@@ -2698,6 +2854,7 @@ begin
   if (idx < 0) or (idx >= Length(Lines)) then Exit;
   EditIdx := -1;
   Inc(DocRev);
+  FenceInvalidateFrom(idx);   { F3: cache entries from idx up shift }
   for i := idx to High(Lines)-1 do
     Lines[i] := Lines[i+1];
   SetLength(Lines, Length(Lines)-1);
@@ -2746,6 +2903,7 @@ begin
   Modified := False;
   CurFile  := '';
   UseCRLF  := False;
+  FenceW := 0;   { F3: document replacement -- fence states all restart }
   if WrapOn then RMRebuild;
 end;
 
@@ -2837,6 +2995,7 @@ begin
   for i := High(Lines) downto CurLine+1 do
     Lines[i] := Lines[i-1];
   Lines[CurLine+1] := rest;
+  FenceInvalidateFrom(CurLine + 1);   { F3: lines from the split down shift }
   { the split line and every line pushed down must be redrawn }
   for i := CurLine to High(LineDirty) do LineDirty[i] := True;
   Inc(CurLine);
@@ -2930,6 +3089,12 @@ begin
   EditIdx := -1;
   MaxLenCache := -1;
   Inc(DocRev);
+  { F3: a patch may reshape any lines and carries no anchor line here, so the
+    fence chain restarts from 0 -- one chain from line 0 on the next repaint
+    (worst case ~32 KB doc at the very bottom: a fraction of a second; undo
+    and paste are deliberate actions, not per-keystroke). Refinement path if
+    it ever matters: pass the patch's anchor line and invalidate from there. }
+  FenceW := 0;
   MarkAllDirty;      { also blanks the tail rows a shortened document uncovers }
   SelClear;          { the anchor can only dangle now }
   { A patch may have reshaped several lines (paste, undo, redo, selection
@@ -4942,6 +5107,7 @@ begin
   StatusMsg := StatusMsg + 'B ';
   StatusMsg := StatusMsg + Int16ToStr(Length(Lines));
   StatusMsg := StatusMsg + 'L';
+  FenceW := 0;   { F3: document replacement -- fence states all restart }
   if WrapOn then RMRebuild;
   RenderAll;
 end;
@@ -6290,7 +6456,18 @@ begin
       { the cell belongs to the selection when its column does; a TAB shades
         every cell it expands into }
       if (v >= selLo) and (v < selHi) then attr := iBody
-      else attr := aBody;
+      else
+      begin
+        { F3: the role attribute for this character's first byte. The span
+          walk runs parallel to the paint walk -- spans tile the line, so the
+          cursor only moves forward. Past the last span (scan skipped, or the
+          line overflowed the buffer) the role falls back to rsText, whose
+          aRole entry is aBody: highlighting off costs nothing here. }
+        while (SpanIdx < SpanN) and ((p - 1) >= SpanBuf[SpanIdx].Finish) do
+          Inc(SpanIdx);
+        if SpanIdx < SpanN then attr := aRole[SpanBuf[SpanIdx].Role]
+        else attr := aBody;
+      end;
       if (ch = 9) and (TabStop = 0) then
       begin
         { raw tab: one cell holding the tab byte, the CP437 tab glyph }
@@ -6362,6 +6539,9 @@ begin
     if LineDirty[j] then
     begin
       LineDirty[j] := False;
+      { F3: scan the dirty line once; the paint walk consumes the spans. }
+      if HighlightOn then ScanLineForRoles(j, Lines[j]) else SpanN := 0;
+      SpanIdx := 0;
       para := ParaOf(j);
       ParaSelSpan(para, selLo, selHi);
       if para + 1 < Length(ParaStartLine) then k1 := ParaStartLine[para + 1]
@@ -6433,6 +6613,9 @@ begin
     begin
       line := Lines[j];
       SelSpanFor(j, Length(line), selLo, selHi);
+      { F3: scan the dirty line once; the paint walk consumes the spans. }
+      if HighlightOn then ScanLineForRoles(j, line) else SpanN := 0;
+      SpanIdx := 0;
       b := HScroll + 1;
       while (b > 1) and (b <= Length(line)) and IsCont(Ord(line[b])) do Dec(b);
       cell := 0;
@@ -6442,7 +6625,14 @@ begin
         { b is 1-based, the span is 0-based: a cell belongs to the selection when its
           FIRST byte does, so a TAB shades every cell it expands into }
         if (b - 1 >= selLo) and (b - 1 < selHi) then attr := iBody
-        else attr := aBody;
+        else
+        begin
+          { F3: role attribute, same parallel walk as the wrapped painter. }
+          while (SpanIdx < SpanN) and ((b - 1) >= SpanBuf[SpanIdx].Finish) do
+            Inc(SpanIdx);
+          if SpanIdx < SpanN then attr := aRole[SpanBuf[SpanIdx].Role]
+          else attr := aBody;
+        end;
         ch := Ord(line[b]);
         if ch = 9 then
         begin
