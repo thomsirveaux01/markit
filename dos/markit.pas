@@ -8074,21 +8074,29 @@ end;
 
 { Find and replace: ONE dialog for both menu items (user 2026-12-08 -- Find and
   Find-and-replace must be the same UI, modern-editor style). Find: and Replace:
-  fields as the browser's inverted bars (no in-field caret, same as File Name),
-  [ ] Match whole word / [ ] Case sensitive checkboxes, and [Prev] [Find] [Replace] [All] [Close].
-  Enter runs the focused stop; on a field it runs Find. A hit selects and scrolls it, and the box stays open, EDIT-style. The hint row carries the match count. Tab walks the nine stops in a ring. }
+  fields as the browser's inverted bars, aligned and split by a blank row (user
+  2026-12-08); the hardware cursor IS the in-field caret, parked at the end of
+  the focused field's text (append-only, so the end is the insertion point).
+  [ ] Match whole word / [ ] Case sensitive checkboxes. Buttons on two rows
+  (user): Find/Prev/Next, then Replace/All/Close. Enter runs the focused stop;
+  on a field it runs Find. A hit selects and scrolls it, and the box stays open,
+  EDIT-style. The hint row carries the match count. Tab walks the ten stops in a ring. }
 procedure FindReplaceDialog;
 const
-  BOX_L = 15; BOX_R = 65; BOX_T = 9; BOX_B = 16;
+  BOX_L = 15; BOX_R = 65; BOX_T = 9; BOX_B = 17;
   LBL_C = 18;
-  FIND_BAR_L = 24; FIND_BAR_R = FIND_BAR_L + FIND_FIELD_MAX + 1;
-  REPL_BAR_L = 28; REPL_BAR_R = REPL_BAR_L + FIND_FIELD_MAX + 1;
+  { Both fields start at the same column (user: align them): one space past the
+    longer 'Replace:' label. A blank row separates the two fields (user). }
+  BAR_L = 27; BAR_R = BAR_L + FIND_FIELD_MAX + 1;
+  ROW_FIND = 10; ROW_REPL = 12;
   CHK_C = 20;
-  BTN_PREV_C = 17; BTN_FIND_C = 26; BTN_REPL_C = 35; BTN_ALL_C = 47;
-  BTN_CLOSE_C = 55;
+  { Two button rows (user): Find/Prev/Next, then Replace/All/Close. }
+  BTN_FIND_C = 17; BTN_PREV_C = 26; BTN_NEXT_C = 35;
+  BTN_REPL_C = 17; BTN_ALL_C = 29; BTN_CLOSE_C = 37;
+  ROW_BTN1 = 16; ROW_BTN2 = 17;
   FOC_FIND = 0; FOC_REPL = 1; FOC_CHK_WW = 2; FOC_CHK_CS = 3;
-  FOC_BTN_PREV = 4; FOC_BTN_FIND = 5; FOC_BTN_REPL = 6;
-  FOC_BTN_ALL = 7; FOC_BTN_CLOSE = 8;
+  FOC_BTN_FIND = 4; FOC_BTN_PREV = 5; FOC_BTN_NEXT = 6;
+  FOC_BTN_REPL = 7; FOC_BTN_ALL = 8; FOC_BTN_CLOSE = 9;
 var
   focus: Byte;
   done, found: Boolean;
@@ -8271,21 +8279,31 @@ begin
   repeat
     FillRect(BOX_L, BOX_T, BOX_R, BOX_B, 32, aDialog);
     DrawBox(BOX_L, BOX_T, BOX_R, BOX_B, aDialog);
-    PutStr(LBL_C, 10, 'Find:', aDialog);
-    FillRect(FIND_BAR_L, 10, FIND_BAR_R, 10, 32, iDialog);
-    PutStr(FIND_BAR_L + 1, 10, FindText, iDialog);
-    PutStr(LBL_C, 11, 'Replace:', aDialog);
-    FillRect(REPL_BAR_L, 11, REPL_BAR_R, 11, 32, iDialog);
-    PutStr(REPL_BAR_L + 1, 11, ReplaceText, iDialog);
-    DrawCheck(CHK_C, 12, FindWholeWord, 'Match whole word', focus = FOC_CHK_WW);
-    DrawCheck(CHK_C, 13, FindCaseSensitive, 'Case sensitive', focus = FOC_CHK_CS);
-    if hint <> '' then PutStr(LBL_C, 14, hint, aDialog);
-    DrawButton(BTN_PREV_C, 15, 'Prev', focus = FOC_BTN_PREV);
-    DrawButton(BTN_FIND_C, 15, 'Find', focus = FOC_BTN_FIND);
-    DrawButton(BTN_REPL_C, 15, 'Replace', focus = FOC_BTN_REPL);
-    DrawButton(BTN_ALL_C, 15, 'All', focus = FOC_BTN_ALL);
-    DrawButton(BTN_CLOSE_C, 15, 'Close', focus = FOC_BTN_CLOSE);
+    PutStr(LBL_C, ROW_FIND, 'Find:', aDialog);
+    FillRect(BAR_L, ROW_FIND, BAR_R, ROW_FIND, 32, iDialog);
+    PutStr(BAR_L + 1, ROW_FIND, FindText, iDialog);
+    PutStr(LBL_C, ROW_REPL, 'Replace:', aDialog);
+    FillRect(BAR_L, ROW_REPL, BAR_R, ROW_REPL, 32, iDialog);
+    PutStr(BAR_L + 1, ROW_REPL, ReplaceText, iDialog);
+    DrawCheck(CHK_C, 13, FindWholeWord, 'Match whole word', focus = FOC_CHK_WW);
+    DrawCheck(CHK_C, 14, FindCaseSensitive, 'Case sensitive', focus = FOC_CHK_CS);
+    if hint <> '' then PutStr(LBL_C, 15, hint, aDialog);
+    DrawButton(BTN_FIND_C, ROW_BTN1, 'Find', focus = FOC_BTN_FIND);
+    DrawButton(BTN_PREV_C, ROW_BTN1, 'Prev', focus = FOC_BTN_PREV);
+    DrawButton(BTN_NEXT_C, ROW_BTN1, 'Next', focus = FOC_BTN_NEXT);
+    DrawButton(BTN_REPL_C, ROW_BTN2, 'Replace', focus = FOC_BTN_REPL);
+    DrawButton(BTN_ALL_C, ROW_BTN2, 'All', focus = FOC_BTN_ALL);
+    DrawButton(BTN_CLOSE_C, ROW_BTN2, 'Close', focus = FOC_BTN_CLOSE);
     FlushVideo;
+    { The hardware cursor IS the in-field caret: the fields are append-only, so
+      the insertion point is always the end of the text. Off a field it goes to
+      the status row, the dialog convention (RenderAll does the same). }
+    if focus = FOC_FIND then
+      SetCursor(BAR_L + 1 + Length(FindText), ROW_FIND)
+    else if focus = FOC_REPL then
+      SetCursor(BAR_L + 1 + Length(ReplaceText), ROW_REPL)
+    else
+      SetCursor(1, STATUS_ROW);
     NextKey;
     { A mouse record IS an extended key (KeyCh=#0), so it is tested first; the
       box is modal, so a press outside its boxes is ignored, and the wheel is
@@ -8295,19 +8313,27 @@ begin
       if MouseEvt = ME_WHEEL then MouseWheelAcc := 0
       else if MouseEvt = ME_PRESS then
       begin
-        if MouseRow = 15 then
+        if MouseRow = ROW_BTN1 then
         begin
-          if ButtonHit(BTN_PREV_C, 'Prev') then
-          begin
-            focus := FOC_BTN_PREV;
-            PrevStep;
-          end
-          else if ButtonHit(BTN_FIND_C, 'Find') then
+          if ButtonHit(BTN_FIND_C, 'Find') then
           begin
             focus := FOC_BTN_FIND;
             FindStep;
           end
-          else if ButtonHit(BTN_REPL_C, 'Replace') then
+          else if ButtonHit(BTN_PREV_C, 'Prev') then
+          begin
+            focus := FOC_BTN_PREV;
+            PrevStep;
+          end
+          else if ButtonHit(BTN_NEXT_C, 'Next') then
+          begin
+            focus := FOC_BTN_NEXT;
+            FindStep;   { Next = forward from the current hit, same as Find }
+          end;
+        end
+        else if MouseRow = ROW_BTN2 then
+        begin
+          if ButtonHit(BTN_REPL_C, 'Replace') then
           begin
             focus := FOC_BTN_REPL;
             ReplaceNextStep;
@@ -8319,20 +8345,20 @@ begin
           end
           else if ButtonHit(BTN_CLOSE_C, 'Close') then done := True;
         end
-        else if (MouseRow = 10) and (MouseCol >= FIND_BAR_L) and
-               (MouseCol <= FIND_BAR_R) then
+        else if (MouseRow = ROW_FIND) and (MouseCol >= BAR_L) and
+               (MouseCol <= BAR_R) then
           focus := FOC_FIND
-        else if (MouseRow = 11) and (MouseCol >= REPL_BAR_L) and
-               (MouseCol <= REPL_BAR_R) then
+        else if (MouseRow = ROW_REPL) and (MouseCol >= BAR_L) and
+               (MouseCol <= BAR_R) then
           focus := FOC_REPL
-        else if (MouseRow = 12) and (MouseCol >= CHK_C) and
+        else if (MouseRow = 13) and (MouseCol >= CHK_C) and
                (MouseCol <= CHK_C + 21) then
         begin
           focus := FOC_CHK_WW;
           FindWholeWord := not FindWholeWord;
           CountMatches;
         end
-        else if (MouseRow = 13) and (MouseCol >= CHK_C) and
+        else if (MouseRow = 14) and (MouseCol >= CHK_C) and
                (MouseCol <= CHK_C + 19) then
         begin
           focus := FOC_CHK_CS;
@@ -8367,6 +8393,7 @@ begin
            else if focus = FOC_BTN_REPL then ReplaceNextStep
            else if focus = FOC_BTN_PREV then PrevStep
            else if focus = FOC_BTN_FIND then FindStep
+           else if focus = FOC_BTN_NEXT then FindStep
            else if focus = FOC_CHK_WW then
              begin FindWholeWord := not FindWholeWord; CountMatches; end
            else if focus = FOC_CHK_CS then
