@@ -499,14 +499,15 @@ const
   { The control chord each item actually binds, for the key handler. #0 = none; the
     popdown prints it right-aligned ("Ctrl+S" form). }
   { Chords (2026-12-08): File N/O/E; Find F; Underline U (Replace drops its chord);
-    Clear Format \\(=$1C); Paragraph H1-6 = Ctrl+1-6 and Paragraph = Ctrl+0 (bound on
-    the extended scan, AL=$00). Increase/Decrease Heading and List Indent/Outdent have
-    no chord: Ctrl+Plus collapses to $1D and Ctrl+[ is the Esc byte ($1B), both
+    Clear Format \\(=$1C). The Paragraph digit chords (Ctrl+1-6 / Ctrl+0) were REMOVED
+    2026-12-08 -- they never fired on the user's VMs; the items keep their digit and
+    letter accelerators. Increase/Decrease Heading and List Indent/Outdent have no
+    chord: Ctrl+Plus collapses to $1D and Ctrl+[ is the Esc byte ($1B), both
     unbindable. } 
   MenuChord: array[0..54] of Char =
     ('N','O','S',#0, #0,'E', #0,#0,
      'Z','Y', #0,'X','C','V', #0,'F',#0, #0,#0,
-     '1','2','3','4','5','6', #0,#0,'0', #0,
+     #0,#0,#0,#0,#0,#0, #0,#0,#0, #0,
      #0, #0,
      #0,#0,#0,#0, #0,
      #0,
@@ -6980,25 +6981,32 @@ begin
   PutStr(32, 18, '< Press any key >', iDialog);
 end;
 
-{ The first-open intro box (user 2026-12-08), modelled on MS Edit's welcome dialog:
-  the name, the version, and a "press ESC" hint. Centred on the live ScreenRows so it
-  sits mid-screen at 25/43/50 alike. A little box, not the full About. }
+{ The first-open intro box (user 2026-12-08), modelled on MS Edit's welcome dialog.
+  The layout is the user's, verbatim: name, tagline, blank, version, credit, a
+  horizontal line, and the ESC hint. Centred on the live ScreenRows so it sits
+  mid-screen at 25/43/50 alike. }
 procedure DrawWelcome;
-var BT: Integer;
+var BT, c: Integer;
   vs: string;
 const
-  NAME = 'Time to Mark It!';
-  HINT = '< Press ESC to continue >';
+  NAME   = 'Time to Mark It!';
+  TAG    = 'A CommonMark editor for DOS.';
+  CREDIT = 'Andrew Cunningham, 2026';
+  HINT   = 'Press Esc to exit';
 begin
-  BT := (ScreenRows - 7) div 2 + 1;
-  FillRect(12, BT, 68, BT + 6, 32, aDialog);
-  DrawBox(12, BT, 68, BT + 6, aDialog);
+  BT := (ScreenRows - 9) div 2 + 1;
+  FillRect(12, BT, 68, BT + 8, 32, aDialog);
+  DrawBox(12, BT, 68, BT + 8, aDialog);
   PutStr(12 + (57 - Length(NAME)) div 2, BT + 1, NAME, aDialog);
+  PutStr(12 + (57 - Length(TAG)) div 2, BT + 2, TAG, aDialog);
   vs := APP_VERSION + ' build ';
   vs := vs + Int16ToStr(APP_BUILD);
   vs := vs + '  [' + VideoKindName + ']';
-  PutStr(12 + (57 - Length(vs)) div 2, BT + 3, vs, aDialog);
-  PutStr(12 + (57 - Length(HINT)) div 2, BT + 5, HINT, iDialog);
+  PutStr(12 + (57 - Length(vs)) div 2, BT + 4, vs, aDialog);
+  PutStr(12 + (57 - Length(CREDIT)) div 2, BT + 5, CREDIT, aDialog);
+  for c := 13 to 67 do
+    PutCell(c, BT + 6, G_H, aDialog);
+  PutStr(12 + (57 - Length(HINT)) div 2, BT + 7, HINT, iDialog);
 end;
 
 { ---- mouse over the modal layers ------------------------------------------------
@@ -8188,16 +8196,10 @@ begin
       $44: begin InMenuBar := True; MenuSel := 0; SubOpen := False; end;  { F10 }
       KEY_ALTARM: begin InMenuBar := True; MenuSel := 0; SubOpen := False; end;  { bare Alt (EDIT) }
       $3B: InHelp := True;
-      { Paragraph chords (2026-12-08): Ctrl+digit arrives as AL=$00 (extended) with
-        the digit's scan, so it binds here, not on a control byte. Numpad scans
-        ($5C+) are a different set and out of scope. }
-      $02: DoHeading(1);
-      $03: DoHeading(2);
-      $04: DoHeading(3);
-      $05: DoHeading(4);
-      $06: DoHeading(5);
-      $07: DoHeading(6);
-      $0B: DoPlainParagraph;
+      { The Paragraph digit chords (Ctrl+1-6 / Ctrl+0, extended scans $02-$07/$0B)
+        were removed 2026-12-08: they did not fire on the user's VMs. A stray
+        Ctrl+digit now falls through to the Alt+letter scan lookup, finds no letter
+        (LetterFromScan maps letters only), and is ignored. }
     else
       { Alt+letter as null-char + letter-scan (PC/XT BIOS, DOSBox) }
       c := LetterFromScan(KeyScan);
