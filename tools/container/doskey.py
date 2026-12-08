@@ -8,11 +8,12 @@ MAP = {
     "enter": "KBD_enter", "esc": "KBD_esc", "tab": "KBD_tab",
     "up": "KBD_up", "down": "KBD_down", "left": "KBD_left", "right": "KBD_right",
     "back": "KBD_backspace", "del": "KBD_delete",
-    "f1": "KBD_f1", "f2": "KBD_f2", "f10": "KBD_f10", "end": "KBD_end", "home": "KBD_home", "pgup": "KBD_pageup", "pgdn": "KBD_pagedown", "ins": "KBD_insert",
+    "f1": "KBD_f1", "f2": "KBD_f2", "f3": "KBD_f3", "f4": "KBD_f4", "f5": "KBD_f5", "f6": "KBD_f6", "f7": "KBD_f7", "f8": "KBD_f8", "f9": "KBD_f9", "f10": "KBD_f10", "end": "KBD_end", "home": "KBD_home", "pgup": "KBD_pageup", "pgdn": "KBD_pagedown", "ins": "KBD_insert",
 }
 MODS = {"shift": "KBD_leftshift", "ctrl": "KBD_leftctrl", "alt": "KBD_leftalt"}
 for ch in "abcdefghijklmnopqrstuvwxyz0123456789.\\/-_":
     MAP[ch] = "KBD_" + ch
+MAP[chr(92)] = "KBD_backslash"   # API rejects the raw name (400); backslash is KBD_backslash
 
 def name_of(p):
     return MAP.get(p) or MODS.get(p)

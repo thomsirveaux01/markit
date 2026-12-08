@@ -3986,12 +3986,23 @@ begin
   StatusMsg := 'Image';
 end;
 
-{ Clear Format: strip inline markup. [text](url) -> text, ![alt](url) -> alt, and a
-  * / ~ / backtick is dropped only at a word boundary (a marker with word characters
-  on BOTH sides, as in a*b, is part of a word and is left alone). }
-function StripInline(const s: string): string;
-var i, j, k, n: Integer;
+{ Space or tab -- the only whitespace the flanking tests below care about. }
+function IsSpaceC(c: Char): Boolean;
+begin
+  Result := (c = ' ') or (c = #9);
+end;
+
+{ One left-to-right pass, dropping markup that reads as a PAIR: [text](url) ->
+  text, ![alt](url) -> alt, <u>text</u> -> text, and a run of * / ~ / ` / _
+  (doubles for * ~ _) is dropped when the opener is FOLLOWED by a non-space
+  and the closer is PRECEDED by a non-space -- the flanking real emphasis has
+  and "2 * 3" does not. _ additionally refuses to pair between two word chars,
+  so snake_case survives. A marker with no valid partner (a trailing *, a *
+  before a space) is literal and stays. } 
+function StripInlinePass(const s: string): string;
+var i, j, k, n, run: Integer;
     ch: Char;
+    open, close, found: Boolean;
 begin
   Result := '';
   n := Length(s);
@@ -4025,15 +4036,82 @@ begin
         Continue;
       end;
     end
-    else if (ch = '*') or (ch = '~') or (ch = '`') then
-      if ((i = 1) or not WordChar(Ord(s[i-1]))) and
-         ((i = n) or not WordChar(Ord(s[i+1]))) then
+    else if (ch = '<') and (i + 2 <= n) and (s[i+1] = 'u') and (s[i+2] = '>') then
+    begin
+      j := i + 3;
+      found := False;
+      while j + 3 <= n do
       begin
-        Inc(i);   { a boundary marker: drop it }
+        if (s[j] = '<') and (s[j+1] = '/') and (s[j+2] = 'u') and (s[j+3] = '>') then
+        begin
+          found := True;
+          Break;
+        end;
+        Inc(j);
+      end;
+      if found then
+      begin
+        Result := Result + Copy(s, i + 3, j - i - 3);   { the underlined text }
+        i := j + 4;
         Continue;
       end;
+    end
+    else if (ch = '*') or (ch = '~') or (ch = '`') or (ch = '_') then
+    begin
+      run := 1;
+      if (ch <> '`') and (i + 1 <= n) and (s[i+1] = ch) then run := 2;
+      open := (i + run <= n) and (not IsSpaceC(s[i+run]));
+      if open and (ch = '_') then
+        open := not ((i > 1) and WordChar(Ord(s[i-1])) and
+                     WordChar(Ord(s[i+run])));
+      if open then
+      begin
+        j := i + run;
+        found := False;
+        while j <= n do
+        begin
+          if (s[j] = ch) and
+             ((run = 1) or ((j + 1 <= n) and (s[j+1] = ch))) and
+             (not IsSpaceC(s[j-1])) then
+          begin
+            close := True;
+            if ch = '_' then
+              close := not (WordChar(Ord(s[j-1])) and
+                            (j + run <= n) and WordChar(Ord(s[j+run])));
+            if close then
+            begin
+              found := True;
+              Break;
+            end;
+          end;
+          Inc(j);
+        end;
+        if found then
+        begin
+          Result := Result + Copy(s, i + run, j - i - run);   { the marked-up text }
+          i := j + run;
+          Continue;
+        end;
+      end;
+    end;
     Result := Result + ch;
     Inc(i);
+  end;
+end;
+
+{ Clear Format: strip inline markup. A pass drops the outermost valid pair at
+  each position, so nested markup (**bold *x* bold**) needs the pass repeated
+  until the text stops changing; the cap is far beyond any real nesting. }
+function StripInline(const s: string): string;
+var pass: Integer;
+    cur: string;
+begin
+  Result := s;
+  for pass := 1 to 16 do
+  begin
+    cur := StripInlinePass(Result);
+    if cur = Result then Break;
+    Result := cur;
   end;
 end;
 
