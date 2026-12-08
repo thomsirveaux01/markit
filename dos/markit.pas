@@ -219,6 +219,17 @@ var
   RowCnt:   array of Word;
   RowChunk: array of LongInt;
   RowTotal: LongInt;
+  { F1 paragraph merge (wrap mode): a paragraph -- a run of non-blank lines, a blank
+    line being its own one-line paragraph -- displays as ONE continuous text, the lines
+    joined by a single space (the CommonMark soft break), so a display row can span two
+    source lines. LineCol[i] = the paragraph-relative column where line i's text starts
+    (0 at a paragraph start; the join space takes the column between two lines).
+    RowStartCol[r] = the paragraph-relative column where display row r starts (resets to
+    0 at each paragraph start). ParaStartLine[p] = the first line of paragraph p. All
+    heap, all sized to the document, all rebuilt by the RM* hooks. }
+  LineCol:       array of LongInt;
+  RowStartCol:   array of LongInt;
+  ParaStartLine: array of Word;
   Modified: Boolean;
   CurFile:  string;
   UseCRLF:  Boolean;
@@ -2050,118 +2061,248 @@ end;
 
 { ------------------------------------------------- F1 soft wrap: the row map --
   Wrap is display-only: document bytes are never touched, and a logical line may
-  occupy several display rows. The map answers "which line owns display row N"
-  (RMLineAt) and "which display row does line i start on" (RMLineStart), and it
-  lives on the heap, never in DGROUP (see the declaration). The wrap column is
-  the window width, not a setting. A break lands after the last SPACE or TAB
-  inside a row (the whitespace stays on the row, invisible at its right edge) --
-  or hard at the row's right edge when no whitespace fits, snapping to a
-  character start when the edge falls inside a TAB's padding. A space sitting
-  exactly on the right edge starts the next row: a one-cell continuation indent
-  in that one case, accepted (dropping the space would lose a visible byte).
-  RMLineChanged/RMSplit/RMJoin are the per-keystroke hooks: O(one line + the
-  coarse entries after it), never a full prefix recompute. RMRebuild (O(document))
-  is for document replacement and patches whose shape the cheap hooks do not own. }
+  occupy several display rows. In wrap mode a paragraph -- a run of non-blank
+  lines, a blank line being its own one-line paragraph -- displays as ONE
+  continuous text, the lines joined by a single space (the CommonMark soft
+  break), so a display row can span two source lines. The map answers "which
+  line owns display row N" (RMLineAt) and "which display row does line i start
+  on" (RMLineStart), and it lives on the heap, never in DGROUP (see the
+  declaration). The wrap column is the window width, not a setting. A break
+  lands after the last SPACE or TAB inside a row (the whitespace stays on the
+  row, invisible at its right edge) -- or hard at the row's right edge when no
+  whitespace fits, snapping to a character start when the edge falls inside a
+  TAB's padding. A space sitting exactly on the right edge starts the next row:
+  a one-cell continuation indent in that one case, accepted (dropping the space
+  would lose a visible byte). The join space is an ordinary break opportunity.
+  RMLineChanged/RMSplit/RMJoin re-wrap the affected paragraph -- O(paragraph),
+  the cost the merged display buys over the old per-line map; a line's
+  blank-status flip falls back to a full RMRebuild (O(document)), which is also
+  what document replacement and multi-line patches use. }
 
 function RMWrapWidth: Integer;
 begin
   RMWrapWidth := EDIT_RIGHT - EDIT_LEFT + 1;
 end;
 
-{ The 1-based byte where the display row AFTER the one starting at (b, v0)
-  begins, or Length(line)+1 when the current row reaches the line end; nextV =
-  that row's start column. One forward walk: the break byte is tracked as the
-  walk goes, so no column->byte re-derivation (which would cost O(column) per
-  row). }
-function RMNextBreak(const line: string; b, v0, W: Integer;
-  out nextV: Integer): Integer;
+{ A line is blank when it holds no character other than SPACE or TAB -- the same
+  two bytes the wrap treats as break opportunities. A blank line ends a
+  paragraph (CommonMark: a blank line separates blocks). }
+function LineIsBlank(const s: string): Boolean;
 var
-  p, v, cw: Integer;   { cw = this character's width; W is the window width }
-  ch: Byte;
-  lastBreak, lastBreakByte: Integer;
+  i: Integer;
 begin
-  lastBreak := -1;
-  lastBreakByte := b;
-  p := b;
-  v := v0;
-  while p <= Length(line) do
-  begin
-    if v >= v0 + W then
+  for i := 1 to Length(s) do
+    if (Ord(s[i]) <> 32) and (Ord(s[i]) <> 9) then
     begin
-      { This character starts at or past the row's right edge: break before it --
-        after the last whitespace that fit, or hard at its start (a TAB straddling
-        the edge moves whole to the next row, where it re-anchors at column 0). }
+      Result := False;
+      Exit;
+    end;
+  Result := True;
+end;
+
+{ Walk the merged text of lines k0..k1-1 (joined by single spaces) and record
+  each display row's start column (paragraph-relative) in RowStartCol[rowBase..];
+  returns the row count. No string is built: the row context (the row's start
+  column) threads across line boundaries, so a row can span two lines. The break
+  rule is the section's. The caller sizes RowStartCol; the walk grows it in
+  chunks of 64 if it outruns the guess. }
+function ParaWrapWalk(k0, k1: Integer; rowBase: LongInt; W: Integer): LongInt;
+var
+  k, p, ch, cw: Integer;
+  v, rowStart, lastBreak: LongInt;   { merged columns: a wide paragraph passes 32767 }
+  lbK, lbP: Integer;   { resume point: the character after the last break space }
+  atJoin: Boolean;     { the current character is a join space }
+  row: LongInt;
+  line: string;
+begin
+  v := 0;
+  rowStart := 0;
+  lastBreak := -1;
+  row := 0;
+  k := k0;
+  p := 1;
+  atJoin := False;
+  lbK := 0;
+  lbP := 0;
+  { Size before the first write: a fresh document's map is a Length-0 array, and
+    the walk's in-loop growth only kicks in at row 1. } 
+  if rowBase >= Length(RowStartCol) then
+    SetLength(RowStartCol, rowBase + 64);
+  RowStartCol[rowBase] := 0;
+  while True do
+  begin
+    if atJoin then
+    begin
+      ch := 32;
+      cw := 1;
+    end
+    else
+    begin
+      line := Lines[k];
+      if p > Length(line) then
+      begin
+        if k = k1 - 1 then Break;   { paragraph end }
+        atJoin := True;
+        Continue;
+      end;
+      ch := Ord(line[p]);
+      if ch = 9 then cw := TabWidth(Integer(v - LineCol[k]))
+      else if IsCont(ch) then cw := 0
+      else cw := 1;
+    end;
+    if v >= rowStart + W then
+    begin
+      { row edge: break before this character }
+      Inc(row);
+      if rowBase + row >= Length(RowStartCol) then
+        SetLength(RowStartCol, rowBase + row + 64);
       if lastBreak >= 0 then
       begin
-        Result := lastBreakByte;
-        nextV := lastBreak;
+        RowStartCol[rowBase + row] := lastBreak;
+        { resume after the break space: the characters between it and the edge
+          are re-walked in the new row, at the same columns };
+        v := lastBreak;
+        rowStart := lastBreak;
+        k := lbK;
+        p := lbP;
+        atJoin := False;
       end
       else
       begin
-        Result := p;
-        nextV := v;
+        RowStartCol[rowBase + row] := v;
+        rowStart := v;
+        { hard break: the same character is re-examined in the new row };
       end;
-      Exit;
-    end;
-    ch := Ord(line[p]);
-    if ch = 9 then cw := TabWidth(v)
-    else if IsCont(ch) then cw := 0
-    else cw := 1;
-    if (ch = 32) or (ch = 9) then
+      lastBreak := -1;
+    end
+    else
     begin
-      lastBreak := v + cw;
-      lastBreakByte := p + 1;   { space and TAB are single bytes }
+      if (ch = 32) or (ch = 9) then
+      begin
+        lastBreak := v + cw;
+        { SPACE and TAB are single bytes: the resume point is the next byte }
+        if atJoin then
+        begin
+          lbK := k + 1;
+          lbP := 1;
+        end
+        else
+        begin
+          lbK := k;
+          lbP := p + 1;
+        end;
+      end;
+      Inc(v, cw);
+      if atJoin then
+      begin
+        atJoin := False;
+        Inc(k);
+        p := 1;
+      end
+      else
+      begin
+        if IsCont(Ord(line[p])) then Inc(p)
+        else Inc(p, Utf8CharLen(Ord(line[p])));
+      end;
     end;
-    Inc(v, cw);
-    if IsCont(ch) then Inc(p)
-    else Inc(p, Utf8CharLen(ch));
   end;
-  Result := Length(line) + 1;
-  nextV := v;
+  Result := row + 1;
 end;
 
-{ Display rows a line occupies at width W. Empty line = one row. }
-function RMWrapCount(const line: string; W: Integer): Integer;
+{ Assign a paragraph's rows to its lines: the row starting at column O is owned
+  by the smallest line with O < LineCol[k] + VCols_k (the column after line k's
+  text); the last line owns whatever is left. The intervals
+  [LineCol[k]-1, LineCol[k+1]-1) partition the row starts in order, so one
+  forward pointer over RowStartCol does the whole assignment. }
+procedure ParaAssignRows(k0, k1: Integer; rowBase, rowCount: LongInt);
 var
-  b, v, n: Integer;
-  nextV: Integer;
+  m: Integer;
+  lo, hi: LongInt;
+  r, r0: LongInt;
 begin
-  n := 1;
-  b := 1;
-  v := 0;
-  while True do
+  r := rowBase;
+  for m := k0 to k1 - 1 do
   begin
-    b := RMNextBreak(line, b, v, W, nextV);
-    if b > Length(line) then Break;
-    Inc(n);
-    v := nextV;
+    lo := LineCol[m] - 1;
+    while (r < rowBase + rowCount) and (RowStartCol[r] < lo) do Inc(r);
+    if m = k1 - 1 then
+      RowCnt[m] := Integer(rowBase + rowCount - r)
+    else
+    begin
+      hi := LineCol[m + 1] - 1;
+      r0 := r;
+      while (r < rowBase + rowCount) and (RowStartCol[r] < hi) do Inc(r);
+      RowCnt[m] := Integer(r - r0);
+    end;
   end;
-  Result := n;
+end;
+
+{ Set LineCol[k0..k1-1] for a paragraph: 0 at the first line, each later line
+  after the previous line's text plus the join space. Widths are line-relative
+  (VCols), so a tab aligns to its own line's stops, not the paragraph's. }
+procedure ParaLineCols(k0, k1: Integer);
+var
+  m: Integer;
+begin
+  LineCol[k0] := 0;
+  for m := k0 to k1 - 2 do
+    LineCol[m + 1] := LineCol[m] + VCols(Lines[m], Length(Lines[m])) + 1;
 end;
 
 { Rebuild the whole map. For document replacement (New, load) and patches whose
   shape the cheap hooks do not own (paste, undo, redo, selection replace). }
 procedure RMRebuild;
 var
-  i: Integer;
-  r: LongInt;
+  i, k, n, paraCount: Integer;
+  r, rowBase, rowCount: LongInt;
 begin
-  SetLength(RowCnt, Length(Lines));
-  for i := 0 to High(Lines) do
-    RowCnt[i] := RMWrapCount(Lines[i], RMWrapWidth);
-  SetLength(RowChunk, (Length(Lines) - 1) div RM_CHUNK + 1);
+  n := Length(Lines);
+  SetLength(RowCnt, n);
+  SetLength(LineCol, n);
+  SetLength(ParaStartLine, n);   { upper bound; shrunk below }
+  paraCount := 0;
+  rowBase := 0;
+  i := 0;
+  while i < n do
+  begin
+    ParaStartLine[paraCount] := Word(i);
+    if LineIsBlank(Lines[i]) then
+      k := i + 1   { a blank line is its own one-line paragraph }
+    else
+    begin
+      k := i;
+      while (k < n) and not LineIsBlank(Lines[k]) do Inc(k);
+    end;
+    ParaLineCols(i, k);
+    rowCount := ParaWrapWalk(i, k, rowBase, RMWrapWidth);
+    ParaAssignRows(i, k, rowBase, rowCount);
+    rowBase := rowBase + rowCount;
+    Inc(paraCount);
+    i := k;
+  end;
+  SetLength(ParaStartLine, paraCount);
+  SetLength(RowStartCol, rowBase);   { shrink the walk's over-grown guess }
+  RowTotal := rowBase;
+  SetLength(RowChunk, (n - 1) div RM_CHUNK + 1);
   r := 0;
-  for i := 0 to High(Lines) do
+  for i := 0 to n - 1 do
   begin
     if (i mod RM_CHUNK) = 0 then RowChunk[i div RM_CHUNK] := r;
     Inc(r, RowCnt[i]);
   end;
-  RowTotal := r;
 end;
+
+{ The paragraph-aware helpers the hooks below call; defined after the row
+  queries (RMLineStart/RMLineAt) they build on. }
+function ParaOf(i: Integer): Integer; forward;
+function ParaOfRow(r: LongInt): Integer; forward;
+function RMStructOk(i: Integer): Boolean; forward;
+function RMRebuildParagraph(para: Integer): LongInt; forward;
+procedure MarkFromDirty(i: Integer); forward;
 
 { Add delta to every coarse entry whose start line is >= fromLine, and to the
   total. The caller has already recomputed the changed lines' RowCnt. }
-procedure RMDelta(fromLine: Integer; delta: Integer);
+procedure RMDelta(fromLine: Integer; delta: LongInt);
 var
   c: Integer;
 begin
@@ -2171,61 +2312,51 @@ begin
   Inc(RowTotal, delta);
 end;
 
-{ Line i's content changed; the line count did not. Lines from i+1 on shift by
-  the count delta; line i's own start row is untouched. }
+{ Line i's content changed; the line count did not. Re-wrap its paragraph --
+  O(paragraph) -- or fall back to a full rebuild if the line's blank status
+  flipped (which reshapes the paragraph list). The paragraph's lines repaint
+  (their text and row share changed); if the row count moved, every later line
+  shifted with it and repaints too. }
 procedure RMLineChanged(i: Integer);
 var
-  old: Word;
+  para, k0, k1, m: Integer;
+  delta: LongInt;
 begin
-  old := RowCnt[i];
-  RowCnt[i] := RMWrapCount(Lines[i], RMWrapWidth);
-  RMDelta(i + 1, Integer(RowCnt[i]) - Integer(old));
-end;
-
-{ Line i was split into i and i+1; the caller has already grown Lines. }
-procedure RMSplit(i: Integer);
-var
-  old: Word;
-  n, c, k, need: Integer;
-  r: LongInt;
-begin
-  n := Length(Lines);
-  old := RowCnt[i];
-  need := (n - 1) div RM_CHUNK + 1;
-  if need > Length(RowChunk) then
+  if not RMStructOk(i) then
   begin
-    { The document just crossed a chunk boundary: the new last chunk starts at
-      line n-1. Seed it from the PRE-split counts so RMDelta below shifts it
-      like every other affected entry. }
-    SetLength(RowChunk, need);
-    r := 0;
-    for k := 0 to n - 2 do Inc(r, RowCnt[k]);
-    RowChunk[need - 1] := r;
+    RMRebuild;
+    MarkAllDirty;
+    Exit;
   end;
-  SetLength(RowCnt, n);
-  for c := n - 1 downto i + 2 do
-    RowCnt[c] := RowCnt[c - 1];
-  RowCnt[i]   := RMWrapCount(Lines[i], RMWrapWidth);
-  RowCnt[i+1] := RMWrapCount(Lines[i+1], RMWrapWidth);
-  RMDelta(i + 1, Integer(RowCnt[i]) + Integer(RowCnt[i+1]) - Integer(old));
+  para := ParaOf(i);
+  k0 := ParaStartLine[para];
+  if para + 1 < Length(ParaStartLine) then k1 := ParaStartLine[para + 1]
+  else k1 := Length(Lines);
+  delta := RMRebuildParagraph(para);
+  if delta <> 0 then
+    MarkFromDirty(k0)
+  else
+    for m := k0 to k1 - 1 do LineDirty[m] := True;
 end;
 
-{ Lines i and i+1 were joined into i; the caller has already shrunk Lines. }
-procedure RMJoin(i: Integer);
-var
-  old: Word;
-  n, c, need: Integer;
+{ Line i was split into i and i+1; the caller has already grown Lines. A split
+  inserts a line, shifting every later paragraph start in ParaStartLine, which
+  the cheap re-wrap cannot see -- so rebuild the whole map (the documented
+  O(document) fallback for a line create, not a per-keystroke cost). }
+procedure RMSplit(i: Integer);
 begin
-  n := Length(Lines);
-  old := RowCnt[i] + RowCnt[i+1];   { pre-join counts of the two lines }
-  for c := i + 1 to n - 1 do
-    RowCnt[c] := RowCnt[c + 1];
-  RowCnt[i] := RMWrapCount(Lines[i], RMWrapWidth);
-  SetLength(RowCnt, n);
-  RMDelta(i + 1, Integer(RowCnt[i]) - Integer(old));
-  { The document may have shrunk past a chunk boundary: drop the stale entry. }
-  need := (n - 1) div RM_CHUNK + 1;
-  if need < Length(RowChunk) then SetLength(RowChunk, need);
+  RMRebuild;
+  MarkAllDirty;
+end;
+
+{ Lines i and i+1 were joined into i; the caller has already shrunk Lines. A
+  join removes a line, shifting every later paragraph start in ParaStartLine,
+  which the cheap re-wrap cannot see -- so rebuild the whole map (the
+  documented O(document) fallback for a line delete). }
+procedure RMJoin(i: Integer);
+begin
+  RMRebuild;
+  MarkAllDirty;
 end;
 
 { The display row where line i begins: the coarse entry plus the per-line
@@ -2265,70 +2396,220 @@ begin
   Result := c;
 end;
 
-{ The visual column where row `rowIdx` of the line begins: walk the breaks
-  rowIdx times. O(rowIdx) -- a click or a caret hop, never the per-keystroke map
-  maintenance. The inverse of RMCaretPos (which maps byte col -> row). }
-function RMRowStartCol(const line: string; rowIdx: Integer): Integer;
-var b, v, nextV: Integer;
-begin
-  b := 1; v := 0;
-  while rowIdx > 0 do
-  begin
-    b := RMNextBreak(line, b, v, RMWrapWidth, nextV);
-    if b > Length(line) then Break;
-    v := nextV;
-    Dec(rowIdx);
-  end;
-  Result := v;
-end;
-
-{ The display row (within the line) holding byte col, and the caret's visual
-  column inside that row. The walk stops at the caret, so it costs O(col) like
-  the VCols the caret maths already paid. }
-procedure RMCaretPos(const line: string; W: Integer; col: Integer;
-  out rowIdx, colInRow: Integer);
+{ The paragraph containing line i: the largest p with ParaStartLine[p] <= i.
+  O(log paragraphs). }
+function ParaOf(i: Integer): Integer;
 var
-  b, v, C, nextV: Integer;
+  lo, hi, mid: Integer;
 begin
-  C := VCols(line, col);
-  rowIdx := 0;
-  b := 1;
-  v := 0;
-  while True do
+  lo := 0;
+  hi := High(ParaStartLine);
+  while lo < hi do
   begin
-    b := RMNextBreak(line, b, v, W, nextV);
-    if (b > Length(line)) or (nextV > C) then Break;
-    Inc(rowIdx);
-    v := nextV;
+    mid := (lo + hi + 1) div 2;
+    if ParaStartLine[mid] <= i then lo := mid
+    else hi := mid - 1;
   end;
-  colInRow := C - v;
+  Result := lo;
 end;
 
-{ The caret's row and in-row column, cached per (document revision, line, col,
-  tab stop): UpdateScroll and RenderAll both need it per frame, and recomputing
-  twice doubles the walk. Any edit bumps DocRev, so the cache cannot go stale; a
-  TabStop change re-wraps every line, so it is keyed too. }
+{ The paragraph containing display row r: the largest p whose first row (the
+  first row of its first line) is <= r. O(log paragraphs x RM_CHUNK). }
+function ParaOfRow(r: LongInt): Integer;
+var
+  lo, hi, mid: Integer;
+  row: LongInt;
+begin
+  lo := 0;
+  hi := High(ParaStartLine);
+  while lo < hi do
+  begin
+    mid := (lo + hi + 1) div 2;
+    row := RMLineStart(ParaStartLine[mid]);
+    if row <= r then lo := mid
+    else hi := mid - 1;
+  end;
+  Result := lo;
+end;
+
+{ True if line j is a paragraph start in the stored structure. }
+function InParaStartLine(j: Integer): Boolean;
+var
+  lo, hi, mid: Integer;
+begin
+  lo := 0;
+  hi := High(ParaStartLine);
+  while lo <= hi do
+  begin
+    mid := (lo + hi) div 2;
+    if ParaStartLine[mid] = j then
+    begin
+      Result := True;
+      Exit;
+    end;
+    if ParaStartLine[mid] < j then lo := mid + 1
+    else hi := mid - 1;
+  end;
+  Result := False;
+end;
+
+{ True if the paragraph structure around line i is unchanged: re-derive the
+  paragraph-start status of every line in the window [i-1, i+2] and compare it
+  with ParaStartLine. A blank-status flip at line i can only change the start
+  status of lines i and i+1, so the window catches every cheap-hook edit. }
+function RMStructOk(i: Integer): Boolean;
+var
+  j, lo, hi: Integer;
+begin
+  lo := i - 1;
+  if lo < 0 then lo := 0;
+  hi := i + 2;
+  if hi > High(Lines) then hi := High(Lines);
+  for j := lo to hi do
+  begin
+    { line j starts a paragraph iff it is line 0, or it or its predecessor is
+      blank }
+    if (j = 0) or LineIsBlank(Lines[j]) or LineIsBlank(Lines[j - 1]) then
+    begin
+      if not InParaStartLine(j) then
+      begin
+        Result := False;
+        Exit;
+      end;
+    end
+    else
+    begin
+      if InParaStartLine(j) then
+      begin
+        Result := False;
+        Exit;
+      end;
+    end;
+  end;
+  Result := True;
+end;
+
+{ Re-walk one paragraph (its text changed, its structure did not) and patch the
+  row map: rewrite its RowStartCol, reassign its lines' RowCnt, and -- if the
+  row count changed -- shift the later paragraphs' rows and the coarse prefix.
+  The later rows are parked at the array's end for the re-walk, because a grown
+  paragraph would otherwise overwrite them in place. }
+function RMRebuildParagraph(para: Integer): LongInt;
+var
+  k0, k1: Integer;
+  rowBase, rowCount, oldRowCount, tail: LongInt;
+  delta: LongInt;
+begin
+  k0 := ParaStartLine[para];
+  if para + 1 < Length(ParaStartLine) then k1 := ParaStartLine[para + 1]
+  else k1 := Length(Lines);
+  rowBase := RMLineStart(k0);
+  if para + 1 < Length(ParaStartLine) then
+    oldRowCount := RMLineStart(k1) - rowBase
+  else
+    oldRowCount := RowTotal - rowBase;
+  tail := RowTotal - rowBase - oldRowCount;   { rows of the later paragraphs }
+  if tail > 0 then
+  begin
+    SetLength(RowStartCol, RowTotal + tail);
+    Move(RowStartCol[rowBase + oldRowCount], RowStartCol[RowTotal],
+      Integer(tail) * SizeOf(LongInt));
+  end;
+  ParaLineCols(k0, k1);
+  rowCount := ParaWrapWalk(k0, k1, rowBase, RMWrapWidth);
+  ParaAssignRows(k0, k1, rowBase, rowCount);
+  if tail > 0 then
+    Move(RowStartCol[RowTotal], RowStartCol[rowBase + rowCount],
+      Integer(tail) * SizeOf(LongInt));
+  delta := rowCount - oldRowCount;
+  if delta <> 0 then
+    RMDelta(k1, delta);   { shifts the coarse prefix and RowTotal }
+  SetLength(RowStartCol, RowTotal);
+  Result := delta;
+end;
+
+{ Map a paragraph-relative merged offset to a (line, byte col). The line is the
+  smallest with off < LineCol[k] + VCols_k; if off is the join space before that
+  line (off < LineCol[line]) the caret goes to the end of the previous line. }
+procedure MergedOffsetToCaret(para: Integer; off: LongInt;
+  out line, col: Integer);
+var
+  lo, hi, mid: Integer;
+  k1: Integer;
+begin
+  lo := ParaStartLine[para];
+  if para + 1 < Length(ParaStartLine) then k1 := ParaStartLine[para + 1]
+  else k1 := Length(Lines);
+  hi := k1 - 1;
+  while lo < hi do
+  begin
+    mid := (lo + hi) div 2;
+    if off < LineCol[mid] + VCols(Lines[mid], Length(Lines[mid])) then hi := mid
+    else lo := mid + 1;
+  end;
+  if off < LineCol[lo] then
+  begin
+    { off is the join space before line lo }
+    line := lo - 1;
+    col := Length(Lines[lo - 1]);
+  end
+  else
+  begin
+    line := lo;
+    col := ByteAtCol(Lines[lo], Integer(off - LineCol[lo])) - 1;
+    if col < 0 then col := 0;
+    if col > Length(Lines[lo]) then col := Length(Lines[lo]);
+  end;
+end;
+
+{ The caret's display row and in-row column, cached per (document revision,
+  line, col, tab stop): UpdateScroll and RenderAll both need it per frame, and
+  recomputing twice doubles the work. Any edit bumps DocRev, so the cache cannot
+  go stale; a TabStop change re-wraps every line, so it is keyed too. }
 var
   CaretRev: LongInt = -1;
   CaretLine, CaretCol: Integer;
   CaretTab: Word;
-  CaretRowIdx, CaretColInRow: Integer;
+  CaretRowCache: LongInt = 0;   { distinct from CaretPos's out param (case-insensitive) }
+  CaretColInRow: Integer;
 
-procedure CaretPos(out rowIdx, colInRow: Integer);
+procedure CaretPos(out caretRow: LongInt; out colInRow: Integer);
+var
+  para: Integer;
+  lo, hi, mid: LongInt;
+  off: LongInt;
 begin
   if (CaretRev = DocRev) and (CaretLine = CurLine) and (CaretCol = CurCol) and
      (CaretTab = TabStop) then
   begin
-    rowIdx := CaretRowIdx;
+    caretRow := CaretRowCache;
     colInRow := CaretColInRow;
     Exit;
   end;
-  RMCaretPos(Lines[CurLine], RMWrapWidth, CurCol, rowIdx, colInRow);
+  { the caret's merged offset: the line's start column plus the visual width of
+    the bytes before the caret }
+  para := ParaOf(CurLine);
+  off := LineCol[CurLine] + VCols(Lines[CurLine], CurCol);
+  { the paragraph's row range };
+  lo := RMLineStart(ParaStartLine[para]);
+  if para + 1 < Length(ParaStartLine) then
+    hi := RMLineStart(ParaStartLine[para + 1]) - 1
+  else
+    hi := RowTotal - 1;
+  { the row is the largest with RowStartCol[r] <= off };
+  while lo < hi do
+  begin
+    mid := (lo + hi + 1) div 2;
+    if RowStartCol[mid] <= off then lo := mid
+    else hi := mid - 1;
+  end;
+  caretRow := lo;
+  colInRow := Integer(off - RowStartCol[lo]);
   CaretRev := DocRev;
   CaretLine := CurLine;
   CaretCol := CurCol;
   CaretTab := TabStop;
-  CaretRowIdx := rowIdx;
+  CaretRowCache := caretRow;
   CaretColInRow := colInRow;
 end;
 
@@ -2375,6 +2656,16 @@ var i: Integer;
 begin
   for i := 0 to High(LineDirty) do LineDirty[i] := True;
   TailDirty := True;   { MarkAllDirty cannot reach the tail rows - see T34 }
+end;
+
+{ Mark every line from i to the end dirty: a row-count change shifts all later
+  lines' display rows, so their rows sit at new positions and must repaint. }
+procedure MarkFromDirty(i: Integer);
+var m: Integer;
+begin
+  if i < 0 then i := 0;
+  for m := i to High(LineDirty) do LineDirty[m] := True;
+  TailDirty := True;
 end;
 
 procedure SelClear; forward;   { NewDoc and LoadFile must not leave the anchor dangling }
@@ -2565,27 +2856,19 @@ begin
 end;
 
 { Move the caret by `delta` display rows, keeping its x-position (the column
-  within its row). Up/Down pass +-/1; PgUp/PgDn pass +-/visH. The caret's current
-  display row is the line's start row plus its in-line row; the target row's
-  start column plus the current in-row column is the target's visual column, which
-  ByteAtCol turns back into a byte (clamping at the line end). }
+  within its row). Up/Down pass +-/1; PgUp/PgDn pass +-/visH. The target row's
+  start column plus the current in-row column is the target's merged offset, which
+  MergedOffsetToCaret turns back into (line, byte). }
 procedure MoveToRow(delta: LongInt);
-var rowIdx, colInRow, L, newRowIdx, rowStartV: Integer;
+var colInRow: Integer;
   targetRow: LongInt;
-  line: string;
 begin
-  CaretPos(rowIdx, colInRow);
-  targetRow := RMLineStart(CurLine) + rowIdx + delta;
+  CaretPos(targetRow, colInRow);
+  Inc(targetRow, delta);
   if targetRow < 0 then targetRow := 0;
   if targetRow >= RowTotal then targetRow := RowTotal - 1;
-  L := RMLineAt(targetRow);
-  newRowIdx := targetRow - RMLineStart(L);
-  rowStartV := RMRowStartCol(Lines[L], newRowIdx);
-  line := Lines[L];
-  CurLine := L;
-  CurCol := ByteAtCol(line, rowStartV + colInRow) - 1;
-  if CurCol < 0 then CurCol := 0;   { an empty target line: ByteAtCol is 0 }
-  if CurCol > Length(line) then CurCol := Length(line);
+  MergedOffsetToCaret(ParaOfRow(targetRow), RowStartCol[targetRow] + colInRow,
+    CurLine, CurCol);
 end;
 
 procedure MoveUp;
@@ -2848,26 +3131,20 @@ const
 procedure PlaceCaretAtCell(col, row: Integer);
 var j, cell, vcol: Integer;
   drow: LongInt;
-  newRowIdx, rowStartV: Integer;
   line: string;
 begin
   if WrapOn then
   begin
-    { display row -> line, then the row's start column + the clicked cell is the
-      clicked visual column (HScroll is inert when wrapped). }
+    { display row -> merged offset: the row's start column + the clicked cell
+      (HScroll is inert when wrapped); MergedOffsetToCaret turns it into
+      (line, byte). }
     drow := VScroll + (row - EDIT_TOP);
     if drow < 0 then drow := 0;
     if drow >= RowTotal then drow := RowTotal - 1;
-    j := RMLineAt(drow);
-    CurLine := j;
-    line := Lines[CurLine];
-    newRowIdx := drow - RMLineStart(j);
-    rowStartV := RMRowStartCol(line, newRowIdx);
     cell := col - EDIT_LEFT;
     if cell < 0 then cell := 0;
-    CurCol := ByteAtCol(line, rowStartV + cell) - 1;
-    if CurCol < 0 then CurCol := 0;   { an empty target line: ByteAtCol is 0 }
-    if CurCol > Length(line) then CurCol := Length(line);
+    MergedOffsetToCaret(ParaOfRow(drow), RowStartCol[drow] + cell,
+      CurLine, CurCol);
   end
   else
   begin
@@ -3976,7 +4253,7 @@ begin
 end;
 
 procedure UpdateScroll;
-var visH, visW, curV, hsV, rowIdx, colInRow: Integer;
+var visH, visW, curV, hsV, colInRow: Integer;
   line: string;
   caretRow: LongInt;
 begin
@@ -3988,8 +4265,7 @@ begin
     { The caret's DISPLAY row must sit in the viewport; HScroll is inert: a row
       is exactly the window wide, so there is nothing to scroll sideways. }
     if HScroll <> 0 then HScroll := 0;
-    CaretPos(rowIdx, colInRow);
-    caretRow := RMLineStart(CurLine) + rowIdx;
+    CaretPos(caretRow, colInRow);
     if caretRow < VScroll then VScroll := caretRow;
     if caretRow >= VScroll + visH then VScroll := caretRow - visH + 1;
     if VScroll < 0 then VScroll := 0;
@@ -5609,141 +5885,189 @@ begin
     PutCell(FRAME_LCOL, r, G_V, aBody);
 end;
 
-{ F1: paint one display row of a line -- the segment from byte b to the wrap
-  break -- and on exit leave (b, vcol) at the NEXT row's start (b =
-  Length(line)+1 when the line ends). The walk emits the cells and finds the
-  break in one pass, so a line costs one walk per dirty repaint. screenRow is
-  1-based; base = the Shadow index of that row's first text cell. The break
-  rule is RMNextBreak's: after the last whitespace that fit, or hard at the
-  character that does not. }
-procedure PaintWrappedLineRow(screenRow, base: Integer; const line: string;
-  var b, vcol: Integer; visW: Integer; selLo, selHi: Integer);
+{ The selection's span within a paragraph, in paragraph-relative merged columns:
+  the caret offset of the lower end (clipped to the paragraph start) and of the
+  upper end (clipped to the paragraph end). A cell at merged column v is shaded
+  when selLo <= v < selHi. Empty (0,0) when the selection misses the paragraph. }
+procedure ParaSelSpan(para: Integer; out selLo, selHi: LongInt);
 var
-  v0, p, w, cell, pad: Integer;
+  k1: Integer;
+  loLine, loCol, hiLine, hiCol: Integer;
+  paraEnd: LongInt;
+begin
+  selLo := 0;
+  selHi := 0;
+  if not SelOn then Exit;
+  SelNorm(loLine, loCol, hiLine, hiCol);
+  if para + 1 < Length(ParaStartLine) then k1 := ParaStartLine[para + 1]
+  else k1 := Length(Lines);
+  if (hiLine < ParaStartLine[para]) or (loLine >= k1) then Exit;
+  paraEnd := LineCol[k1 - 1] + VCols(Lines[k1 - 1], Length(Lines[k1 - 1]));
+  if loLine >= ParaStartLine[para] then
+    selLo := LineCol[loLine] + VCols(Lines[loLine], loCol)
+  else
+    selLo := 0;
+  if hiLine < k1 then
+    selHi := LineCol[hiLine] + VCols(Lines[hiLine], hiCol)
+  else
+    selHi := paraEnd;
+end;
+
+{ Paint one display row of a paragraph: the merged cells from startCol to
+  endCol (paragraph-relative columns), blanking the rest of the row. The walk
+  starts at the line/byte holding startCol and crosses line boundaries via join
+  spaces, so a row can span two source lines. screenRow is 1-based; base = the
+  Shadow index of the row's first text cell. }
+procedure PaintMergedRow(screenRow, base, para: Integer;
+  startCol, endCol: LongInt; visW: Integer; selLo, selHi: LongInt);
+var
+  k, k1, p, cell, w, pad: Integer;
   ch, oem: Byte;
   attr: Byte;
-  lastBreak, lastBreakByte: Integer;
+  v: LongInt;
+  atJoin: Boolean;
+  line: string;
 begin
-  for cell := 0 to visW-1 do
+  for cell := 0 to visW - 1 do
   begin
     Shadow[base + cell].Ch   := 32;
     Shadow[base + cell].Attr := bBody;
   end;
   RowDirty[screenRow] := True;
   DirtyAny := True;
-  v0 := vcol;
-  p := b;
-  lastBreak := -1;
-  lastBreakByte := b;
-  while p <= Length(line) do
+  if para + 1 < Length(ParaStartLine) then k1 := ParaStartLine[para + 1]
+  else k1 := Length(Lines);
+  { the line holding startCol: the smallest k with startCol < LineCol[k] + the
+    line's width; if startCol < LineCol[k] it is the join space before line k }
+  k := ParaStartLine[para];
+  while (k < k1 - 1) and (startCol >= LineCol[k] + VCols(Lines[k], Length(Lines[k]))) do Inc(k);
+  atJoin := startCol < LineCol[k];
+  if atJoin then
+    p := 1
+  else
+    p := ByteAtCol(Lines[k], Integer(startCol - LineCol[k]));
+  v := startCol;
+  while v < endCol do
   begin
-    if vcol >= v0 + visW then
+    if atJoin then
     begin
-      if lastBreak >= 0 then
+      ch := 32;
+      w := 1;
+    end
+    else
+    begin
+      line := Lines[k];
+      if p > Length(line) then
       begin
-        { The row ends at the break, NOT the edge: the walk already painted the
-          cells between the break and the edge, and the next row repaints them --
-          blank the overlap or every word-broken row shows its tail twice. }
-        for cell := lastBreak - v0 to visW - 1 do
-        begin
-          Shadow[base + cell].Ch   := 32;
-          Shadow[base + cell].Attr := bBody;
-        end;
-        b := lastBreakByte;
-        vcol := lastBreak;
-      end
-      else
-        b := p;   { hard break: vcol already holds this character's start }
-      Exit;
-    end;
-    ch := Ord(line[p]);
-    if ch = 9 then w := TabWidth(vcol)
-    else if IsCont(ch) then w := 0
-    else w := 1;
-    if (ch = 32) or (ch = 9) then
-    begin
-      lastBreak := vcol + w;
-      lastBreakByte := p + 1;   { space and TAB are single bytes }
+        if k = k1 - 1 then Break;   { paragraph end }
+        atJoin := True;
+        Continue;
+      end;
+      ch := Ord(line[p]);
+      if ch = 9 then w := TabWidth(Integer(v - LineCol[k]))
+      else if IsCont(ch) then w := 0
+      else w := 1;
     end;
     if w > 0 then
     begin
-      pad := w;
-      if vcol + pad > v0 + visW then pad := v0 + visW - vcol;   { clip at the edge }
-      { b is 1-based, the span is 0-based: a cell belongs to the selection when
-        its FIRST byte does, so a TAB shades every cell it expands into }
-      if (p - 1 >= selLo) and (p - 1 < selHi) then attr := iBody
+      { the cell belongs to the selection when its column does; a TAB shades
+        every cell it expands into }
+      if (v >= selLo) and (v < selHi) then attr := iBody
       else attr := aBody;
       if (ch = 9) and (TabStop = 0) then
       begin
         { raw tab: one cell holding the tab byte, the CP437 tab glyph }
-        Shadow[base + (vcol - v0)].Ch   := 9;
-        Shadow[base + (vcol - v0)].Attr := attr;
+        Shadow[base + Integer(v - startCol)].Ch   := 9;
+        Shadow[base + Integer(v - startCol)].Attr := attr;
       end
-      else if ch = 9 then
-        for cell := 0 to pad-1 do
-        begin
-          Shadow[base + (vcol - v0) + cell].Ch   := 32;
-          Shadow[base + (vcol - v0) + cell].Attr := attr;
-        end
       else
       begin
-        if ch < $80 then oem := ch
-        else oem := OemFromCp(Utf8CpAt(line, p));
-        Shadow[base + (vcol - v0)].Ch   := oem;
-        Shadow[base + (vcol - v0)].Attr := attr;
+        pad := w;
+        if v + pad > endCol then pad := Integer(endCol - v);   { clip at endCol }
+        if ch = 9 then
+          for cell := 0 to pad - 1 do
+          begin
+            Shadow[base + Integer(v - startCol) + cell].Ch   := 32;
+            Shadow[base + Integer(v - startCol) + cell].Attr := attr;
+          end
+        else
+        begin
+          if ch < $80 then oem := ch
+          else oem := OemFromCp(Utf8CpAt(line, p));
+          Shadow[base + Integer(v - startCol)].Ch   := oem;
+          Shadow[base + Integer(v - startCol)].Attr := attr;
+        end;
       end;
     end;
-    Inc(vcol, w);
-    if IsCont(ch) then Inc(p)
-    else Inc(p, Utf8CharLen(ch));
+    Inc(v, w);
+    if atJoin then
+    begin
+      atJoin := False;
+      Inc(k);
+      p := 1;
+    end
+    else
+    begin
+      if IsCont(ch) then Inc(p)
+      else Inc(p, Utf8CharLen(ch));
+    end;
   end;
-  b := Length(line) + 1;   { the line ends inside this row }
 end;
 
-{ F1: the wrapped text area. VScroll is in display-row units: the first visible
-  line is RMLineAt(VScroll), and each visible line paints its rows in turn.
-  Clean lines are skipped (their rows are already in the shadow) but their row
-  count still advances the row cursor. HScroll is inert: a row is exactly the
-  window wide, so there is nothing to scroll sideways. }
+{ F1: the wrapped text area. VScroll is in display-row units. Each visible
+  display row is a segment of one paragraph's merged text (it can span two
+  source lines), painted by PaintMergedRow. Clean lines are skipped (their rows
+  are already in the shadow) but their row count still advances the row cursor.
+  HScroll is inert: a row is exactly the window wide. }
 procedure DrawTextAreaWrapped;
 var
-  j, b, painted, vcol: Integer;
-  line: string;
+  j: Integer;
   visH, visW: Integer;
-  selLo, selHi: Integer;
+  selLo, selHi: LongInt;
   row, tail: LongInt;
-  firstLine: Integer;
+  para, k1: Integer;
+  paraLen, paraLastRow, startCol, endCol: LongInt;
 begin
   visH := EDIT_BOTTOM - EDIT_TOP + 1;
   visW := EDIT_RIGHT - EDIT_LEFT + 1;
   if VScroll < 0 then VScroll := 0;
   if VScroll >= RowTotal then VScroll := RowTotal - 1;
-  firstLine := RMLineAt(VScroll);
   row := VScroll;
-  j := firstLine;
+  j := RMLineAt(VScroll);
   while (row < VScroll + visH) and (j < Length(Lines)) do
   begin
-    painted := 0;
+    if RowCnt[j] = 0 then
+    begin
+      LineDirty[j] := False;   { text lives in the previous line's rows }
+      Inc(j);
+      Continue;
+    end;
     if LineDirty[j] then
     begin
       LineDirty[j] := False;
-      line := Lines[j];
-      SelSpanFor(j, Length(line), selLo, selHi);
-      b := 1;
-      vcol := 0;
-      { (painted = 0) or: an empty line has b = 1 > Length(line) from the start,
-        so without it the row is never painted and keeps stale Shadow pixels. }
-      while (painted < RowCnt[j]) and (row < VScroll + visH)
-        and ((painted = 0) or (b <= Length(line))) do
+      para := ParaOf(j);
+      ParaSelSpan(para, selLo, selHi);
+      if para + 1 < Length(ParaStartLine) then k1 := ParaStartLine[para + 1]
+      else k1 := Length(Lines);
+      paraLen := LineCol[k1 - 1] + VCols(Lines[k1 - 1], Length(Lines[k1 - 1]));
+      if para + 1 < Length(ParaStartLine) then
+        paraLastRow := RMLineStart(ParaStartLine[para + 1]) - 1
+      else
+        paraLastRow := RowTotal - 1;
+      while (row < RMLineStart(j) + RowCnt[j]) and (row < VScroll + visH) do
       begin
-        PaintWrappedLineRow(row - VScroll + EDIT_TOP,
+        startCol := RowStartCol[row];
+        if row + 1 <= paraLastRow then
+          endCol := RowStartCol[row + 1]
+        else
+          endCol := paraLen;
+        PaintMergedRow(row - VScroll + EDIT_TOP,
           (row - VScroll + EDIT_TOP - 1) * COLS + EDIT_LEFT - 1,
-          line, b, vcol, visW, selLo, selHi);
+          para, startCol, endCol, visW, selLo, selHi);
         Inc(row);
-        Inc(painted);
       end;
     end;
-    Inc(row, RowCnt[j] - painted);
+    row := RMLineStart(j) + RowCnt[j];
     Inc(j);
   end;
   { Blank the rows below the last display row. LineDirty cannot reach them
@@ -6611,7 +6935,7 @@ end;
 procedure RenderAll;
 var
   c, r, b, m: Integer;
-  rowIdx, colInRow: Integer;
+  colInRow: Integer;
   line: string;
   Overlay, ForceChrome: Boolean;
   sig: LongInt;
@@ -6705,11 +7029,11 @@ begin
   begin
     if WrapOn then
     begin
-      { The caret sits on the display row that holds its byte: the row map gives
-        the row, CaretPos the column inside it. Clamped in LongInt first: the
+      { The caret sits on the display row that holds its byte: CaretPos gives
+        both the row and the column inside it. Clamped in LongInt first: the
         off-screen offset can exceed the 16-bit range on a wrapped document. }
-      CaretPos(rowIdx, colInRow);
-      caretRow := RMLineStart(CurLine) + rowIdx - VScroll;
+      CaretPos(caretRow, colInRow);
+      caretRow := caretRow - VScroll;
       if caretRow < 0 then caretRow := 0;
       if caretRow > EDIT_BOTTOM - EDIT_TOP then caretRow := EDIT_BOTTOM - EDIT_TOP;
       r := EDIT_TOP + Integer(caretRow);
