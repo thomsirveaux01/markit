@@ -383,11 +383,12 @@ const
 
   { Widths carry the right-aligned Ctrl chord (6 cols) with a 1-col gap on each side:
     an item WITH a chord needs label <= Width-11. File 25 (Export HTML... + Ctrl+E),
-    Paragraph 33 (Decrease Heading Level + Ctrl+-), Format 23 (Clear Format + Ctrl+\\). } 
+    Paragraph 26 (Increase Heading Level, the longest chordless label),
+    Format 23 (Clear Format + Ctrl+\\). } 
   MenuDefs: array[0..6] of TMenuDef = (
     (Title: 'File';      Start: 0;  Count: 8;  Width: 25; RightAlign: False),
     (Title: 'Edit';      Start: 8;  Count: 11; Width: 32; RightAlign: False),
-    (Title: 'Paragraph'; Start: 19; Count: 18; Width: 33; RightAlign: False),
+    (Title: 'Paragraph'; Start: 19; Count: 18; Width: 26; RightAlign: False),
     (Title: 'Format';    Start: 37; Count: 10; Width: 23; RightAlign: False),
     (Title: 'Tools';     Start: 47; Count: 1;  Width: 14; RightAlign: False),
     (Title: 'Options';   Start: 48; Count: 5;  Width: 20; RightAlign: False),
@@ -477,17 +478,18 @@ const
      'Saves the remembered settings to MARKIT.INI',
      'Shows the help screen',
      'About this program');
-  { Accelerators (the MS-Edit highlighted letter) are scoped to their own menu, so
-    File's 'X' (Exit) and Edit's 'X' (Cut) coexist -- only the menu LETTERS are global.
-    #0 = no accelerator; the label then draws with no highlighted letter. The Paragraph
-    menu carries no accelerators at all (user, 2026-12-04: no shortcuts there). }
+  { Accelerators (the MS-Edit highlighted letter) are scoped to their own menu, so a
+    letter may repeat across menus (T is Cut/Task/Strikethrough/Tabs) -- only the menu
+    LETTERS are global. #0 = no accelerator; the label then draws with no highlighted
+    letter. Paragraph carries digit + letter accelerators (user, 2026-12-08): 1-6 for
+    H1-6, then I/D/P/Q/O/U/T/L/H. }
   MenuHot: array[0..54] of Char =
     ('N','O','S','A', #0,'E', #0,'X',
-     'U','E', #0,'X','C','V', #0,'F','R', #0, 'L',
-     #0,#0,#0,#0,#0,#0, #0,#0,#0, #0,
-     #0, #0,
-     #0,#0,#0,#0, #0,
-     #0,
+     'U','E', #0,'T','C','V', #0,'F','R', #0, 'L',
+     '1','2','3','4','5','6', 'I','D','P', #0,
+     'Q', #0,
+     'O','U','T','L', #0,
+     'H',
      'S','E','U','T','C', #0,
      'H','I', #0,'F',
      #0,
@@ -495,17 +497,17 @@ const
      'H','A');
   { The control chord each item actually binds, for the key handler. #0 = none; the
     popdown prints it right-aligned ("Ctrl+S" form). }
-  { Chords added 2026-12-08: File N/O/E, Find moves L->F, Underline takes U (Replace
-    drops its chord), Clear Format \\(=$1C), List Indent ](=$1D), Decrease Heading
-    -(=$1F). Increase Heading has NO chord: Ctrl+Plus is Ctrl+Shift+= and the BIOS
-    collapses it to $1D, List Indent's byte (measured family). Outdent Ctrl+[ is the
-    Esc byte ($1B) and is unbindable. } 
+  { Chords (2026-12-08): File N/O/E; Find F; Underline U (Replace drops its chord);
+    Clear Format \\(=$1C); Paragraph H1-6 = Ctrl+1-6 and Paragraph = Ctrl+0 (bound on
+    the extended scan, AL=$00). Increase/Decrease Heading and List Indent/Outdent have
+    no chord: Ctrl+Plus collapses to $1D and Ctrl+[ is the Esc byte ($1B), both
+    unbindable. } 
   MenuChord: array[0..54] of Char =
     ('N','O','S',#0, #0,'E', #0,#0,
      'Z','Y', #0,'X','C','V', #0,'F',#0, #0,#0,
-     #0,#0,#0,#0,#0,#0, #0,'-',#0, #0,
+     '1','2','3','4','5','6', #0,#0,'0', #0,
      #0, #0,
-     #0,#0,#0,']', #0,
+     #0,#0,#0,#0, #0,
      #0,
      'B','I','U',#0,#0, #0,
      'K',#0, #0,'\',
@@ -1176,6 +1178,10 @@ begin
   else Result := 25;
 end;
 
+{ Forward: defined with the mouse section below; SetScreenRows re-syncs the driver's
+  screen geometry after a mode change. }
+procedure MouseResync; forward;
+
 { F7: switch the live text-row count (25/43/50). Clamps to the adapter ceiling,
   and verifies the row count took effect via the BDA (0040:0084 = rows-1),
   falling back to 25. The row count is scanlines / font-height, so BOTH must be
@@ -1253,6 +1259,7 @@ begin
     To25;
   end;
   FullRedraw := True;
+  MouseResync;   { the mode change left the driver's geometry at the old row count }
 end;
 
 procedure InitVideo;
@@ -1572,6 +1579,52 @@ begin
   MouseShown := False;           { 0000 leaves the cursor hidden; keep it hidden }
   MouseBtn := 0; MouseEvt := ME_NONE; MouseWheelAcc := 0;
   MousePressTick := -1000;
+end;
+
+{ A mode change (SetScreenRows) wipes video and leaves the driver's screen geometry
+  -- its maxy and the pixel-per-cell size derived from it -- stale at the OLD row
+  count, so in 43/50 the pointer reads off-screen and the driver withholds the glyph
+  (it still tracks position, which is why clicks land). Re-run the reset core so the
+  driver re-reads the NEW mode's dimensions: save the position, 0000 (re-detect +
+  recentre + hide), 0004 (put it back), 0026 (recompute the cell size). The reset
+  leaves the cursor hidden, so re-show it only if it was up -- MouseShowNow fires on
+  a move, so a stale MouseShown=True would never redraw the wiped glyph. } 
+procedure MouseResync;
+var reg: Registers; px, py: Word; wasShown: Boolean;
+begin
+  if not MousePresent then Exit;
+  wasShown := MouseShown;
+  FillChar(reg, SizeOf(reg), 0);
+  reg.AX := $0003;               { position before the reset moves it }
+  Intr($33, reg);
+  px := reg.CX; py := reg.DX;
+  FillChar(reg, SizeOf(reg), 0);
+  reg.AX := $0000;               { re-detect the mode's geometry; recentres + hides }
+  Intr($33, reg);
+  FillChar(reg, SizeOf(reg), 0);
+  reg.AX := $0004; reg.CX := px; reg.DX := py;   { restore the position }
+  Intr($33, reg);
+  FillChar(reg, SizeOf(reg), 0);
+  reg.AX := $0026;               { max virtual coordinates of the NEW mode }
+  Intr($33, reg);
+  if (Integer(reg.CX) >= COLS) and (Integer(reg.DX) >= ScreenRows) then
+  begin
+    MouseCellW := (Integer(reg.CX) + 1) div COLS;
+    MouseCellH := (Integer(reg.DX) + 1) div ScreenRows;
+    if MouseCellW = 0 then MouseCellW := 8;
+    if MouseCellH = 0 then MouseCellH := 8;
+  end;
+  MousePX := px; MousePY := py;
+  MouseMapCell;
+  if wasShown then
+  begin
+    FillChar(reg, SizeOf(reg), 0);
+    reg.AX := $0001;             { the reset hid it; bring it back if it was up }
+    Intr($33, reg);
+    MouseShown := True;
+  end
+  else
+    MouseShown := False;
 end;
 
 { Driver left as found - no uninstall, no range, no sensitivity - except the
@@ -4638,7 +4691,7 @@ begin
   end;
 end;
 
-procedure RenderAll; forward;
+procedure RenderAll(DoFlush: Boolean = True); forward;
 
 procedure LoadFile(const path: string);
 var
@@ -7024,7 +7077,7 @@ begin
   InAbout := False;
 end;
 
-procedure RenderAll;
+procedure RenderAll(DoFlush: Boolean = True);
 var
   c, r, b, m: Integer;
   colInRow: Integer;
@@ -7101,7 +7154,10 @@ begin
   if InAbout then
     DrawAbout;
   if PerfOn and PerfPhases then t3 := PitTicks;
-  FlushVideo;
+  { DoFlush=False defers this to the caller: the Display dialog repaints its box
+    after RenderAll and flushes once, so the box is in the same full-screen write
+    instead of blinking out for the gap between two flushes (user 2026-12-08). } 
+  if DoFlush then FlushVideo;
   { position hardware cursor - only when the position actually changed
     (saves an INT 10h per keystroke on the 8088) }
   if InBrowser then
@@ -7293,6 +7349,23 @@ begin
         ExecuteMenuItem;
         Break;
       end;
+  end;
+end;
+
+{ A menu letter typed while the bar is ARMED (bare Alt, no dropdown): open that
+  menu. Deliberately narrower than DoAltLetter -- its else-branch runs File-menu
+  hotkeys, which is wrong here (the user armed the bar; they did not Alt+<hotkey>).
+  A non-menu letter is inert, matching the bar's "Esc or a menu letter" contract. }
+procedure OpenMenuByLetter(c: Char);
+begin
+  case UpCase(c) of
+    'F': begin InMenu := True; MenuSel := MENU_FILE; MenuItem := 0; SubOpen := False; end;
+    'E': begin InMenu := True; MenuSel := MENU_EDIT; MenuItem := 0; SubOpen := False; end;
+    'P': begin InMenu := True; MenuSel := MENU_PARAGRAPH; MenuItem := 0; SubOpen := False; end;
+    'M': begin InMenu := True; MenuSel := MENU_FORMAT; MenuItem := 0; SubOpen := False; end;
+    'T': begin InMenu := True; MenuSel := MENU_TOOLS; MenuItem := 0; SubOpen := False; end;
+    'O': begin InMenu := True; MenuSel := MENU_OPTIONS; MenuItem := 0; SubOpen := False; end;
+    'H': begin InMenu := True; MenuSel := MENU_HELP; MenuItem := 0; SubOpen := False; end;
   end;
 end;
 
@@ -7507,7 +7580,8 @@ begin
   MousePressTick := -1000;   { the click that opened this box is not half a double-click }
   repeat
     ApplyTheme(sel);          { live preview }
-    RenderAll;                { whole screen in the previewed theme }
+    RenderAll(False);         { paint the previewed theme; the box paints below and
+                                 the single FlushVideo after it carries both }
     FillRect(BL, BT, BR, BB, 32, aDialog);
     DrawBox(BL, BT, BR, BB, aDialog);
     lab := 'Display';
@@ -8090,6 +8164,16 @@ begin
       $44: begin InMenuBar := True; MenuSel := 0; SubOpen := False; end;  { F10 }
       KEY_ALTARM: begin InMenuBar := True; MenuSel := 0; SubOpen := False; end;  { bare Alt (EDIT) }
       $3B: InHelp := True;
+      { Paragraph chords (2026-12-08): Ctrl+digit arrives as AL=$00 (extended) with
+        the digit's scan, so it binds here, not on a control byte. Numpad scans
+        ($5C+) are a different set and out of scope. }
+      $02: DoHeading(1);
+      $03: DoHeading(2);
+      $04: DoHeading(3);
+      $05: DoHeading(4);
+      $06: DoHeading(5);
+      $07: DoHeading(6);
+      $0B: DoPlainParagraph;
     else
       { Alt+letter as null-char + letter-scan (PC/XT BIOS, DOSBox) }
       c := LetterFromScan(KeyScan);
@@ -8129,13 +8213,11 @@ begin
         (Replace keeps its R accelerator but drops its chord). } 
       #$06: DoFind;
       #$15: DoUnderline;
-      { Ctrl+\\ / Ctrl+] / Ctrl+- (2026-12-08): Clear Format / List Indent / Decrease
-        Heading, measured plain bytes $1C/$1D/$1F, all free. Ctrl+[ IS the Esc byte
-        ($1B) below, so outdent has no chord; Ctrl+Plus collapses to $1D, so Increase
-        Heading has none either. } 
+      { Ctrl+\\ (2026-12-08): Clear Format, measured plain byte $1C, free. Ctrl+] and
+        Ctrl+- (List Indent / Decrease Heading) lost their chords 2026-12-08 -- the
+        items keep their accelerators. Ctrl+[ IS the Esc byte ($1B) below, so outdent
+        has no chord; Ctrl+Plus collapses to $1D, so Increase Heading has none either. } 
       #$1C: DoClearFormat;
-      #$1D: DoListIndent(True);
-      #$1F: DoDecrHeading;
       { Esc must never quit the editor (exit is File|Exit -> HandleEsc); here its only
         job is to drop the selection. }
       #$1B: SelClear;
@@ -8263,6 +8345,9 @@ begin
     case KeyCh of
       #$1B: InMenuBar := False;
       #13:  begin InMenu := True; MenuItem := 0; SubOpen := False; end;   { Enter opens }
+    else
+      if (KeyCh >= #32) and (KeyCh <= #126) then
+        OpenMenuByLetter(KeyCh);   { bar armed: a menu letter opens its menu }
     end;
 end;
 
