@@ -21,7 +21,7 @@ uses Dos, cmark, cmarkutil, undotape;
 const
   { APP_BUILD moves only on a deploy (rules.md), never for a test build. }
   APP_VERSION = 'v0.1.0';
-  APP_BUILD   = 31;
+  APP_BUILD   = 32;
 
   COLS    = 80;
   MAXROWS = 50;   { F7: static video buffers are sized to the tallest mode (80x50) }
@@ -1156,12 +1156,14 @@ end;
     50 = 400-scanline + ROM 8x8 font.
   The scanline select (AH=12h/BL=30h) is a VGA function; EGA is natively
   350-scanline (its row count is the font's) and MDA/CGA are 25-only, so they
-  skip it. CRTC 0x12 = rows-1 is belt-and-suspenders. The cursor (CH=$06
-  CL=$07) is already 8-line-safe, so it is left alone. }
+  skip it. The CRTC is left to the BIOS: it programs Vertical Total (0x12 +
+  the 0x06 overflow bits) and Max Scan Line (0x06) on the mode set + font
+  change, so a hand write is redundant -- and the old `0x12 := rows-1` was a
+  mistake (0x12 is scanlines, not rows) that cut real-VGA 43 to ~37 rows.
+  The cursor (CH=$06 CL=$07) is already 8-line-safe, so it is left alone. }
 procedure SetScreenRows(n: Byte);
 var want: Byte;
     reg: Registers;
-    crt: Word;
 
   { 25 rows: 400-scanline (VGA) + the BIOS-default font the mode set restores.
     Used for the default and for the fallback. }
@@ -1200,16 +1202,12 @@ begin
     FillChar(reg, SizeOf(reg), 0);
     reg.AX := $1112;          { ROM 8x8 font: 350/8 = 43 }
     Intr($10, reg);
-    crt := BdaCrtcPort;
-    Port[crt] := $12; Port[crt+1] := 42;
   end
   else if want = 50 then
   begin
     FillChar(reg, SizeOf(reg), 0);
     reg.AX := $1112;          { ROM 8x8 font: 400/8 = 50 }
     Intr($10, reg);
-    crt := BdaCrtcPort;
-    Port[crt] := $12; Port[crt+1] := 49;
   end;
   { 25 rows needs nothing more: the mode set restored the BIOS-default font. }
   { Verify rows AND the 8-point font (0040:0085=8): a BIOS can report the asked
