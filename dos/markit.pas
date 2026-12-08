@@ -8384,7 +8384,18 @@ begin
            else if (focus = FOC_REPL) and (Length(ReplaceText) > 0) then
              SetLength(ReplaceText, Length(ReplaceText) - 1);
       #9:  if (KeyFlags and $03) <> 0 then StepFocus(False) else StepFocus(True);
-      #$20: if focus = FOC_CHK_WW then
+      { Space has its own case (the char-input else never sees #$20), so a
+        focused field must take it here or it could never hold a space. }
+      #$20: if focus = FOC_FIND then
+             if (not AltHeld) and (Length(FindText) < FIND_FIELD_MAX) then
+             begin
+               FindText := FindText + ' ';
+               hint := '';   { the count is stale until the next action }
+             end
+           else if focus = FOC_REPL then
+             if (not AltHeld) and (Length(ReplaceText) < FIND_FIELD_MAX) then
+               ReplaceText := ReplaceText + ' '
+           else if focus = FOC_CHK_WW then
              begin FindWholeWord := not FindWholeWord; CountMatches; end
            else if focus = FOC_CHK_CS then
              begin FindCaseSensitive := not FindCaseSensitive; CountMatches; end;
