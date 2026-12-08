@@ -278,10 +278,12 @@ var
   { Clipboard (T33): the text exactly as SpanText writes it, #10 = a line break, so a
     block survives New/Open and pastes back through the same patch path that cut it. } 
   ClipText: string;
-  { F8: the find/replace fields' text, session-persistent; a selection
-    preempts the find field. }
-  FindText:    string;
-  ReplaceText: string;
+  { Find/replace: the fields' text and the two option flags, session-
+    persistent; a selection preempts the find field. Flags default off. }
+  FindText:          string;
+  ReplaceText:       string;
+  FindWholeWord:     Boolean;
+  FindCaseSensitive: Boolean;
   LastVScroll: LongInt;   { mirrors VScroll's units (display rows when wrapped) }
   LastHScroll: Integer;
   LastCurC, LastCurR: Integer;    { hardware cursor position, -1 = unknown }
@@ -3512,10 +3514,11 @@ begin
   StatusMsg := 'Pasted';
 end;
 
-{ ---- Find / replace (F8) ----------------------------------------------------
-  Single-line, case-insensitive (ASCII fold only), forward from the caret,
-  wrap-around. The document is UTF-8 bytes; non-ASCII matches exactly. The
-  match IS the selection, so a hit shades like a Shift-arrow span. }
+{ ---- Find / replace (Ctrl+F / Find and replace) ------------------------------
+  Single-line, forward or backward from the caret, wrap-around. The case flag
+  picks the fold (PosCI ASCII fold / PosCS exact); whole-word mode rejects a hit
+  touching a word char. The document is UTF-8 bytes; non-ASCII matches exactly.
+  The match IS the selection, so a hit shades like a Shift-arrow span. }
 
 const
   { Field width in characters; also the input cap. }
@@ -3551,20 +3554,119 @@ begin
   end;
 end;
 
+{ Case-sensitive twin of PosCI: exact byte compare, same From semantics. The
+  built-in Pos has no From, and a Copy-based workaround would allocate per probe. }
+function PosCS(const needle, hay: string; From: Integer): Integer;
+var n, h, i, j: Integer;
+  c1, c2: Char;
+begin
+  Result := 0;
+  n := Length(needle);
+  h := Length(hay);
+  if (n = 0) or (n > h) or (From < 1) or (From > h - n + 1) then Exit;
+  for i := From to h - n + 1 do
+  begin
+    j := 1;
+    while j <= n do
+    begin
+      c1 := hay[i + j - 1];
+      c2 := needle[j];
+      if c1 <> c2 then Break;
+      Inc(j);
+    end;
+    if j > n then
+    begin
+      Result := i;
+      Exit;
+    end;
+  end;
+end;
+
+{ The case flag picks the fold; one branch per line, not per char. }
+function FindPos(const needle, hay: string; From: Integer): Integer;
+begin
+  if FindCaseSensitive then
+    Result := PosCS(needle, hay, From)
+  else
+    Result := PosCI(needle, hay, From);
+end;
+
+{ A byte is a word char if WordChar says so or it is any UTF-8 byte >= $80: any
+  non-ASCII character is a word char, so a match touching one is not whole-word
+  (WordChar alone misses lead bytes $C2-$F4). }
+function FindWordByte(b: Byte): Boolean;
+begin
+  Result := WordChar(b) or (b >= $80);
+end;
+
+{ col1 = the 1-based hit start, n = the needle length. }
+function WholeWordAt(line, col1, n: Integer): Boolean;
+var l: string;
+begin
+  l := Lines[line];
+  if (col1 > 1) and FindWordByte(Ord(l[col1 - 1])) then
+    Exit(False);
+  if (col1 + n <= Length(l)) and FindWordByte(Ord(l[col1 + n])) then
+    Exit(False);
+  Result := True;
+end;
+
+{ Last = the highest 1-based start to consider (inclusive); the greatest hit at
+  or before it, 0 = none. The backward twin of PosCI/PosCS for Prev. }
+function PosPrev(const needle, hay: string; Last: Integer): Integer;
+var n, h, s, j: Integer;
+  c1, c2: Char;
+begin
+  Result := 0;
+  n := Length(needle);
+  h := Length(hay);
+  if (n = 0) or (n > h) then Exit;
+  if Last > h - n + 1 then Last := h - n + 1;
+  for s := Last downto 1 do
+  begin
+    j := 1;
+    while j <= n do
+    begin
+      c1 := hay[s + j - 1];
+      c2 := needle[j];
+      if FindCaseSensitive then
+      begin
+        if c1 <> c2 then Break;
+      end
+      else
+      begin
+        if (c1 >= 'A') and (c1 <= 'Z') then c1 := Chr(Ord(c1) + 32);
+        if (c2 >= 'A') and (c2 <= 'Z') then c2 := Chr(Ord(c2) + 32);
+        if c1 <> c2 then Break;
+      end;
+      Inc(j);
+    end;
+    if j > n then
+    begin
+      Result := s;
+      Exit;
+    end;
+  end;
+end;
+
 { One bounded forward pass: the rest of FromLine, the following lines, then a
   wrap to line 0 that stops before the start position, so a hit-free document
-  costs exactly one scan. Columns are 0-based. }
+  costs exactly one scan. Whole-word mode skips a rejected hit and resumes just
+  past its start. Columns are 0-based. }
 function FindNext(const needle: string; FromLine, FromCol: Integer;
   out HitLine, HitCol: Integer): Boolean;
-var i, c: Integer;
+var i, c, n: Integer;
 begin
   Result := False;
   if (needle = '') or (Length(Lines) = 0) then Exit;
+  n := Length(needle);
   i := FromLine;
   while True do
   begin
-    if i = FromLine then c := PosCI(needle, Lines[i], FromCol + 1)
-    else c := PosCI(needle, Lines[i], 1);
+    if i = FromLine then c := FindPos(needle, Lines[i], FromCol + 1)
+    else c := FindPos(needle, Lines[i], 1);
+    while (c <> 0) and FindWholeWord and not WholeWordAt(i, c, n) do
+      c := FindPos(needle, Lines[i], c + 1);
     if c <> 0 then
     begin
       HitLine := i;
@@ -3574,6 +3676,37 @@ begin
     end;
     Inc(i);
     if i > High(Lines) then i := 0;
+    if i = FromLine then Break;
+  end;
+end;
+
+{ The backward twin of FindNext: on FromLine a hit must START at or before
+  FromCol (1-based s <= FromCol), so Prev from a selection start never re-lands
+  on the match Next just selected; earlier lines are searched from their ends,
+  wrapping to the last line. Columns are 0-based. }
+function FindPrev(const needle: string; FromLine, FromCol: Integer;
+  out HitLine, HitCol: Integer): Boolean;
+var i, c, n: Integer;
+begin
+  Result := False;
+  if (needle = '') or (Length(Lines) = 0) then Exit;
+  n := Length(needle);
+  i := FromLine;
+  while True do
+  begin
+    if i = FromLine then c := PosPrev(needle, Lines[i], FromCol)
+    else c := PosPrev(needle, Lines[i], Length(Lines[i]));
+    while (c <> 0) and FindWholeWord and not WholeWordAt(i, c, n) do
+      c := PosPrev(needle, Lines[i], c - 1);
+    if c <> 0 then
+    begin
+      HitLine := i;
+      HitCol := c - 1;
+      Result := True;
+      Exit;
+    end;
+    Dec(i);
+    if i < 0 then i := High(Lines);
     if i = FromLine then Break;
   end;
 end;
@@ -3592,7 +3725,7 @@ end;
   both Find and Find-and-replace (user 2026-12-08: the two must be the same UI). } 
 procedure FindReplaceDialog; forward;
 
-{ F8 Find: a single-line selection preempts the remembered text, then the
+{ Ctrl+F Find: a single-line selection preempts the remembered text, then the
   modal dialog walks hits from the caret. }
 procedure DoFind;
 var loLine, loCol, hiLine, hiCol: Integer;
@@ -3610,8 +3743,8 @@ begin
   FindReplaceDialog;
 end;
 
-{ F8 Find-and-replace: same prefill as Find (a single-line selection preempts the
-  Find field, the Replace field keeps its remembered text); the same dialog. }
+{ Find and replace (R accelerator): same prefill as Find (a single-line selection
+  preempts the Find field, the Replace field keeps its remembered text); the same dialog. }
 procedure DoReplace;
 var loLine, loCol, hiLine, hiCol: Integer;
 begin
@@ -7861,24 +7994,98 @@ begin
   MarkAllDirty;
 end;
 
-{ F8 Find and replace: ONE dialog for both menu items (user 2026-12-08 -- Find and
+{ Find and replace: ONE dialog for both menu items (user 2026-12-08 -- Find and
   Find-and-replace must be the same UI, modern-editor style). Find: and Replace:
-  fields plus [Find] [Replace] [All] [Close]. Enter runs the focused button's action;
-  on either field it runs Find. A hit selects and scrolls it, and the box stays open,
-  EDIT-style. Tab walks Find -> Replace -> Find -> Replace -> All -> Close. }
+  fields as the browser's inverted bars (no in-field caret, same as File Name),
+  [ ] Match whole word / [ ] Case sensitive checkboxes, and [Prev] [Find] [Replace] [All] [Close].
+  Enter runs the focused stop; on a field it runs Find. A hit selects and scrolls it, and the box stays open, EDIT-style. The hint row carries the match count. Tab walks the nine stops in a ring. }
 procedure FindReplaceDialog;
 const
-  BOX_L = 15; BOX_R = 65; BOX_T = 10; BOX_B = 15;
-  LBL_C = 18; FIND_C = 24; REPL_C = 27;
-  BTN_FIND_C = 18; BTN_REPL_C = 28; BTN_ALL_C = 41; BTN_CLOSE_C = 50;
-  FOC_FIND = 0; FOC_REPL = 1; FOC_BTN_FIND = 2; FOC_BTN_REPL = 3;
-  FOC_BTN_ALL = 4; FOC_BTN_CLOSE = 5;
+  BOX_L = 15; BOX_R = 65; BOX_T = 9; BOX_B = 16;
+  LBL_C = 18;
+  FIND_BAR_L = 24; FIND_BAR_R = FIND_BAR_L + FIND_FIELD_MAX + 1;
+  REPL_BAR_L = 28; REPL_BAR_R = REPL_BAR_L + FIND_FIELD_MAX + 1;
+  CHK_C = 20;
+  BTN_PREV_C = 17; BTN_FIND_C = 26; BTN_REPL_C = 35; BTN_ALL_C = 47;
+  BTN_CLOSE_C = 55;
+  FOC_FIND = 0; FOC_REPL = 1; FOC_CHK_WW = 2; FOC_CHK_CS = 3;
+  FOC_BTN_PREV = 4; FOC_BTN_FIND = 5; FOC_BTN_REPL = 6;
+  FOC_BTN_ALL = 7; FOC_BTN_CLOSE = 8;
 var
   focus: Byte;
-  done: Boolean;
+  done, found: Boolean;
   hint: string;
   s: string;
   hl, hc: Integer;
+
+  { The total with the current flags, on the hint row. O(document) per call --
+    fine for a deliberate action, never per keystroke: typing clears the hint. }
+  procedure CountMatches;
+  var line, col, total: Integer;
+  begin
+    if FindText = '' then
+    begin
+      hint := '';
+      Exit;
+    end;
+    total := 0;
+    for line := 0 to High(Lines) do
+    begin
+      col := 1;
+      while True do
+      begin
+        col := FindPos(FindText, Lines[line], col);
+        if col = 0 then Break;
+        if (not FindWholeWord) or WholeWordAt(line, col, Length(FindText)) then
+          Inc(total);
+        col := col + 1;
+      end;
+    end;
+    if total = 0 then
+      hint := 'No matches'
+    else
+      hint := Int16ToStr(total) + ' matches found';
+  end;
+
+  procedure PrevStep;
+  begin
+    if FindText = '' then
+    begin
+      hint := 'Nothing to find';
+      Exit;
+    end;
+    { From the SELECTION start when one is active: the caret sits at the end of
+      the match Next just selected, and searching from there would re-land on
+      it. }
+    if SelOn then
+      found := FindPrev(FindText, SelLine, SelCol, hl, hc)
+    else
+      found := FindPrev(FindText, CurLine, CurCol, hl, hc);
+    if found then
+    begin
+      SelectSpan(hl, hc, hl, hc + Length(FindText));
+      UpdateScroll;
+      RenderAll;
+      CountMatches;
+    end
+    else
+      hint := 'No matches';
+  end;
+
+  { [x] + label: the check is G_CHECK, the app's established mark. The focused
+    stop inverts the three-cell box only -- the box is the control, the label
+    its caption (a 17-char inverse line would shout). }
+  procedure DrawCheck(c, r: Integer; checked: Boolean; const cap: string;
+    focused: Boolean);
+  var a: Byte;
+  begin
+    if focused then a := iDialog else a := aDialog;
+    PutCell(c, r, Ord('['), a);
+    if checked then PutCell(c + 1, r, G_CHECK, a)
+    else PutCell(c + 1, r, Ord(' '), a);
+    PutCell(c + 2, r, Ord(']'), a);
+    PutStr(c + 4, r, cap, a);
+  end;
 
   procedure FindStep;
   begin
@@ -7894,10 +8101,10 @@ var
       { the selection is painted by the text pass, which the dialog's own
         paint never runs: one full render, then the loop repaints the box }
       RenderAll;
-      hint := '';
+      CountMatches;
     end
     else
-      hint := 'Not found';
+      hint := 'No matches';
   end;
 
   procedure ReplaceNextStep;
@@ -7909,7 +8116,7 @@ var
     end;
     if not FindNext(FindText, CurLine, CurCol, hl, hc) then
     begin
-      hint := 'Not found';
+      hint := 'No matches';
       Exit;
     end;
     { the match is selected; EditSelection replaces it as one tape patch,
@@ -7919,7 +8126,7 @@ var
     begin
       UpdateScroll;
       RenderAll;
-      hint := '';
+      CountMatches;
     end
     else
       hint := 'Replace failed';
@@ -7942,8 +8149,13 @@ var
     begin
       while True do
       begin
-        hc := PosCI(FindText, Lines[line], col + 1) - 1;
+        hc := FindPos(FindText, Lines[line], col + 1) - 1;
         if hc < 0 then Break;
+        if FindWholeWord and not WholeWordAt(line, hc + 1, Length(FindText)) then
+        begin
+          col := hc;   { skip this hit: resume just past its start }
+          Continue;
+        end;
         SelectSpan(line, hc, line, hc + Length(FindText));
         if not EditSelection(ReplaceText) then
         begin
@@ -7961,7 +8173,7 @@ var
     hint := Int16ToStr(count) + ' replaced';
   end;
 
-  { Tab / Shift+Tab / Left / Right walk the six stops in a ring. focus is a Byte
+  { Tab / Shift+Tab / Left / Right walk the nine stops in a ring. focus is a Byte
     (unsigned), so the wrap is done explicitly -- Dec(0) would underflow to 255, not
     -1, and a "focus < FOC_FIND" test would be always-false. } 
   procedure StepFocus(fwd: Boolean);
@@ -7977,18 +8189,24 @@ begin
   done := False;
   hint := '';
   MousePressTick := -1000;   { a click from before the box opened is not half a pair }
+  CountMatches;   { the remembered text + flags: the total shows at once }
   repeat
     FillRect(BOX_L, BOX_T, BOX_R, BOX_B, 32, aDialog);
     DrawBox(BOX_L, BOX_T, BOX_R, BOX_B, aDialog);
-    PutStr(LBL_C, 11, 'Find:', aDialog);
-    PutStr(FIND_C, 11, FindText, aDialog);
-    PutStr(LBL_C, 12, 'Replace:', aDialog);
-    PutStr(REPL_C, 12, ReplaceText, aDialog);
-    if hint <> '' then PutStr(LBL_C, 13, hint, aDialog);
-    DrawButton(BTN_FIND_C, 14, 'Find', focus = FOC_BTN_FIND);
-    DrawButton(BTN_REPL_C, 14, 'Replace', focus = FOC_BTN_REPL);
-    DrawButton(BTN_ALL_C, 14, 'All', focus = FOC_BTN_ALL);
-    DrawButton(BTN_CLOSE_C, 14, 'Close', focus = FOC_BTN_CLOSE);
+    PutStr(LBL_C, 10, 'Find:', aDialog);
+    FillRect(FIND_BAR_L, 10, FIND_BAR_R, 10, 32, iDialog);
+    PutStr(FIND_BAR_L + 1, 10, FindText, iDialog);
+    PutStr(LBL_C, 11, 'Replace:', aDialog);
+    FillRect(REPL_BAR_L, 11, REPL_BAR_R, 11, 32, iDialog);
+    PutStr(REPL_BAR_L + 1, 11, ReplaceText, iDialog);
+    DrawCheck(CHK_C, 12, FindWholeWord, 'Match whole word', focus = FOC_CHK_WW);
+    DrawCheck(CHK_C, 13, FindCaseSensitive, 'Case sensitive', focus = FOC_CHK_CS);
+    if hint <> '' then PutStr(LBL_C, 14, hint, aDialog);
+    DrawButton(BTN_PREV_C, 15, 'Prev', focus = FOC_BTN_PREV);
+    DrawButton(BTN_FIND_C, 15, 'Find', focus = FOC_BTN_FIND);
+    DrawButton(BTN_REPL_C, 15, 'Replace', focus = FOC_BTN_REPL);
+    DrawButton(BTN_ALL_C, 15, 'All', focus = FOC_BTN_ALL);
+    DrawButton(BTN_CLOSE_C, 15, 'Close', focus = FOC_BTN_CLOSE);
     FlushVideo;
     NextKey;
     { A mouse record IS an extended key (KeyCh=#0), so it is tested first; the
@@ -7999,9 +8217,14 @@ begin
       if MouseEvt = ME_WHEEL then MouseWheelAcc := 0
       else if MouseEvt = ME_PRESS then
       begin
-        if MouseRow = 14 then
+        if MouseRow = 15 then
         begin
-          if ButtonHit(BTN_FIND_C, 'Find') then
+          if ButtonHit(BTN_PREV_C, 'Prev') then
+          begin
+            focus := FOC_BTN_PREV;
+            PrevStep;
+          end
+          else if ButtonHit(BTN_FIND_C, 'Find') then
           begin
             focus := FOC_BTN_FIND;
             FindStep;
@@ -8018,12 +8241,26 @@ begin
           end
           else if ButtonHit(BTN_CLOSE_C, 'Close') then done := True;
         end
-        else if (MouseRow = 11) and (MouseCol >= FIND_C) and
-               (MouseCol <= FIND_C + FIND_FIELD_MAX - 1) then
+        else if (MouseRow = 10) and (MouseCol >= FIND_BAR_L) and
+               (MouseCol <= FIND_BAR_R) then
           focus := FOC_FIND
-        else if (MouseRow = 12) and (MouseCol >= REPL_C) and
-               (MouseCol <= REPL_C + FIND_FIELD_MAX - 1) then
-          focus := FOC_REPL;
+        else if (MouseRow = 11) and (MouseCol >= REPL_BAR_L) and
+               (MouseCol <= REPL_BAR_R) then
+          focus := FOC_REPL
+        else if (MouseRow = 12) and (MouseCol >= CHK_C) and
+               (MouseCol <= CHK_C + 21) then
+        begin
+          focus := FOC_CHK_WW;
+          FindWholeWord := not FindWholeWord;
+          CountMatches;
+        end
+        else if (MouseRow = 13) and (MouseCol >= CHK_C) and
+               (MouseCol <= CHK_C + 19) then
+        begin
+          focus := FOC_CHK_CS;
+          FindCaseSensitive := not FindCaseSensitive;
+          CountMatches;
+        end;
       end;
     end
     else if IsExtKey then
@@ -8036,20 +8273,37 @@ begin
     case KeyCh of
       #$1B: done := True;
       #8:  if (focus = FOC_FIND) and (Length(FindText) > 0) then
-             SetLength(FindText, Length(FindText) - 1)
+             begin
+               SetLength(FindText, Length(FindText) - 1);
+               hint := '';   { the count is stale until the next action }
+             end
            else if (focus = FOC_REPL) and (Length(ReplaceText) > 0) then
              SetLength(ReplaceText, Length(ReplaceText) - 1);
       #9:  if (KeyFlags and $03) <> 0 then StepFocus(False) else StepFocus(True);
+      #$20: if focus = FOC_CHK_WW then
+             begin FindWholeWord := not FindWholeWord; CountMatches; end
+           else if focus = FOC_CHK_CS then
+             begin FindCaseSensitive := not FindCaseSensitive; CountMatches; end;
       #13: if focus = FOC_BTN_CLOSE then done := True
            else if focus = FOC_BTN_ALL then ReplaceAllStep
            else if focus = FOC_BTN_REPL then ReplaceNextStep
-           else FindStep;   { on a field or the Find button: find the next hit }
+           else if focus = FOC_BTN_PREV then PrevStep
+           else if focus = FOC_BTN_FIND then FindStep
+           else if focus = FOC_CHK_WW then
+             begin FindWholeWord := not FindWholeWord; CountMatches; end
+           else if focus = FOC_CHK_CS then
+             begin FindCaseSensitive := not FindCaseSensitive; CountMatches; end
+           else FindStep;   { on a field: find the next hit }
     else
       if (focus = FOC_FIND) and not AltHeld and (KeyCh >= #32) and (KeyCh <= #126) then
       begin
         if KeyCh < #128 then s := KeyCh
         else s := OemToUtf8(Ord(KeyCh));
-        if Length(FindText) < FIND_FIELD_MAX then FindText := FindText + s;
+        if Length(FindText) < FIND_FIELD_MAX then
+        begin
+          FindText := FindText + s;
+          hint := '';   { the count is stale until the next action }
+        end;
       end
       else if (focus = FOC_REPL) and not AltHeld and (KeyCh >= #32) and (KeyCh <= #126) then
       begin
