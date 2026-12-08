@@ -20,7 +20,7 @@ uses Dos, cmark, cmarkutil, undotape;
 
 const
   { APP_BUILD moves only on a deploy (rules.md), never for a test build. }
-  APP_VERSION = 'v0.1.0';
+  APP_VERSION = 'v0.8.0a';
   APP_BUILD   = 33;
 
   COLS    = 80;
@@ -262,6 +262,7 @@ var
 
   InHelp:  Boolean;
   InAbout: Boolean;
+  InWelcome: Boolean;  { the first-open intro box (name + version + "press ESC") }
 
   LineDirty:   array of Boolean;  { parallel to Lines: row must be rebuilt }
   { LineDirty is sized to Lines, so it cannot reach viewport rows BELOW the last
@@ -6955,7 +6956,7 @@ const
     'Time to Mark It!',
     '',                          { version line, filled below from constants }
     '',
-    '2026 Andrew Cunningham',
+    'Andrew Cunningham, 2026',
     '',
     'Vibe-coded locally with open-weight',
     'Apache 2.0 models on Apple Silicon Macs');
@@ -6977,6 +6978,27 @@ begin
   vs := vs + '  [' + VideoKindName + ']';
   PutStr(12 + (57 - Length(vs)) div 2, 11, vs, aDialog);
   PutStr(32, 18, '< Press any key >', iDialog);
+end;
+
+{ The first-open intro box (user 2026-12-08), modelled on MS Edit's welcome dialog:
+  the name, the version, and a "press ESC" hint. Centred on the live ScreenRows so it
+  sits mid-screen at 25/43/50 alike. A little box, not the full About. }
+procedure DrawWelcome;
+var BT: Integer;
+  vs: string;
+const
+  NAME = 'Time to Mark It!';
+  HINT = '< Press ESC to continue >';
+begin
+  BT := (ScreenRows - 7) div 2 + 1;
+  FillRect(12, BT, 68, BT + 6, 32, aDialog);
+  DrawBox(12, BT, 68, BT + 6, aDialog);
+  PutStr(12 + (57 - Length(NAME)) div 2, BT + 1, NAME, aDialog);
+  vs := APP_VERSION + ' build ';
+  vs := vs + Int16ToStr(APP_BUILD);
+  vs := vs + '  [' + VideoKindName + ']';
+  PutStr(12 + (57 - Length(vs)) div 2, BT + 3, vs, aDialog);
+  PutStr(12 + (57 - Length(HINT)) div 2, BT + 5, HINT, iDialog);
 end;
 
 { ---- mouse over the modal layers ------------------------------------------------
@@ -7089,7 +7111,7 @@ var
 begin
   { overlays and menu popdowns paint over text rows: when they open or
     close, every visible row must be rebuilt afterwards }
-  Overlay := InBrowser or InHelp or InAbout;
+  Overlay := InBrowser or InHelp or InAbout or InWelcome;
   { A popdown that MOVES (MenuSel) or gains a flyout (SubOpen) vacates text rows without
     InMenu changing, so walking the bar ghosted every menu passed: dirty on the footprint. }
   if (Overlay <> PrevOverlay) or (InMenu <> PrevInMenu) or
@@ -7153,6 +7175,8 @@ begin
     DrawHelp;
   if InAbout then
     DrawAbout;
+  if InWelcome then
+    DrawWelcome;
   if PerfOn and PerfPhases then t3 := PitTicks;
   { DoFlush=False defers this to the caller: the Display dialog repaints its box
     after RenderAll and flushes once, so the box is in the same full-screen write
@@ -8399,6 +8423,14 @@ begin
   InAbout := False;
 end;
 
+{ The intro box closes on ESC only (the hint says so, and MS Edit's welcome box is
+  ESC-dismissed): a stray letter must not both clear the box and type into the doc. }
+procedure HandleWelcomeKey;
+begin
+  if (not IsExtKey) and (KeyCh = #$1B) then
+    InWelcome := False;
+end;
+
 { The aftermath of the browser closing WITH a result. One procedure because a click can
   close the box as well as Enter, and a mouse must never take a different route from the
   keyboard. Call it only once InBrowser is already False. }
@@ -8511,6 +8543,8 @@ begin
     RenderAll;
     if ParamBench then RunBench;  { /B only: takes ~a minute on an 8088 }
   end;
+  InWelcome := True;   { the first-open intro box; ESC dismisses it }
+  RenderAll;           { paint it now: the main loop's first frame waits on NextKey }
   repeat
     NextKey;
     if KeyScan = KEY_MOUSE then
@@ -8523,8 +8557,10 @@ begin
       MouseEvt := ME_NONE;
       if MouseWasBrowser and not InBrowser then ApplyBrowserResult;
     end
-    { Help/About ahead of the browser: they can open on top of it, and the topmost
-      layer is the one that must take the key. Nothing else sets both flags. }
+    { Welcome/Help/About ahead of the browser: they can open on top of it, and the
+      topmost layer is the one that must take the key. Nothing else sets both flags. }
+    else if InWelcome then
+      HandleWelcomeKey
     else if InHelp or InAbout then
       HandleDialogKey
     else if InBrowser then
