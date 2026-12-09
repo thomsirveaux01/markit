@@ -114,9 +114,8 @@ type
     Attr: Byte;
   end;
 
-  { Measured adapter taxonomy -- see DetectVideoKind for what is measured and
-    what is still provisional. Replaces nothing yet: IsMono still picks the
-    buffer. This is the key the theming engine will select a theme with. }
+  { Measured adapter class (DetectVideoKind). Theming keys on it (TTheme.onKinds);
+    IsMono separately picks the video buffer. }
   TVideoKind = (vkMono, vkCga, vkEga, vkVga);
   { The adapter classes a theme may be shown on. A SET rather than a boolean or a
     table split, because the shipped rows are not one mono set plus one colour
@@ -210,9 +209,9 @@ var
     rows), far past the 16-bit Integer. }
   VScroll: LongInt;
   HScroll: Integer;   { inert (0) while wrap is on }
-  WrapOn: Boolean = True;   { F1: display-only soft wrap. Phase 4 adds the Options
-                               toggle; wrap-off must reproduce the pre-wrap screen
-                               exactly, which is why the legacy paint path is kept. }
+  WrapOn: Boolean = True;   { F1: display-only soft wrap (Options > Display toggle);
+                               wrap-off must reproduce the pre-wrap screen exactly,
+                               which is why the legacy paint path is kept. }
   { F1 row map, HEAP-ONLY (never DGROUP): worst case 2 B x 32,767 lines = 64 KB plus
     the coarse table, against ~25.8 KB DGROUP headroom. RowCnt[i] = display rows line
     i occupies; RowChunk[c] = display row where line c*RM_CHUNK starts. Maintained by
@@ -543,11 +542,11 @@ end;
 function MonoAdapter: Boolean;
 var reg: Registers;
 begin
-  { INT 11h video mode is AH bits 5+4 ($30 mono 80x25, $20/$10 color) - AL's
-    matching bits are the printer count. Often zero, so a tie-breaker only. }
+  { INT 11h initial video mode is word bits 5+4 = AL and $30 ($30 mono 80x25,
+    $10/$20 colour) -- AH and $30 is the game-port/unused bits, not the mode. }
   FillChar(reg, SizeOf(reg), 0);
   Intr($11, reg);
-  Result := (reg.AH and $30) = $30;
+  Result := (reg.AL and $30) = $30;
 end;
 
 { INT 10h AH=12h, **BL=10h** = "Return EGA information" (EGA and later). The
@@ -707,20 +706,10 @@ begin
   ChromeStaticOk := False;  { ...and every chrome layer must be redrawn }
 end;
 
-function EgaPlusAdapter: Boolean;
-var reg: Registers;
-begin
-  { INT 11h AH bit 3 (word bit 11) is set only for EGA/MCGA/VGA; CGA-class and
-    MDA/Hercules test false. AL bit 3 is a printer count - a false EGA there. }
-  FillChar(reg, SizeOf(reg), 0);
-  Intr($11, reg);
-  Result := (reg.AH and $08) <> 0;
-end;
-
-{ ---- adapter taxonomy: three discriminators that actually work on target ----
+{ ---- adapter taxonomy: the discriminators that actually work on target ----
   (per-machine table: docs/harness-86box.md). INT 11h discriminates NOTHING on
-  these four machines -- AH=$44 on all of them -- so EgaPlusAdapter and
-  MonoAdapter are kept only as the last-resort tie-breaker below. }
+  these four machines -- AH=$44 on all of them -- so MonoAdapter is kept only
+  as the last-resort tie-breaker below. }
 
 { BDA 0040:0063 = CRTC control-port address of the adapter the BIOS drives TEXT
   to: $3B4 mono, $3D4 colour. It reports the ATTACHED DISPLAY, which is what
@@ -1288,9 +1277,9 @@ begin
     neither known port. There the EGA call's BH video-state byte is the one
     remaining display signal (0 colour /3Dx/, 1 mono /3Bx/), so it leads; the live
     CRTC probes follow them because XT-class BIOSes misreport the equipment word
-    (86Box genxt/CGA returns AX=$006D): only $3DA proves CGA. EgaPlusAdapter is
-    display-blind and stays a last resort, as is treating an EGA-or-later BIOS
-    that gave no state answer as colour -- the overwhelmingly common case. }
+    (86Box genxt/CGA returns AX=$006D): only $3DA proves CGA. The last resort is
+    the equipment word's own video-mode bits (MonoAdapter); an EGA-or-later BIOS
+    that gave no state answer reads as colour -- the overwhelmingly common case. }
   case BdaCrtcPort of
     $3B4: useColor := False;
     $3D4: useColor := True;
@@ -1300,8 +1289,6 @@ begin
     else if CgaPortPresent then
       useColor := True
     else if MdaPortPresent then
-      useColor := False
-    else if EgaPlusAdapter then
       useColor := False
     else
       useColor := not MonoAdapter;
@@ -1714,7 +1701,9 @@ begin
 end;
 
 { Every BIOS data area read goes through an explicit far pointer from Ptr(), never the
-  Mem[]/MemW[]/MemL[] intrinsics. (The idle `q=1` telemetry was the 001E/001C offset error.) }
+  Mem[]/MemW[]/MemL[] intrinsics -- except BdaCrtcPort (either idiom is correct there,
+  see its note) and the /P A-B control pairs below, which deliberately use Mem[] to be
+  compared against Ptr()^. (The idle `q=1` telemetry was the 001E/001C offset error.) }
 
 { The ring pair is 0040:1A (tail) and 0040:1C (head); equal = empty. NOT 001E/001C - 001E is not
   the tail, so comparing it left KeyQueued permanently true and NextKey never waited. }
@@ -1921,7 +1910,8 @@ begin
   else Result := 1;  { stray continuation/invalid byte: treat as one byte }
 end;
 
-{ Decode the UTF-8 sequence starting at 1-based position i of s. }
+{ Decode the UTF-8 sequence at 1-based i of s. A 4-byte sequence is the astral
+  plane (>= U+10000), past a Word's range, so it decodes to '?' like the rest. }
 function Utf8CpAt(const s: string; i: Integer): Word;
 var n, k: Integer; b: Byte;
 begin
@@ -1929,10 +1919,10 @@ begin
   if b < $80 then begin Result := b; Exit; end;
   n := Utf8CharLen(b);
   if n = 1 then begin Result := Ord('?'); Exit; end;
+  if n = 4 then begin Result := Ord('?'); Exit; end;   { astral plane: > $FFFF }
   case n of
     2: Result := Word(b and $1F);
-    3: Result := Word(b and $0F);
-  else Result := Word(b and $07);
+  else Result := Word(b and $0F);   { n = 3 }
   end;
   for k := 1 to n-1 do
     if (i+k <= Length(s)) and IsCont(Ord(s[i+k])) then
@@ -6965,7 +6955,8 @@ end;
 { Horizontal bar, same shape. The step is one BYTE, the unit HScroll and the thumb map
   both use, so a TAB scrolls its whole width: coarse, but never out of step with the thumb. }
 procedure HandleMouseHBar;
-var visW, trackW, total, slot: Integer;
+var visW, trackW, slot: Integer;
+  total: LongInt;   { MaxLineLen: a long line }
 begin
   if MouseCol = 2 then begin SetHByte(HScroll - 1); Exit; end;
   if MouseCol = FRAME_RCOL then begin SetHByte(HScroll + 1); Exit; end;
@@ -6977,7 +6968,8 @@ begin
   visW := EDIT_RIGHT - EDIT_LEFT + 1;
   total := MaxLineLen;
   if total <= visW then begin SetHByte(0); Exit; end;
-  SetHByte(slot * (total - visW) div (trackW - 1));
+  { LongInt: slot x (total - visW) overflows 16-bit on a long line (the v-bar's fix) }
+  SetHByte(LongInt(slot) * (total - visW) div (trackW - 1));
 end;
 
 { The chrome's answer to an event. True = consumed, keep it from the text area. }
@@ -8111,8 +8103,9 @@ end;
 { Find and replace: ONE dialog for both menu items (user 2026-12-08 -- Find and
   Find-and-replace must be the same UI, modern-editor style). Find: and Replace:
   fields as the browser's inverted bars, aligned and split by a blank row (user
-  2026-12-08); the hardware cursor IS the in-field caret, parked at the end of
-  the focused field's text (append-only, so the end is the insertion point).
+  2026-12-08); the hardware cursor IS the in-field caret (Left/Right move it,
+  caret-aware typing/Backspace, character-aware for multi-byte UTF-8, like the
+  browser's name field).
   [ ] Match whole word / [ ] Case sensitive checkboxes. Buttons on two rows
   (user): Find/Prev/Next, then Replace/All/Close. Enter runs the focused stop;
   on a field it runs Find. A hit selects and scrolls it, and the box stays open,
@@ -8139,6 +8132,40 @@ var
   hint: string;
   s: string;
   hl, hc: Integer;
+  FindCaret, ReplCaret: Integer;   { byte offset at a char boundary, 0..Length }
+
+  { Move the field caret one CHARACTER (dir = right). The caret is a byte count at a
+    character boundary, so a move snaps to the neighbouring character start -- a
+    multi-byte UTF-8 sequence moves as one, never split. }
+  procedure MoveFieldCaret(var txt: string; var caret: Integer; dir: Boolean);
+  begin
+    { begin/end on the dir branch: without it the else binds to the INNER if
+      (dangling else), so a left move (dir=False) would do nothing. }
+    if dir then
+    begin
+      if caret < Length(txt) then
+        Inc(caret, Utf8CharLen(Ord(txt[caret + 1])));
+    end
+    else
+    begin
+      if caret > 0 then
+      begin
+        while (caret > 1) and IsCont(Ord(txt[caret])) do Dec(caret);
+        Dec(caret);
+      end;
+    end;
+  end;
+
+  { Delete the character before the caret -- a whole UTF-8 sequence, not one byte. }
+  procedure DeleteFieldCaretChar(var txt: string; var caret: Integer);
+  var q: Integer;
+  begin
+    if caret = 0 then Exit;
+    q := caret;
+    while (q > 1) and IsCont(Ord(txt[q])) do Dec(q);
+    Delete(txt, q, caret - q + 1);
+    caret := q - 1;
+  end;
 
   { The total with the current flags, on the hint row. O(document) per call --
     fine for a deliberate action, never per keystroke: typing clears the hint. }
@@ -8337,6 +8364,8 @@ begin
   focus := FOC_FIND;
   done := False;
   hint := '';
+  FindCaret := Length(FindText);   { caret opens at the end, like the browser's name field }
+  ReplCaret := Length(ReplaceText);
   MousePressTick := -1000;   { a click from before the box opened is not half a pair }
   CountMatches;   { the remembered text + flags: the total shows at once }
   repeat
@@ -8358,13 +8387,13 @@ begin
     DrawButton(BTN_ALL_C, ROW_BTN2, 'All', focus = FOC_BTN_ALL);
     DrawButton(BTN_CLOSE_C, ROW_BTN2, 'Close', focus = FOC_BTN_CLOSE);
     FlushVideo;
-    { The hardware cursor IS the in-field caret: the fields are append-only, so
-      the insertion point is always the end of the text. Off a field it goes to
-      the status row, the dialog convention (RenderAll does the same). }
+    { The hardware cursor IS the in-field caret, at the caret offset (Left/Right
+      move it). Off a field it goes to the status row, the dialog convention
+      (RenderAll does the same). }
     if focus = FOC_FIND then
-      SetCursor(BAR_L + 1 + Length(FindText), ROW_FIND)
+      SetCursor(BAR_L + 1 + FindCaret, ROW_FIND)
     else if focus = FOC_REPL then
-      SetCursor(BAR_L + 1 + Length(ReplaceText), ROW_REPL)
+      SetCursor(BAR_L + 1 + ReplCaret, ROW_REPL)
     else
       SetCursor(1, STATUS_ROW);
     NextKey;
@@ -8432,32 +8461,44 @@ begin
     end
     else if IsExtKey then
     begin
-      if KeyScan = $4B then StepFocus(False)
-      else if KeyScan = $4D then StepFocus(True)
+      { On a field, Left/Right move the caret (Tab/Shift+Tab move focus); off a
+        field they walk the stops, as before. }
+      if KeyScan = $4B then
+        if focus = FOC_FIND then MoveFieldCaret(FindText, FindCaret, False)
+        else if focus = FOC_REPL then MoveFieldCaret(ReplaceText, ReplCaret, False)
+        else StepFocus(False)
+      else if KeyScan = $4D then
+        if focus = FOC_FIND then MoveFieldCaret(FindText, FindCaret, True)
+        else if focus = FOC_REPL then MoveFieldCaret(ReplaceText, ReplCaret, True)
+        else StepFocus(True)
       else if KeyScan = $0F then StepFocus(False);   { Shift+Tab: extended, scan $0F }
     end
     else
     case KeyCh of
       #$1B: done := True;
-      #8:  if (focus = FOC_FIND) and (Length(FindText) > 0) then
+      #8:  if focus = FOC_FIND then
              begin
-               SetLength(FindText, Length(FindText) - 1);
+               DeleteFieldCaretChar(FindText, FindCaret);
                hint := '';   { the count is stale until the next action }
              end
-           else if (focus = FOC_REPL) and (Length(ReplaceText) > 0) then
-             SetLength(ReplaceText, Length(ReplaceText) - 1);
+           else if focus = FOC_REPL then
+             DeleteFieldCaretChar(ReplaceText, ReplCaret);
       #9:  if (KeyFlags and $03) <> 0 then StepFocus(False) else StepFocus(True);
       { Space has its own case (the char-input else never sees #$20), so a
         focused field must take it here or it could never hold a space. }
       #$20: if focus = FOC_FIND then
              if (not AltHeld) and (Length(FindText) < FIND_FIELD_MAX) then
              begin
-               FindText := FindText + ' ';
+               Insert(' ', FindText, FindCaret + 1);
+               Inc(FindCaret);
                hint := '';   { the count is stale until the next action }
              end
            else if focus = FOC_REPL then
              if (not AltHeld) and (Length(ReplaceText) < FIND_FIELD_MAX) then
-               ReplaceText := ReplaceText + ' '
+             begin
+               Insert(' ', ReplaceText, ReplCaret + 1);
+               Inc(ReplCaret);
+             end
            else if focus = FOC_CHK_WW then
              begin FindWholeWord := not FindWholeWord; CountMatches; end
            else if focus = FOC_CHK_CS then
@@ -8480,7 +8521,8 @@ begin
         else s := OemToUtf8(Ord(KeyCh));
         if Length(FindText) < FIND_FIELD_MAX then
         begin
-          FindText := FindText + s;
+          Insert(s, FindText, FindCaret + 1);
+          Inc(FindCaret, Length(s));
           hint := '';   { the count is stale until the next action }
         end;
       end
@@ -8488,7 +8530,11 @@ begin
       begin
         if KeyCh < #128 then s := KeyCh
         else s := OemToUtf8(Ord(KeyCh));
-        if Length(ReplaceText) < FIND_FIELD_MAX then ReplaceText := ReplaceText + s;
+        if Length(ReplaceText) < FIND_FIELD_MAX then
+        begin
+          Insert(s, ReplaceText, ReplCaret + 1);
+          Inc(ReplCaret, Length(s));
+        end;
       end;
     end;
   until done;
