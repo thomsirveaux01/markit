@@ -2050,9 +2050,8 @@ begin
     end;
 
     { Link reference definition: only at a container's top level, it cannot
-      interrupt an open paragraph, and it may span multiple lines. }
-    { a link reference definition may be indented up to 3 spaces; 4+ spaces
-      makes it an indented code block, so guard on the indentation } 
+      interrupt an open paragraph, and it may span multiple lines -- but only up
+      to 3 spaces of indent; 4+ makes it an indented code block. }
     if (k = last) and (IsContainer(FCurrent) or (FCurrent = doc)) and
        (IndentFrom(s, sc) < 4) then
     begin

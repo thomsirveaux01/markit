@@ -6,12 +6,10 @@ program markit;
   renderer, EDIT-style chrome, HTML export via unit cmark. ASCII source; CP437 glyphs are #$xx. }
 {$mode objfpc}{$H+}
 { HUGECODE: the i8086 linker caps ONE pascal module's code at 64 KB even in the
-  LARGE model (fpc-dos skill, FPCWIKI DOS). This program is over that, so each
-  procedure gets its own segment instead. Cost: every intra-unit call takes a
-  segment switch. Measured 2026-12-04 in the container (`/P /B`, normalised by the
-  CPU baseline): NO measurable regression -- per-keystroke render sits at the ~0.1 ms
-  container floor with and without it. The 8088-floor number is confirmed in the VM
-  block before 0.9. }
+  LARGE model (fpc-dos skill, FPCWIKI DOS); this program is over that, so each
+  procedure gets its own segment. Cost: a segment switch on every intra-unit call.
+  Measured (`/P /B`, normalised by the CPU baseline): no measurable regression --
+  per-keystroke render sits at the ~0.1 ms container floor either way. }
 {$HUGECODE on}
 
 uses Dos, cmark, cmarkutil, undotape;
@@ -28,12 +26,10 @@ const
   CELLS   = COLS * MAXROWS;
   ROWVALS: array[0..2] of Byte = (25, 43, 50);  { F7: the row choices, index 0..2 }
 
-  { EDIT frame, measured off MS-DOS EDIT 6.22 by reading its screen cells rather than
-    eyeballing a screenshot: 1 menu, 2 top border, 3..23 text, 24 h-scrollbar,
-    25 status. EDIT draws NO bottom border row and NO right border column -- the text
-    runs straight into the scrollbar, and that is what buys the extra row and column
-    (21 x 78 where the bordered frame fitted 20 x 77). The right vertical appears only
-    when the scrollbars are switched off, a future Options setting.
+  { EDIT frame, measured off MS-DOS EDIT 6.22's screen cells: 1 menu, 2 top border,
+    3..23 text, 24 h-scrollbar, 25 status. EDIT draws NO bottom border row and NO
+    right border column -- the text runs straight into the scrollbar, which is what
+    buys the extra row and column (21 x 78 where the bordered frame fitted 20 x 77).
     F7: the three bottom rows are DERIVED from the live ScreenRows (25/43/50) by
     SetupLayout -- STATUS_ROW=ScreenRows, HSCROLL_ROW=ScreenRows-1,
     EDIT_BOTTOM=ScreenRows-2 -- so the text area grows with the mode; MENU_ROW,
@@ -58,22 +54,19 @@ const
 
   { Default CP437 cells per TAB stop: 8 = the EDIT/terminal convention, measured on
     EDIT.COM (a TAB at col 1 lands the caret on col 9). CommonMark 0.31.2 s2.2 measures
-    4 and CSS tab-size defaults to 8, so there is no single right answer -- which is why
-    the width is a run-time setting (TabStop, Options menu) and not a constant. The
+    4 and CSS defaults to 8, so the width is a run-time setting, not a constant. The
     pick list includes 6, so the maths is a modulo, never an AND against stop-1. }
   TAB_STOP_DEFAULT = 8;
 
   { F1 soft wrap: the row map's coarse index stores one prefix sum per this many
     lines, so a mid-document edit touches only the coarse entries from its own chunk
     on -- never a full prefix recompute (the Batch 6b failure mode). 16 keeps the
-    LineAt scan short and the coarse table small (2,048 entries x 4 B at the
-    32,767-line limit). }
+    LineAt scan short and the coarse table at 2,048 entries x 4 B. }
   RM_CHUNK = 16;
 
-  { Attribute bytes are never constants. Each is derived from a per-surface
-    ink pair by RefreshTheme (see TSurface), so a theme can colour the editor
-    body, the chrome, dialogs and the status bar independently. No derivation
-    ever sets bit 7, so no theme can make CGA/EGA/VGA blink. }
+  { Attribute bytes are never constants: RefreshTheme derives each from a per-surface
+    ink pair, so a theme colours body, chrome, dialogs and status bar independently.
+    No derivation ever sets bit 7, so no theme can make CGA/EGA/VGA blink. }
 
   { CP437 glyphs }
   G_NW  = $DA; G_NE = $BF; G_SE = $D9; G_SW = $C0;
@@ -81,8 +74,8 @@ const
   G_LT  = $C3; G_RT = $B4;
   G_BLK = $FF;
   { Scrollbar arrows: EDIT's THIN arrows, measured off its video RAM ($18 up, $19
-    down, $1A right, $1B left). The solid triangles $1E/$1F/$11/$10 were here first
-    and are still the submenu pointer below -- see G_PTR. }
+    down, $1A right, $1B left); the solid triangles $1E/$1F/$11/$10 are the submenu
+    pointer -- see G_PTR. }
   G_UP  = $18; G_DN = $19; G_LF = $1B; G_RR = $1A;
   { Submenu pointer in the Options flyout: the SOLID triangle, which is a different
     sign from a scrollbar arrow (it marks "this opens", not "scroll"). }
@@ -91,12 +84,11 @@ const
     ($18 is G_UP, a thin arrow). The mark is the screenshot's mark, per user. }
   G_CHECK = $FB;
   { Track = $B0 LIGHT SHADING (the sparse half-filled checkerboard), MEASURED off
-    EDIT.COM reading its video RAM, not guessed from a screenshot: EDIT's bar column
-    is $B0 with the bar's normal attr, and its thumb is a single SPACE carrying the
-    INVERTED attr -- so the thumb is a solid cell punched out of the dither, exactly
-    one row (or one column) wide, marking position rather than extent.
-    $B2 DARK SHADING was here first and is far too dense to read as a recessed track.
-    There is deliberately no G_THUMB glyph: the thumb is a SPACE + inverse attr. }
+    EDIT.COM's video RAM: its bar column is $B0 with the bar's normal attr, and its
+    thumb is a single SPACE carrying the INVERTED attr -- a solid cell punched out of
+    the dither, exactly one row (or one column) wide, marking position rather than
+    extent. $B2 DARK SHADING is far too dense to read as a recessed track, and there
+    is deliberately no G_THUMB glyph: the thumb is a SPACE + inverse attr. }
   G_TRACK = $B0;
 
   { Synthetic key records from NextKey itself: they must be values INT 16h can
@@ -123,9 +115,7 @@ type
     out today happen to nest (Dark everywhere, Blue colour-only), but the
     mechanism must not be what forces the next theme into a prefix. }
 
-  { A surface is a region a theme can colour independently. These four are the
-    ones that have to be separable: the document text, the chrome around it, the
-    dialogs, and the status bar. }
+  { A surface is a region a theme can colour independently. }
   TSurface = (sfBody, sfChrome, sfDialog, sfStatus);
 
   { fg and bg are attribute NIBBLES (bits 2-0 and 6-4), not whole bytes: bit 3 is
@@ -184,10 +174,9 @@ var
   FullRedraw: Boolean;  { True => next FlushVideo repaints every cell }
   ParamForceMono, ParamForceColor: Boolean;  { /M /C command-line overrides }
 
-  { The theme. SetDefaultTheme (and later the picker) writes Ink; RefreshTheme is
-    the ONLY writer of the derived bytes; the drawing code only reads them.
-    That split is what keeps a theme atomic instead of a dozen globals that can
-    drift apart. }
+  { The theme. SetDefaultTheme and the picker write Ink; RefreshTheme is the ONLY
+    writer of the derived bytes; the drawing code only reads them. That split keeps
+    a theme atomic instead of a dozen globals that can drift apart. }
   Ink: array[TSurface] of TInk;
   DimInk: TInk;
   aBody,   iBody,   bBody  : Byte;  { document text, its selection, its erase }
@@ -408,8 +397,6 @@ const
     ONLY test for one; navigation skips it, DrawPopdown paints G_H across the row
     instead of a label, and MenuIsEnabled reports False so ExecuteMenuItem no-ops.
     Adding one is table data: insert an '' entry and bump that menu's Count. }
-  { 55 items: Underline joins Format after Emphasis (user 2026-12-08), so Format
-    grows to 10 and Tools/Options/Help shift +1. Replace is 'Find and replace'. } 
   MenuTxt: array[0..54] of string =
     ('New', 'Open...', 'Save', 'Save As...', '', 'Export HTML...', '', 'Exit',
      'Undo', 'Redo', '', 'Cut', 'Copy', 'Paste', '',
@@ -483,9 +470,7 @@ const
      'About this program');
   { Accelerators (the MS-Edit highlighted letter) are scoped to their own menu, so a
     letter may repeat across menus (T is Cut/Task/Strikethrough/Tabs) -- only the menu
-    LETTERS are global. #0 = no accelerator; the label then draws with no highlighted
-    letter. Paragraph carries digit + letter accelerators (user, 2026-12-08): 1-6 for
-    H1-6, then I/D/P/Q/O/U/T/L/H. }
+    LETTERS are global. #0 = none. }
   MenuHot: array[0..54] of Char =
     ('N','O','S','A', #0,'E', #0,'X',
      'U','E', #0,'T','C','V', #0,'F','R', #0, 'L',
@@ -499,13 +484,9 @@ const
      'D','T','W', #0,'S',
      'H','A');
   { The control chord each item actually binds, for the key handler. #0 = none; the
-    popdown prints it right-aligned ("Ctrl+S" form). }
-  { Chords (2026-12-08): File N/O/E; Find F; Underline U (Replace drops its chord);
-    Clear Format \\(=$1C). The Paragraph digit chords (Ctrl+1-6 / Ctrl+0) were REMOVED
-    2026-12-08 -- they never fired on the user's VMs; the items keep their digit and
-    letter accelerators. Increase/Decrease Heading and List Indent/Outdent have no
-    chord: Ctrl+Plus collapses to $1D and Ctrl+[ is the Esc byte ($1B), both
-    unbindable. } 
+    popdown prints it right-aligned ("Ctrl+S" form). Increase/Decrease Heading and
+    List Indent/Outdent have no chord: Ctrl+Plus collapses to $1D and Ctrl+[ is the
+    Esc byte ($1B), both unbindable. }
   MenuChord: array[0..54] of Char =
     ('N','O','S',#0, #0,'E', #0,#0,
      'Z','Y', #0,'X','C','V', #0,'F',#0, #0,#0,
@@ -548,21 +529,18 @@ end;
 
 { INT 10h AH=12h, **BL=10h** = "Return EGA information" (EGA and later). The
   selector is BL, NOT AL: IBM "PS/2 and PC BIOS Interface Technical Reference"
-  p.2-32 and its Video Presence Test p.4-14, RBIL, and Dyck/Dyck/Kliewer 2nd ed
-  ("BL must be set to 10h to return the EGA information... if BL remains set to
-  10h, an EGA is not installed (if installed, the value will be between 0 and 3)").
-  Epson DBIOS states the trap outright: "subfunctions for function 12h are called
-  by (BL) register values, and not (AL) register values as in other functions".
-  Passing the selector in AL makes it an unknown subfunction, the BIOS leaves the
-  registers alone, and the test can only ever answer "no EGA" -- a false negative
-  that looks exactly like a working test. Returns BH = video state (00 colour
-  /3Dx/, 01 mono /3Bx/) and BL = installed memory (0..3). Require the POSITIVE
-  shape plus a moved BH sentinel: a BIOS that destroys registers on an unsupported
-  call could otherwise fake a change. **Never test AH after this call** -- the
-  Tseng ET4000 BIOS v8.00n destroys it [RBIL]. monoState carries BH, the only
-  display-class signal this call makes available.
-  Replaces EgaVgaRom ('IBM RUNTIME CONFIG' at F000:AA55): a system-BIOS string, so
-  never a card test, and measured FALSE on the EGA machine. }
+  p.2-32 and its Video Presence Test p.4-14, RBIL and Dyck/Dyck/Kliewer 2nd ed
+  all agree; Epson DBIOS puts it flatly -- "subfunctions for function 12h are
+  called by (BL) register values, and not (AL) register values as in other
+  functions". In AL the call is unknown, the BIOS leaves the registers alone, and
+  the test can only answer "no EGA": a false negative that looks exactly like a
+  working test. Returns BH = video state (00 colour /3Dx/, 01 mono /3Bx/) and
+  BL = installed memory (0..3). Require the POSITIVE shape plus a moved BH
+  sentinel: a BIOS that destroys registers on an unsupported call could otherwise
+  fake a change. **Never test AH after this call** -- the Tseng ET4000 BIOS
+  v8.00n destroys it [RBIL]. monoState carries BH, the only display-class signal
+  this call makes available. A system-BIOS string is never a card test:
+  'IBM RUNTIME CONFIG' at F000:AA55 measured FALSE on the EGA machine. }
 function EgaBiosPresent(out monoState: Boolean): Boolean;
 var reg: Registers;
 begin
@@ -713,13 +691,10 @@ end;
   mono-vs-colour actually means; a ROM signature does not tell you that, and
   this is also the field that resolves an MDA+CGA combo card correctly.
   Two BYTE reads through Mem[seg:ofs]: the colon form is the measured-good
-  absolute idiom and byte context leaves Mem[] no type to infer. NOT because a
-  typed pointer would be wrong here -- it is not. fpc-dos known-bad 5 once claimed
-  a typed pointer is NEAR in the LARGE model, and this comment repeated it; the
-  claim was disproved by disassembly on 2026-12-03 (a typed pointer is 4 bytes and
-  every form emits a FAR access through ES, byte-identical to Mem[seg:ofs]).
-  Either idiom is correct here; this one is kept for consistency with the other
-  BDA reads, not out of distrust of Ptr(). }
+  absolute idiom and byte context leaves Mem[] no type to infer. A typed pointer
+  is NOT wrong here -- every form emits a FAR access through ES, byte-identical
+  to Mem[seg:ofs] (fpc-dos known-bad 5 claimed otherwise; disproved by
+  disassembly). Mem[] is kept for consistency with the other BDA reads. }
 function BdaCrtcPort: Word;
 var lo, hi: Byte;
 begin
@@ -773,18 +748,17 @@ end;
 { Theme: the only place an attribute byte is ever produced.
   aX = normal text/fill on that surface.  iX = its inverse (selection, focused
   button, frame glyphs, armed menu caption).  bX = an invisible cell on it.
-  bBody replaces the old AT_BG constant and is DERIVED on purpose: a hard $00
-  left black holes wherever the background was not black.  It is derived PER
-  DISPLAY CLASS, not by one formula -- see the note in RefreshTheme. }
+  bBody is DERIVED, never a hard $00 -- a black constant left holes wherever the
+  background was not black -- and PER DISPLAY CLASS, not by one formula (see
+  RefreshTheme). }
 { The inverse of an ink pair: ink and field swap places.  The nibble moving
   INTO the field position has bit 7 masked off, because bit 7 of the attribute
   byte is BLINK on every adapter, never brightness (measured on the mono VM:
-  $F0 and $70 are pixel-identical apart from blinking, docs/harness-86box.md).  A theme is
-  therefore free to use a bright ink nibble for text -- Light's chrome is $0F --
-  without its inverse turning into a blinking $F0; the mask lands on $70, black
-  ink on a lit field, which is the highlight we want anyway.  This makes the
-  "nothing ever blinks" rule structural instead of table discipline.  No ink
-  nibble above $07 existed before Light, so no byte of any earlier theme moves. }
+  $F0 and $70 are pixel-identical apart from blinking, docs/harness-86box.md).
+  A theme is therefore free to use a bright ink nibble for text -- Light's chrome
+  is $0F -- without its inverse turning into a blinking $F0; the mask lands on
+  $70, black ink on a lit field, which is the highlight we want anyway.  That
+  makes the "nothing ever blinks" rule structural, not table discipline. }
 function InvOf(const k: TInk): Byte;
 begin
   Result := Byte(((k.fg and $07) shl 4) or k.bg);
@@ -882,16 +856,13 @@ const
   THEME_LIGHT = 2;
 
   TThemes: array[0..8] of TTheme = (
-    { Dark is today's screen: the all-adapters white-on-black decision, so its
-      values are exactly what the old per-adapter constants were on EVERY
-      adapter -- which is why the old mono and colour branches of
-      SetTextPalette held identical values and are gone. }
+    { Dark is the all-adapters white-on-black default: one value set that is
+      correct on every adapter. }
     (Name: 'Dark'; onKinds: [vkMono, vkCga, vkEga, vkVga];
      ink: ((fg:$07; bg:$00), (fg:$00; bg:$07), (fg:$00; bg:$07), (fg:$00; bg:$07));
      dim: (fg:$08; bg:$07); dimMono: (fg:$08; bg:$07)),
     { Blue: a blue page is not a mono theme -- on MDA a bg nibble of $01 is not
-      reverse video, so the whole screen would decode as ordinary
-      white-on-black and the theme would look broken rather than different. } 
+      reverse video, so it would decode as ordinary white-on-black. }
     (Name: 'Blue'; onKinds: [vkCga, vkEga, vkVga];
      ink: ((fg:$07; bg:$01), (fg:$00; bg:$07), (fg:$00; bg:$07), (fg:$00; bg:$03));
      dim: (fg:$08; bg:$07); dimMono: (fg:$08; bg:$07)),
@@ -920,7 +891,7 @@ const
     (Name: 'Light'; onKinds: [vkMono];
      ink: ((fg:$00; bg:$07), (fg:$07; bg:$00), (fg:$0F; bg:$00), (fg:$07; bg:$00));
      dim: (fg:$08; bg:$07); dimMono: (fg:$07; bg:$00)),
-    { The six colour-only themes below (user, 2026-12-03).
+    { The six colour-only themes below.
       All are [vkCga, vkEga, vkVga]: every one of them is a FIELD theme -- it says
       something by tinting the page -- and on MDA a bg nibble is only lit or dark,
       so each would decode as plain white-on-black and look broken rather than
@@ -1026,7 +997,7 @@ end;
   MarkAllDirty is what puts the new attributes INTO Shadow for the text rows
   (ChromeStaticOk covers the chrome layers). Without MarkAllDirty the document
   keeps its old colours and only the frame changes. }
-{ The theme a display gets before the user chooses one (user, 2026-12-03):
+{ The theme a display gets before the user chooses one:
   Blue on a colour display -- the one theme that actually spends the colour the
   hardware has instead of drawing a grey screen on a colour card -- and Dark on
   mono, the classic screen. Declared BEFORE ApplyTheme because ApplyTheme falls
@@ -1181,8 +1152,7 @@ procedure MouseResync; forward;
   350-scanline (its row count is the font's) and MDA/CGA are 25-only, so they
   skip it. The CRTC is left to the BIOS: it programs Vertical Total (0x12 +
   the 0x06 overflow bits) and Max Scan Line (0x06) on the mode set + font
-  change, so a hand write is redundant -- and the old `0x12 := rows-1` was a
-  mistake (0x12 is scanlines, not rows) that cut real-VGA 43 to ~37 rows.
+  change, so a hand write is redundant -- and 0x12 is SCANLINES, not rows.
   The cursor (CH=$06 CL=$07) is already 8-line-safe, so it is left alone. }
 procedure SetScreenRows(n: Byte);
 var want: Byte;
@@ -1256,11 +1226,9 @@ begin
   OrigMode := GetVideoMode;
   { The DISPLAY decides mono vs colour, not the card. BDA 40:63 names the
     adapter the BIOS drives TEXT to ($3B4 mono, $3D4 colour) and measured
-    correct on all four target machines. The old chain asked "is this
-    EGA-or-VGA?" and answered "then mono mode 7", which is display-blind: an
-    EGA or VGA nearly always has a colour monitor on it, and that preference
-    left the colour path unreachable on 2 of the 4 machines. /M and /C still
-    override everything.
+    correct on all four target machines: an EGA or VGA nearly always has a
+    colour monitor on it, so asking "is this EGA-or-VGA?" cannot answer the
+    question. /M and /C still override everything.
     The probe chain survives only as the fallback for a BIOS that leaves 40:63 at
     neither known port. There the EGA call's BH video-state byte is the one
     remaining display signal (0 colour /3Dx/, 1 mono /3Bx/), so it leads; the live
@@ -1671,7 +1639,7 @@ end;
 { Every BIOS data area read goes through an explicit far pointer from Ptr(), never the
   Mem[]/MemW[]/MemL[] intrinsics -- except BdaCrtcPort (either idiom is correct there,
   see its note) and the /P A-B control pairs below, which deliberately use Mem[] to be
-  compared against Ptr()^. (The idle `q=1` telemetry was the 001E/001C offset error.) }
+  compared against Ptr()^. }
 
 { The ring pair is 0040:1A (tail) and 0040:1C (head); equal = empty. NOT 001E/001C - 001E is not
   the tail, so comparing it left KeyQueued permanently true and NextKey never waited. }
@@ -1932,8 +1900,7 @@ begin
 end;
 
 { Screen cells used by the first `upto` bytes of s: one per character, except a
-  TAB, which advances to the next stop. The old version assumed one cell
-  per character and drew every TAB from another app as a circle. }
+  TAB, which advances to the next stop. }
 function VCols(const s: string; upto: Integer): Integer;
 var b: Integer;
 begin
@@ -2112,9 +2079,9 @@ end;
   a one-cell continuation indent in that one case, accepted (dropping the space
   would lose a visible byte). The join space is an ordinary break opportunity.
   RMLineChanged/RMSplit/RMJoin re-wrap the affected paragraph -- O(paragraph),
-  the cost the merged display buys over the old per-line map; a line's
-  blank-status flip falls back to a full RMRebuild (O(document)), which is also
-  what document replacement and multi-line patches use. }
+  the cost the merged display buys; a line's blank-status flip falls back to a
+  full RMRebuild (O(document)), which is also what document replacement and
+  multi-line patches use. }
 
 function RMWrapWidth: Integer;
 begin
@@ -5730,10 +5697,9 @@ end;
   (a direction) and Edit|Line Endings (the save settings). The kind drives the
   box geometry, the entry names and the commit, so a new flyout is one case
   per function.
-  ⚠ These are ITEM INDICES: Options is Display 0, Tabs 1 (Display was moved
-  above Tabs, user); Paragraph's List Indent is 15; Edit's Line Endings is 10.
-  Reordering a menu moves them -- same hazard as MenuIsEnabled and
-  ExecuteMenuItem. }
+  ⚠ These are ITEM INDICES: Options is Display 0, Tabs 1; Paragraph's List Indent
+  is 15; Edit's Line Endings is 10. Reordering a menu moves them -- same hazard as
+  MenuIsEnabled and ExecuteMenuItem. }
 const
   FLY_TABS = 0;
   FLY_LISTINDENT = 1;
@@ -6458,12 +6424,9 @@ begin
   if WrapOn then total := RowTotal
   else total := Length(Lines);
   { The thumb is ONE CELL marking POSITION, not a bar whose length encodes the
-    visible fraction -- measured off EDIT.COM's video RAM, where the thumb is a single
-    space carrying the inverse attribute, sitting at the head of the track when the
-    document is at its start. It reads as a solid cell punched out of the dither, and
-    it is the reason the $B0 track finally has something to stand out AGAINST.
-    Mapping: the scroll offset spread across the trackH-1 slots a 1-cell thumb can
-    occupy. Content that fits leaves it at the head, same as EDIT on an empty file. }
+    visible fraction (G_TRACK above carries the measured glyph). Mapping: the scroll
+    offset spread across the trackH-1 slots a 1-cell thumb can occupy; content that
+    fits leaves it at the head, same as EDIT on an empty file. }
   thumbTop := 0;
   if (total > visH) and (trackH > 1) then
     thumbTop := VScroll * (trackH - 1) div (total - visH);
@@ -7077,10 +7040,10 @@ const
     'Vibe-coded locally with open-weight',
     'Apache 2.0 models on Apple Silicon Macs');
 begin
-  { 57 columns: the credit lines need 39 and the old 41-column box had room for 36.
-    Every line is centred on the box: start = 12 + (57 - len) div 2. The box is one
-    row taller than the text needs: the row above the border is a blank, so the key
-    prompt does not sit on the credit block. }
+  { 57 columns: the credit lines need 39. Every line is centred on the box:
+    start = 12 + (57 - len) div 2. The box is one row taller than the text needs:
+    the row above the border is a blank, so the key prompt does not sit on the
+    credit block. }
   FillRect(12, 8, 68, 19, 32, aDialog);
   DrawBox(12, 8, 68, 19, aDialog);
   for r := 0 to High(txt) do
@@ -7453,9 +7416,9 @@ end;
 
 { EDIT-style Alt+letter from the editor: Alt+F/E/O/H open a menu;
   Alt+<File hotkey> executes that item directly. A MENU letter wins over an item
-  hotkey, which is also how FreeDOS Edit resolves it -- so Alt+O opens Options and not
-  File|Open, and Alt+E opens Edit and no longer executes File|Export HTML (which keeps
-  no Alt shortcut by decision; reach it as Alt+F then E). }
+  hotkey, which is also how FreeDOS Edit resolves it -- so Alt+O opens Options and
+  not File|Open, and Alt+E opens Edit, never File|Export HTML (which keeps no Alt
+  shortcut by decision; reach it as Alt+F then E). }
 procedure DoAltLetter(c: Char);
 var
   i: Integer;
@@ -7619,8 +7582,7 @@ begin
   begin
     { Display is 0 and opens its own window; Tabs is 1, the flyout, and was
       handled above before this case ran; Wrap is 2, a plain toggle; 3 is the
-      divider; Save Settings is 4. Indices follow the table order -- Display
-      was moved above Tabs (user). }
+      divider; Save Settings is 4. Indices follow the table order. }
     case MenuItem of
       0: ShowDisplayDialog;
       2: ToggleWrap;
@@ -7683,10 +7645,9 @@ var
 begin
   n := ThemeCount;
   { The box is sized from the list and then centred, because eight colour themes
-    do not fit the box that two were designed in -- the old fixed BT/BB let the
-    list run straight out through the buttons. Centring keeps the editor behind it
-    visible for as long as it can be, since that editor IS the preview. Two themes
-    still land on exactly the rows they always did (BT 7, BB 18). }
+    do not fit a fixed box: a fixed BT/BB let the list run straight out through the
+    buttons. Centring keeps the editor behind it visible for as long as it can be,
+    since that editor IS the preview. Two themes still land on BT 7 / BB 18. }
   boxH := n + OUTSIDE_LIST;
   BT := (ScreenRows - boxH) div 2 + 1;
   BB := BT + boxH - 1;
@@ -7888,7 +7849,7 @@ begin
 end;
 
 { Focusable buttons: Tab/Shift+Tab/arrows walk, Enter takes, Esc cancels, Y/N/C work.
-  Esc is AL=$1B and never extended, so the scan-$01 test this replaced was dead code. }
+  Esc is AL=$1B and never extended. }
 { defSel picks the focused button: 0 Yes / 1 No / 2 Cancel. Destructive prompts pass 1 so
   the answer that loses data is never the one Enter takes. } 
 function AskYesNoCancel(const q: string; defSel: Byte = 0): Char;
@@ -7916,8 +7877,7 @@ begin
       { This box has nothing to scroll, so the wheel is discarded. Every loop that eats
         a KEY_MOUSE record must drain MouseWheelAcc: it re-raises ME_WHEEL while the
         count is non-zero, so a leftover escapes the moment this box closes and scrolls
-        the text behind it. Measured -- a 5-notch wheel at a prompt moved the view 5
-        lines before this drain existed. }
+        the text behind it. }
       if MouseEvt = ME_WHEEL then MouseWheelAcc := 0
       else if (MouseEvt = ME_PRESS) and (MouseRow = 13) then
       begin
