@@ -15,9 +15,16 @@ shutdown procedure is in `rules.md`.
   `/root/stage` (see Building).
 - **Both guests come from the repo's `disks/*.vhd` base images** (`322-base-mouse.vhd`,
   `622-base-mouse.vhd`), converted to raw with `qemu-img` (see *Files and disk images*). Both ship
-  **Microsoft Mouse Driver 9.01** at `C:\MOUSE\` with `AUTOEXEC.BAT` running `C:\MOUSE\mouse.exe /Q`,
-  `set mouse=C:\MOUSE`, and a `MOUSE.INI` of `MouseType=SERIAL1`, `PhysicalButtons=2`,
-  `ActiveAccelerationProfile=4` (Unaccelerated). `C:\CONFIG.SYS` has **no** mouse device line.
+  **Microsoft Mouse Driver 9.01** at `C:\MOUSE\`, with a `MOUSE.INI` of `MouseType=SERIAL1`,
+  `PhysicalButtons=2`, `ActiveAccelerationProfile=4` (Unaccelerated). `C:\CONFIG.SYS` has **no** mouse
+  device line. **`dosbox-test`'s `AUTOEXEC.BAT` was found truncated to 2 bytes** (no driver at all, the
+  cause of every "no mouse in this boot" reading) and now carries one line, `C:\CTMOUSE /O`
+  (2026-12-09, boot-verified: `CuteMouse v2.1 beta4 / Installed at PS/2 port (wheel present)`, no hang,
+  app reads `M <col>,<row>` not `M none`, wheel scrolls). **CuteMouse is a standalone TSR -- it takes over
+  INT 33h and does NOT need `MOUSE.EXE` underneath**; `/O` is what enables PS/2 + BIOS-USB wheel detection
+  (its own option list: "might hang", not observed here), and without it `AX=0011` answers `CX=0`. The old
+  `MOUSE /Q` + `CTMOUSE /O` pair is no longer needed. **`dos622-test` was not touched -- check its own
+  `AUTOEXEC.BAT` before trusting a mouse reading there.**
 - **Cloning a container:** `container create` takes the image **positionally** with `--name` and defaults
   to **arm64** — pass `-a amd64` or the copied amd64 binaries will not run. Rootfs files are all the same
   sparse 550,829,555,712 B size, so swaps are size-compatible:
