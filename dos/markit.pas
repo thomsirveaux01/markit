@@ -8109,9 +8109,15 @@ var
       begin
         col := FindPos(FindText, Lines[line], col);
         if col = 0 then Break;
+        { Count what Next steps: past an accepted hit, one byte past a rejected
+          one, because FindNext retries a whole-word miss at c+1. }
         if (not FindWholeWord) or WholeWordAt(line, col, Length(FindText)) then
+        begin
           Inc(total);
-        col := col + 1;
+          Inc(col, Length(FindText));
+        end
+        else
+          Inc(col);
       end;
     end;
     if total = 0 then
