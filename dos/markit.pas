@@ -19,7 +19,7 @@ uses Dos, cmark, cmarkutil, undotape;
 const
   { APP_BUILD moves only on a deploy (rules.md), never for a test build. }
   APP_VERSION = 'v0.8.0a';
-  APP_BUILD   = 39;
+  APP_BUILD   = 40;
 
   COLS    = 80;
   MAXROWS = 50;   { F7: static video buffers are sized to the tallest mode (80x50) }
@@ -6641,6 +6641,15 @@ begin
   end
   else
     s := s + 'none';
+  { Build-40 shift+arrow diagnostic: the last key INT 16h delivered (char/scan)
+    and the 0040:17 byte sampled at its dispatch -- K<ch>/<scan>/<flags> in hex.
+    k17 on the status row is the LIVE BDA byte; kf here is the dispatch-time one. }
+  s := s + ' K';
+  s := s + HexB(Ord(KeyCh));
+  s := s + '/';
+  s := s + HexB(KeyScan);
+  s := s + '/';
+  s := s + HexB(KeyFlags);
   PutStr(COLS - Length(s), MENU_ROW, s, aChrome);
 end;
 
