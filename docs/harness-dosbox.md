@@ -317,11 +317,17 @@ feel questions need a VM.
   `AUTOEXEC.BAT`** to the guest image.
 
 ## Files and disk images
-- **No `container cp`.** Push: `container exec -i <c> bash -c "cat > /abs/path" < local` — **`-i` is
-  mandatory** (without it stdin is not forwarded: destination empty, and `bash -s <<'EOF'` runs *nothing*
-  while looking like a no-op). Pull binaries via `container exec <c> base64 <file>` then `base64 -D` (`cat`
-  yields 0 bytes for binary; text is fine). Host `mktemp -d` is unreachable from the container — stage into
-  a fixed host dir. **Host has no mtools**: do image work in the container, base64 out.
+- **`container cp` WORKS — both directions, binaries included, and it creates missing destination
+  directories** `[MEAS 2026-12-09, CLI 1.7.1]`: a 233,174 B `.EXE` came back md5-identical and a text file
+  went both ways into a directory that did not exist yet. It needs a **running** container: stopped, it fails
+  `invalidState: "container dosbox-test is not running"`, which is what made this read as "no `container cp`".
+  `container start dosbox-test` first.
+  Fallbacks, all still valid: push `container exec -i <c> bash -c "cat > /abs/path" < local` (**`-i` is
+  mandatory** — without it stdin is not forwarded: destination empty, and `bash -s <<'EOF'` runs *nothing*
+  while looking like a no-op; the destination directory must already exist), pull binaries via
+  `container exec <c> base64 <file>` then `base64 -D` (`cat` yields 0 bytes for binary; text is fine).
+  Host `mktemp -d` is unreachable from the container — stage into a fixed host dir. **Host has no mtools**:
+  do image work in the container, base64 out.
 - **Wipe and reformat a disk image every time a new build goes on it** (both images); never accumulate
   binaries on a scratch disk. Deploys still need the user's explicit word.
 - **⛔ Never `mformat -C` an existing image** — `-C` means *create*, and as a "does mtools work here" probe
