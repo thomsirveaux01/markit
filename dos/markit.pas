@@ -256,6 +256,7 @@ var
   BFileTop, BDirTop: Integer;   { first visible index: the lists are longer than the box }
   BFocus:    Byte;     { 0 name, 1 files, 2 dirs, 3 ok, 4 cancel, 5 help }
   BName:     string;
+  BNameCaret: Integer;   { 0..Length(BName): caret column in the name field }
   BResult:   string;
   BResultOk: Boolean;
   PendingExit: Boolean;  { Exit -> Yes on an untitled doc: finish quitting after Save As }
@@ -5638,6 +5639,7 @@ begin
     end;
     if Length(BName) > 46 then SetLength(BName, 46);
   end;
+  BNameCaret := Length(BName);   { caret starts at the end of the pre-filled name }
   BFileSel    := 0;
   BDirSel     := 0;
   BFileTop    := 0;
@@ -5672,6 +5674,7 @@ begin
   BPath := dir;
   Delete(BName, 1, i);
   if Length(BName) > 46 then SetLength(BName, 46);
+  BNameCaret := Length(BName);
 end;
 
 procedure CloseBrowser(ok: Boolean);
@@ -5765,6 +5768,7 @@ procedure BrowserFileEnter;
 begin
   if BFileSel >= Length(BFiles) then Exit;
   BName := BFiles[BFileSel];
+  BNameCaret := Length(BName);
   if BrowserMode = 1 then
     CloseBrowser(True)
   else
@@ -7439,7 +7443,7 @@ begin
   begin
     if BFocus = 0 then
     begin
-      c := 23 + Length(BName);
+      c := 23 + BNameCaret;
       if c > 68 then c := 68;
       r := 6;
     end
@@ -8814,6 +8818,12 @@ begin
     case KeyScan of
       $48: BrowserUp;
       $50: BrowserDown;
+      { Left/Right move the caret only in the name field: the lists and the
+        buttons have no horizontal position to move. }
+      $4B: if BFocus = 0 then
+            if BNameCaret > 0 then Dec(BNameCaret);
+      $4D: if BFocus = 0 then
+            if BNameCaret < Length(BName) then Inc(BNameCaret);
       { T31: Shift+Tab arrives as an EXTENDED key -- AL=$00, scan $0F, 0040:17=$02 -- so
         the #9 branch below can never see it. Plain Tab is never extended, and Ctrl/Alt+Tab
         are unbound here, so the scan code alone is the match; f17 is deliberately NOT
@@ -8825,8 +8835,11 @@ begin
   begin
     case KeyCh of
       #$1B: CloseBrowser(False); { Esc: DOS returns AL=$1B, not #1 }
-      #8:  if (BFocus = 0) and (Length(BName) > 0) then
-             SetLength(BName, Length(BName)-1);  { Backspace }
+      #8:  if (BFocus = 0) and (BNameCaret > 0) then
+            begin
+              Delete(BName, BNameCaret, 1);
+              Dec(BNameCaret);
+            end;  { Backspace: the char before the caret }
       #9:  if (KeyFlags and $03) <> 0 then BrowserPrevFocus
            else BrowserNextFocus; { plain Tab only: Shift+Tab is extended, see $0F above }
       #13: BrowserEnter;          { Enter }
@@ -8834,8 +8847,11 @@ begin
       if BFocus = 0 then
       begin
         if AltHeld then Exit;  { Alt combos must not type into the name field }
-        if (KeyCh >= #32) and (KeyCh <= #126) then
-          BName := BName + KeyCh;
+        if (KeyCh >= #32) and (KeyCh <= #126) and (Length(BName) < 46) then
+        begin
+          Insert(KeyCh, BName, BNameCaret + 1);
+          Inc(BNameCaret);
+        end;
       end
       else if (KeyCh >= #32) and (KeyCh <= #126) then
       begin
