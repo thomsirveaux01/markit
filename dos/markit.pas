@@ -8223,11 +8223,38 @@ var
   end;
 
   procedure ReplaceNextStep;
+  var loLine, loCol, hiLine, hiCol: Integer;
+    seltext: string;
   begin
     if FindText = '' then
     begin
       hint := 'Nothing to find';
       Exit;
+    end;
+    { The highlighted match IS the replace target: after Find/Next/Prev the caret
+      sits at the match's end, so a forward search from it would skip the
+      highlight and replace the NEXT hit (off-by-one, user 2026-12-08). }
+    if SelOn then
+    begin
+      SelNorm(loLine, loCol, hiLine, hiCol);
+      if (loLine = hiLine) and (hiCol > loCol) then
+      begin
+        seltext := SpanText(Lines, loLine, loCol, hiLine, hiCol);
+        if (Length(seltext) = Length(FindText)) and
+           (FindPos(FindText, seltext, 1) = 1) and
+           ((not FindWholeWord) or WholeWordAt(loLine, loCol + 1, Length(FindText))) then
+        begin
+          if EditSelection(ReplaceText) then
+          begin
+            UpdateScroll;
+            RenderAll;
+            CountMatches;
+          end
+          else
+            hint := 'Replace failed';
+          Exit;
+        end;
+      end;
     end;
     if not FindNext(FindText, CurLine, CurCol, hl, hc) then
     begin
