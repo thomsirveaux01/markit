@@ -3031,8 +3031,8 @@ end;
 constructor TInlineParser.Create(const ASource: string;
   ARefs: PLinkRef; ARefLabels: PSlice; ARefCount: Integer);
 begin
-  { Private raw copy of the source: `FSource := ASource` was a managed assignment
-    -- a refcount bump on a heap-record field, which the document path forbids. }
+  { Private raw copy of the source: a managed `FSource := ASource` would be a
+    refcount bump on a heap-record field, which the document path forbids. }
   FSourceLen := Length(ASource);
   if FSourceLen > 0 then
   begin
@@ -3045,7 +3045,7 @@ begin
     else Move(ASource[1], FSourceP^, FSourceLen);
   end
   else FSourceP := Nil;
-  { Borrow, do not copy: the old deep copy of two longstrings per reference ran
+  { Borrow, do not copy: a deep copy of two longstrings per reference would run
     for every line of the document, on the managed-assignment path. }
   FRefs := ARefs;
   FRefLabels := ARefLabels;
@@ -3548,8 +3548,8 @@ begin
     canClose := rightFlanking;
   end;
   FlushText;
-  { the delimiter run goes straight into the pool - it used to be built one
-    concatenation per character, the single hottest string loop in the parser }
+  { the delimiter run goes straight into the pool: a per-character concatenation
+    build is the single hottest string loop in the parser }
   d := NewInline(itText, '');
   d^.data := PoolAddChar(ch, num);
   d^.origLen := num;
@@ -4068,7 +4068,7 @@ begin
     AppendInline(E, tmp);
   end;
   { Shortening a delimiter run is just a shorter length: the bytes stay in the
-    pool, unaddressed. Two Copy calls used to allocate and refcount instead. }
+    pool, unaddressed. A Copy would allocate and refcount instead. }
   if oLen - use > 0 then Dec(opener^.data.len, use) else opener^.data.len := 0;
   if cLen - use > 0 then Dec(closer^.data.len, use) else closer^.data.len := 0;
   opener^.nextSibling := E;

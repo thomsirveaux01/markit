@@ -70,7 +70,7 @@ const
     32,767-line limit). }
   RM_CHUNK = 16;
 
-  { Attribute bytes are no longer constants. Each is derived from a per-surface
+  { Attribute bytes are never constants. Each is derived from a per-surface
     ink pair by RefreshTheme (see TSurface), so a theme can colour the editor
     body, the chrome, dialogs and the status bar independently. No derivation
     ever sets bit 7, so no theme can make CGA/EGA/VGA blink. }
@@ -578,8 +578,8 @@ end;
 procedure WaitTick;
 var t0, t: Byte; i: Integer;
 begin
-  { The bound is 30000, not 60000: `i` is a 16-bit signed Integer on i8086, so `i > 60000` was
-  always false and the bound never existed. If it must exceed 32767, widen `i` to LongInt. }
+  { The bound is 30000, not 60000: `i` is a 16-bit signed Integer on i8086, so `i > 60000`
+  can never be true. If it must exceed 32767, widen `i` to LongInt. }
   t0 := Port[$40];
   i := 0;
   repeat
@@ -703,7 +703,7 @@ begin
   ChromeStaticOk := False;  { ...and every chrome layer must be redrawn }
 end;
 
-{ ---- adapter taxonomy: the discriminators that actually work on target ----
+{ Adapter taxonomy: the discriminators that actually work on target
   (per-machine table: docs/harness-86box.md). INT 11h discriminates NOTHING on
   these four machines -- AH=$44 on all of them -- so MonoAdapter is kept only
   as the last-resort tie-breaker below. }
@@ -770,7 +770,7 @@ begin
   end;
 end;
 
-{ ---- theme: the only place an attribute byte is ever produced --------------
+{ Theme: the only place an attribute byte is ever produced.
   aX = normal text/fill on that surface.  iX = its inverse (selection, focused
   button, frame glyphs, armed menu caption).  bX = an invisible cell on it.
   bBody replaces the old AT_BG constant and is DERIVED on purpose: a hard $00
@@ -855,8 +855,7 @@ end;
   repaint the text rows, whose OLD attribute bytes live in Shadow. }
 procedure MarkAllDirty; forward;
 
-{ ---- the theme table -------------------------------------------------------
-  Surface order is TSurface's: body, chrome, dialog, status.
+{ The theme table. Surface order is TSurface's: body, chrome, dialog, status.
 
   Two rules every row here must obey, both from the attribute layout the four
   adapters share (pc-video-adapters):
@@ -921,7 +920,7 @@ const
     (Name: 'Light'; onKinds: [vkMono];
      ink: ((fg:$00; bg:$07), (fg:$07; bg:$00), (fg:$0F; bg:$00), (fg:$07; bg:$00));
      dim: (fg:$08; bg:$07); dimMono: (fg:$07; bg:$00)),
-    { ---- the six colour-only themes below (user, 2026-12-03) -----------------
+    { The six colour-only themes below (user, 2026-12-03).
       All are [vkCga, vkEga, vkVga]: every one of them is a FIELD theme -- it says
       something by tinting the page -- and on MDA a bg nibble is only lit or dark,
       so each would decode as plain white-on-black and look broken rather than
@@ -950,7 +949,7 @@ const
      ink: ((fg:$00; bg:$03), (fg:$07; bg:$01), (fg:$07; bg:$01), (fg:$07; bg:$01));
      dim: (fg:$08; bg:$01); dimMono: (fg:$08; bg:$01)));
 
-{ ---- the listable theme set: keyed by the MEASURED kind, not by mono/colour --
+{ The listable theme set: keyed by the MEASURED kind, not by mono/colour.
   VideoKind must already be set before any of these is called (see InitVideo and
   SetTextPalette): it defaults to vkMono, and gating on a stale vkMono would hide
   the colour themes from a colour machine and clamp its default theme to Dark. }
@@ -1448,8 +1447,7 @@ begin
   Result := (reg.Flags and fCARRY) = 0;
 end;
 
-{ ------------------------------------------------------------------- mouse ----
-  INT 33h. The vector is judged BEFORE it is called: with no driver installed it
+{ Mouse: INT 33h. The vector is judged BEFORE it is called: with no driver installed it
   is null or a BIOS IRET stub, and calling either executes whatever is there.
   Nothing here writes driver state except the documented cursor-visibility calls
   (0001/0002) and putting the pointer back where it was after the 0000 reset.
@@ -2098,7 +2096,7 @@ begin
   MaxLineLen := MaxLenCache;
 end;
 
-{ ------------------------------------------------- F1 soft wrap: the row map --
+{ F1 soft wrap: the row map.
   Wrap is display-only: document bytes are never touched, and a logical line may
   occupy several display rows. In wrap mode a paragraph -- a run of non-blank
   lines, a blank line being its own one-line paragraph -- displays as ONE
@@ -2826,8 +2824,8 @@ begin
     LineDirty[CurLine] := True;
   end
   else did := False;   { cursor at the start of the document: nothing to delete }
-  { T37: a no-op must not set Modified -- Backspace on a fresh document used to make
-    an untouched file ask to be saved, and File|Exit then lied about it. }
+  { T37: a no-op must not set Modified -- Backspace on a fresh document must leave it
+    untouched, or File|Exit lies about it. }
   if did then Modified := True;
 end;
 
@@ -3169,11 +3167,11 @@ begin
   SelRepaint;
 end;
 
-{ ------------------------------------------------------- mouse, text area ----
-  The behaviour baseline is MS-DOS EDIT's mouse table (Using MS-DOS 6.22,
-  Table 15.1): a click positions the cursor, a drag selects, a double-click
-  selects the word. The right button does nothing - EDIT gives it context help,
-  which we have no equivalent of yet, so it is deliberately unclaimed. }
+{ Mouse, text area. The behaviour baseline is MS-DOS EDIT's mouse table
+  (Using MS-DOS 6.22, Table 15.1): a click positions the cursor, a drag
+  selects, a double-click selects the word. The right button does nothing -
+  EDIT gives it context help, which we have no equivalent of yet, so it is
+  deliberately unclaimed. }
 
 const
   DBL_TICKS = 9;   { second press within ~0.5 s of the first (BIOS ticks are ~18/s) }
@@ -3479,7 +3477,7 @@ begin
   StatusMsg := 'Pasted';
 end;
 
-{ ---- Find / replace (Ctrl+F / Find and replace) ------------------------------
+{ Find / replace (Ctrl+F / Find and replace).
   Single-line, forward or backward from the caret, wrap-around. The case flag
   picks the fold (PosCI ASCII fold / PosCS exact); whole-word mode rejects a hit
   touching a word char. The document is UTF-8 bytes; non-ASCII matches exactly.
@@ -3726,7 +3724,7 @@ begin
   FindReplaceDialog;
 end;
 
-{ ---- Format menu: inline Markdown transforms (F4 Phase 2) ------------------
+{ Format menu: inline Markdown transforms (F4 Phase 2).
   Every op is ONE patch on the undo tape (SplicePatch + TapeRecord), so a single
   Ctrl+Z reverts it. Inline ops TOGGLE: a span already bracketed by the marker on
   both sides is unwrapped, otherwise it is wrapped. With no selection the caret's
@@ -4047,8 +4045,7 @@ begin
   StatusMsg := 'Format cleared';
 end;
 
-{ ---------------------------------------------------------------------------
-  Paragraph menu: block-level Markdown transforms (F4 Phase 3).
+{ Paragraph menu: block-level Markdown transforms (F4 Phase 3).
 
   Unlike the inline Format ops these act on WHOLE lines: the lines the
   selection spans (a selection touching a line takes that line whole), or the
@@ -4057,8 +4054,7 @@ end;
   the WHOLE span: every line already carrying the marker -> remove it from all;
   otherwise -> add it to all (a mixed span converges in two presses).
   Heading N SETS rather than toggles: every line in the span becomes level N,
-  and 'Paragraph' is the explicit removal op (the Word model).
---------------------------------------------------------------------------- }
+  and 'Paragraph' is the explicit removal op (the Word model). }
 
 { The lines an op acts on: the selection's line span, or the caret's line. }
 procedure ParaRange(out loLine, hiLine: Integer);
@@ -5653,7 +5649,7 @@ procedure BrowserEnter;
 begin
   case BFocus of
     { Focus starts in the File Name field, where the user just typed, so Enter
-      must accept there; it had no case and was a silent no-op. }
+      must accept there. }
     0: CloseBrowser(True);
     1: BrowserFileEnter;
     2: BrowserDirEnter;
@@ -5942,7 +5938,7 @@ begin
   MarkAllDirty;
 end;
 
-{ ---- remembered settings: MARKIT.INI -----------------------------------------
+{ Remembered settings: MARKIT.INI.
   The .ini is MARKIT.INI in the DOS current directory, which the app never
   changes, so it is the directory the user launched from for the whole session.
   Load is silent when the file is absent (first run) and ignores unknown keys,
@@ -6453,10 +6449,10 @@ var
   total: LongInt;   { RowTotal when wrapped: display rows, not lines }
 begin
   { EDIT puts the up/down arrows ON the first and last text rows of the scrollbar
-    column -- they used to sit on the border rows, and the bottom one no longer
-    exists -- with the track and thumb filling the rows between them. So the thumb
-    represents visH text rows but is DRAWN in the shorter track: with no border rows
-    those two counts are no longer equal, and conflating them mis-scales the thumb. }
+    column, with the track and thumb filling the rows between them. There is no
+    bottom border row, so the track is one row SHORTER than visH: the thumb
+    represents visH text rows but is DRAWN in the shorter track, and conflating
+    the two counts mis-scales it. }
   visH  := EDIT_BOTTOM - EDIT_TOP + 1;
   trackH := EDIT_BOTTOM - EDIT_TOP - 1;
   if WrapOn then total := RowTotal
@@ -6696,14 +6692,12 @@ begin
   TabItemLabel := s;
 end;
 
-{ ---- Mouse on the chrome -------------------------------------------------------
+{ Mouse on the chrome.
   Every box below is the SAME arithmetic as the draw code that paints it, kept side by
   side rather than shared: the same mirroring the caret placement does for DrawTextArea.
   A hit box copied from a stale screenshot, or left behind when a title changes width,
   is the failure mode to avoid. }
 
-{ Its one command entry point, hoisted to sit above this block; the implementation
-  stays where it was, below the dialogs it drives. }
 procedure ExecuteMenuItem; forward;
 
 var
@@ -7091,8 +7085,8 @@ begin
   DrawBox(12, 8, 68, 19, aDialog);
   for r := 0 to High(txt) do
     PutStr(12 + (57 - Length(txt[r])) div 2, 10+r, txt[r], aDialog);
-  { Int16ToStr, not Str(): this was the program's only Str() call and Str() pulls
-    the RTL value-to-string machinery. Two appends, never a `+` chain. }
+  { Int16ToStr, not Str(): Str() pulls the RTL value-to-string machinery. Two
+    appends, never a `+` chain. }
   vs := APP_VERSION + ' build ';
   vs := vs + Int16ToStr(APP_BUILD);
   { The adapter kind on the version line: the only way to read the measured
@@ -7130,7 +7124,7 @@ begin
   PutStr(12 + (57 - Length(HINT)) div 2, BT + 7, HINT, iDialog);
 end;
 
-{ ---- mouse over the modal layers ------------------------------------------------
+{ Mouse over the modal layers.
   Each hit box repeats the arithmetic of the Draw routine above it rather than sharing
   it, the way PlaceCaretAtCell mirrors DrawTextArea: a draw change must be made in both. }
 
@@ -8545,10 +8539,9 @@ begin
       $44: begin InMenuBar := True; MenuSel := 0; SubOpen := False; end;  { F10 }
       KEY_ALTARM: begin InMenuBar := True; MenuSel := 0; SubOpen := False; end;  { bare Alt (EDIT) }
       $3B: InHelp := True;
-      { The Paragraph digit chords (Ctrl+1-6 / Ctrl+0, extended scans $02-$07/$0B)
-        were removed 2026-12-08: they did not fire on the user's VMs. A stray
-        Ctrl+digit now falls through to the Alt+letter scan lookup, finds no letter
-        (LetterFromScan maps letters only), and is ignored. }
+      { Ctrl+digit is deliberately unbound: a stray one falls through to the
+        Alt+letter scan lookup, finds no letter (LetterFromScan maps letters
+        only), and is ignored. }
     else
       { Alt+letter as null-char + letter-scan (PC/XT BIOS, DOSBox) }
       c := LetterFromScan(KeyScan);
@@ -8564,8 +8557,7 @@ begin
   else
   begin
     case KeyCh of
-      { Ctrl+Z / Ctrl+Y arrive as plain control bytes ($1A, $19), which the printable
-        filter below used to swallow. }
+      { Ctrl+Z / Ctrl+Y arrive as plain control bytes ($1A, $19), not extended keys. }
       #$1A: DoUndo;
       #$19: DoRedo;
       { Ctrl+C/X/V arrive as plain control bytes, measured $03/$18/$16 (T32: no INT 23h
@@ -8588,10 +8580,9 @@ begin
         (Replace keeps its R accelerator but drops its chord). } 
       #$06: DoFind;
       #$15: DoUnderline;
-      { Ctrl+\\ (2026-12-08): Clear Format, measured plain byte $1C, free. Ctrl+] and
-        Ctrl+- (List Indent / Decrease Heading) lost their chords 2026-12-08 -- the
-        items keep their accelerators. Ctrl+[ IS the Esc byte ($1B) below, so outdent
-        has no chord; Ctrl+Plus collapses to $1D, so Increase Heading has none either. } 
+      { Ctrl+\\ is Clear Format, measured plain byte $1C. Ctrl+[ IS the Esc byte
+        ($1B) below, so outdent has no chord; Ctrl+Plus collapses to $1D, so
+        Increase Heading has none either. } 
       #$1C: DoClearFormat;
       { Esc must never quit the editor (exit is File|Exit -> HandleEsc); here its only
         job is to drop the selection. }
