@@ -3798,11 +3798,11 @@ begin
   hi := e;
 end;
 
-{ Toggle a marker pair (**, *, ~~, `) around the current span. The pre/post marker
-  test is what makes it a toggle: a span already bracketed by the marker on both
-  sides is unwrapped, not double-wrapped. Byte offsets are 0-based; Copy is 1-based. }
-procedure ToggleInlineMarker(const marker: string);
-var loLine, loCol, hiLine, hiCol, l, c, ml: Integer;
+{ Toggle a marker pair around the current span: a span already bracketed on both
+  sides is unwrapped, not double-wrapped. Open and close are separate parameters
+  because Underline's pair is asymmetric (<u> / </u>). Offsets 0-based, Copy 1-based. }
+procedure ToggleInlineMarker(const preM, postM: string);
+var loLine, loCol, hiLine, hiCol, l, c, ml, cl: Integer;
     line, rm, ins: string;
     pre, post: Boolean;
     wasMod: Boolean;
@@ -3819,22 +3819,23 @@ begin
   begin
     { multi-line span: wrap the whole thing, one patch, no toggle detection }
     rm  := SpanText(Lines, loLine, loCol, hiLine, hiCol);
-    ins := marker + rm + marker;
+    ins := preM + rm + postM;
     if not SplicePatch(Lines, loLine, loCol, rm, ins, l, c) then Exit;
     TapeRecord(loLine, loCol, rm, ins, wasMod);
     CurLine := l; CurCol := c;
     Modified := True; SyncAfterPatch;
     Exit;
   end;
-  ml := Length(marker);
+  ml := Length(preM);
+  cl := Length(postM);
   line := Lines[loLine];
-  pre  := (loCol >= ml) and (Copy(line, loCol - ml + 1, ml) = marker);
-  post := (hiCol + ml <= Length(line)) and (Copy(line, hiCol + 1, ml) = marker);
+  pre  := (loCol >= ml) and (Copy(line, loCol - ml + 1, ml) = preM);
+  post := (hiCol + cl <= Length(line)) and (Copy(line, hiCol + 1, cl) = postM);
   if pre and post then
   begin
     { unwrap: drop BOTH bracketing markers, keep the content. The removed span is
-      [loCol-ml, hiCol+ml) -- opening marker, content, closing marker. }
-    rm  := Copy(line, loCol - ml + 1, (hiCol + ml) - (loCol - ml));
+      [loCol-ml, hiCol+cl) -- opening marker, content, closing marker. }
+    rm  := Copy(line, loCol - ml + 1, (hiCol + cl) - (loCol - ml));
     ins := Copy(line, loCol + 1, hiCol - loCol);
     if not SplicePatch(Lines, loLine, loCol - ml, rm, ins, l, c) then Exit;
     TapeRecord(loLine, loCol - ml, rm, ins, wasMod);
@@ -3843,17 +3844,16 @@ begin
     SyncAfterPatch;
     Exit;
   end;
-  { wrap: marker + content + marker; an empty span drops an empty pair }
+  { wrap: open + content + close; an empty span drops an empty pair }
   rm  := Copy(line, loCol + 1, hiCol - loCol);
-  ins := marker + rm + marker;
+  ins := preM + rm + postM;
   if not SplicePatch(Lines, loLine, loCol, rm, ins, l, c) then Exit;
   TapeRecord(loLine, loCol, rm, ins, wasMod);
   CurLine := l;
   Modified := True;
   SyncAfterPatch;
-  { Re-select the content so a second press unwraps (the common toggle flow);
-    SyncAfterPatch cleared the selection, so re-arm it here. An empty pair just
-    puts the caret between the markers. }
+  { Re-select the content so a second press unwraps; SyncAfterPatch cleared it. The
+    content's end shifts by the OPENING marker only -- cl overshoots when asymmetric. }
   if rm <> '' then
   begin
     SelOn := True;
@@ -3865,76 +3865,14 @@ begin
     CurCol := loCol + ml;
 end;
 
-procedure DoStrong;   begin ToggleInlineMarker('**'); end;
-procedure DoEmphasis; begin ToggleInlineMarker('*');  end;
-procedure DoStrike;   begin ToggleInlineMarker('~~'); end;
-procedure DoCode;     begin ToggleInlineMarker('`');  end;
+procedure DoStrong;   begin ToggleInlineMarker('**', '**'); end;
+procedure DoEmphasis; begin ToggleInlineMarker('*', '*');  end;
+procedure DoStrike;   begin ToggleInlineMarker('~~', '~~'); end;
+procedure DoCode;     begin ToggleInlineMarker('`', '`');  end;
 
 { Underline: CommonMark has no underline, so the only form that survives the HTML
-  export is the raw-HTML <u>...</u> pair (CommonMark passes inline HTML through,
-  cmark included). Toggles like the marker ops, but the markers are ASYMMETRIC
-  (<u> / </u>), so the byte maths carries two lengths. One undo-tape patch. } 
-procedure DoUnderline;
-var loLine, loCol, hiLine, hiCol, l, c, ml: Integer;
-    line, rm, ins, preM, postM: string;
-    pre, post: Boolean;
-    wasMod: Boolean;
-begin
-  preM := '<u>'; postM := '</u>';
-  ml := Length(preM);
-  if SelHasSpan then
-    SelNorm(loLine, loCol, hiLine, hiCol)
-  else
-  begin
-    loLine := CurLine; hiLine := CurLine;
-    WordSpanAtCaret(loCol, hiCol);
-  end;
-  wasMod := Modified;
-  if loLine <> hiLine then
-  begin
-    { multi-line span: wrap the whole thing, one patch, no toggle detection } 
-    rm  := SpanText(Lines, loLine, loCol, hiLine, hiCol);
-    ins := preM + rm + postM;
-    if not SplicePatch(Lines, loLine, loCol, rm, ins, l, c) then Exit;
-    TapeRecord(loLine, loCol, rm, ins, wasMod);
-    CurLine := l; CurCol := c;
-    Modified := True; SyncAfterPatch;
-    Exit;
-  end;
-  line := Lines[loLine];
-  pre  := (loCol >= ml) and (Copy(line, loCol - ml + 1, ml) = preM);
-  post := (hiCol + Length(postM) <= Length(line)) and
-          (Copy(line, hiCol + 1, Length(postM)) = postM);
-  if pre and post then
-  begin
-    { unwrap: drop BOTH markers, keep the content } 
-    rm  := Copy(line, loCol - ml + 1, (hiCol + Length(postM)) - (loCol - ml));
-    ins := Copy(line, loCol + 1, hiCol - loCol);
-    if not SplicePatch(Lines, loLine, loCol - ml, rm, ins, l, c) then Exit;
-    TapeRecord(loLine, loCol - ml, rm, ins, wasMod);
-    CurLine := l; CurCol := loCol - ml;
-    Modified := True;
-    SyncAfterPatch;
-    Exit;
-  end;
-  { wrap: <u> + content + </u>; an empty span drops an empty pair } 
-  rm  := Copy(line, loCol + 1, hiCol - loCol);
-  ins := preM + rm + postM;
-  if not SplicePatch(Lines, loLine, loCol, rm, ins, l, c) then Exit;
-  TapeRecord(loLine, loCol, rm, ins, wasMod);
-  CurLine := l;
-  Modified := True;
-  SyncAfterPatch;
-  if rm <> '' then
-  begin
-    SelOn := True;
-    SelLine := loLine; SelCol := loCol + ml;
-    CurLine := loLine; CurCol := hiCol + Length(postM);
-    SelRepaint;
-  end
-  else
-    CurCol := loCol + ml;
-end;
+  export is the raw-HTML <u>...</u> pair (CommonMark passes inline HTML through). }
+procedure DoUnderline; begin ToggleInlineMarker('<u>', '</u>'); end;
 
 { Hyperlink: wrap the span as [text](url); with no selection drop an empty link.
   The caret lands where the URL (or the link text) goes, so the next key types it. }
