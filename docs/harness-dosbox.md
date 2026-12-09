@@ -202,6 +202,13 @@ shutdown procedure is in `rules.md`.
   batch timed out the `container exec` and two agents then looped re-running it. Keep batches ≤ ~9 keys;
   after any timeout, read the screen (`python3 /root/vread.py`) before sending more keys — the guest may
   have consumed part of the batch.
+- **Even a "fully dispatched" batch can be dropped in-guest** `[MEAS 2026-12-09, dos622-test]`: an
+  18-key `doskey.py` batch (34 events, API reported all dispatched, replay log "chain complete")
+  delivered only the FIRST key to MARKIT — the Find dialog opened, every later key was lost. The BIOS
+  keyboard ring is 16 bytes (8 entries) and MARKIT's dialog loop repaints per key, so it cannot drain
+  the ring faster than the replay feeds it. Keep batches ≤ ~6 keys while the app is in a per-key
+  repaint loop (dialog, browser), and read the screen after each batch; a silent no-op that looks like
+  a bug is usually a dropped key.
 - **Test binaries need 8.3 names** on DOS 3.3. `dir /p` and `more` swallow injected keystrokes — use plain
   `dir`. **A program that prints and exits beats one that waits for a key.**
 - Headless DOSBox's CON device fails: a `WriteLn` program dies after ~a dozen lines with `General Failure
