@@ -19,7 +19,7 @@ uses Dos, cmark, cmarkutil, undotape;
 const
   { APP_BUILD moves only on a deploy (rules.md), never for a test build. }
   APP_VERSION = 'v0.8.0a';
-  APP_BUILD   = 41;
+  APP_BUILD   = 42;
 
   COLS    = 80;
   MAXROWS = 50;   { F7: static video buffers are sized to the tallest mode (80x50) }
@@ -1776,6 +1776,16 @@ begin
     { Modifiers come from the BIOS flag byte 0040:0017, never a register: INT 16h
       AH=00h preserves CX, so the old `KeyFlags := reg.CH` was always 0. }
   KeyFlags := PByte(Ptr($0040, $0017))^;
+  { Build 42 (user 2026-12-09): on a DOS 6.22 VM, shift + arrow comes back from
+    INT 16h with the nav scan but a CORRUPT char -- al='2' on sc=$50, measured
+    13/13 rows in KEYLOG with f17 stable (01/01), so the flag half is trustworthy
+    and only the char is garbage. Nav scans never legitimately carry a printable
+    char; gate on shift so unshifted numpad digits (same scans, NumLock on) pass
+    untouched. Normalize here so every dispatcher sees a clean extended record --
+    the EDIT-like "trust the scan" behavior (user 2026-12-09). }
+  if (KeyCh >= #32) and (KeyCh <> #127) and ((KeyFlags and $03) <> 0) and
+     (KeyScan in [$47..$49, $4B, $4D, $4F..$53]) then
+    KeyCh := #0;
   Inc(KeyCount);
   { Keep the edge state honest while keys are flowing: Alt+letter arrives with
     Alt still held, and that press must not be reported as a fresh bare-Alt. }
