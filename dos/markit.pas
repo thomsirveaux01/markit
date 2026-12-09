@@ -308,6 +308,7 @@ var
   LastHSRow, LastHSMax:   Integer;
   LastStLine, LastStCol, LastStItem: Integer;
   LastStBar, LastStMenu: Boolean;
+  LastStSel: Boolean;   { a same-length replace moves no caret: repaint on selection state }
   LastStMsg: string;
 
   { Bare Alt: polled from the BIOS keyboard flag byte, not hooked. }
@@ -7408,11 +7409,13 @@ begin
 
   if ForceChrome or PerfOn or (CurLine <> LastStLine) or (CurCol <> LastStCol) or
      (MenuItem <> LastStItem) or (InMenuBar <> LastStBar) or
-     (InMenu <> LastStMenu) or (StatusMsg <> LastStMsg) then
+     (InMenu <> LastStMenu) or (StatusMsg <> LastStMsg) or
+     (SelHasSpan <> LastStSel) then
   begin
     DrawStatusBar;
     LastStLine := CurLine; LastStCol := CurCol; LastStItem := MenuItem;
     LastStBar := InMenuBar; LastStMenu := InMenu; LastStMsg := StatusMsg;
+    LastStSel := SelHasSpan;
   end;
 
   if InMenu then
@@ -8939,7 +8942,7 @@ begin
   ChromeStaticOk := False;
   LastMenuSig := -1; LastVSRow := -1; LastVSCount := -1; LastRowTotal := -1;
   LastHSRow := -1;   LastHSMax := -1;
-  LastStLine := -1;  LastStCol := -1; LastStItem := -1;
+  LastStLine := -1;  LastStCol := -1; LastStItem := -1; LastStSel := True;
   TapeInit;
   InitVideo;
   InstallBreakGuard;
