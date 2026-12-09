@@ -316,6 +316,8 @@ var
   AltSeen:    LongInt;    { Alt presses seen by any poll (proof the read works) }
   OldInt1B: Pointer;      { saved Ctrl-Break vector (INT 1Bh) }
   BreakGuardOn: Boolean;
+  OldInt24: Pointer;      { saved critical-error vector (INT 24h) }
+  CritErrGuardOn: Boolean;
 
   { INT 33h state. Filled only by InitMouse/PollMouse: with no driver present
     MousePresent stays False and nothing else in this section ever runs. }
@@ -2039,6 +2041,31 @@ procedure RemoveBreakGuard;
 begin
   if BreakGuardOn and (OldInt1B <> nil) then SetIntVec($1B, OldInt1B);
   BreakGuardOn := False;
+end;
+
+{ INT 24h hook: answer "fail" so a disk error (e.g. write-protected floppy) returns
+  to our checked I/O paths instead of the default handler's "Abort" killing the app. }
+procedure CriticalErrorHandler; interrupt;
+begin
+  { AL on exit: 0=retry 1=abort(kills app) 2=fail(error to caller) 3=cancel(reads). }
+  asm
+    mov al, 2
+  end;
+end;
+
+procedure InstallCritErrGuard;
+begin
+  CritErrGuardOn := False;
+  OldInt24 := nil;
+  GetIntVec($24, OldInt24);
+  SetIntVec($24, @CriticalErrorHandler);
+  CritErrGuardOn := True;
+end;
+
+procedure RemoveCritErrGuard;
+begin
+  if CritErrGuardOn and (OldInt24 <> nil) then SetIntVec($24, OldInt24);
+  CritErrGuardOn := False;
 end;
 
 { 16-BIT ONLY, by contract. On i8086 `Integer` is 16-bit signed, so a LongInt argument is
@@ -8491,6 +8518,7 @@ end;
 procedure ExitApp;
 begin
   RemoveBreakGuard;
+  RemoveCritErrGuard;
   MouseHideNow;   { no pointer blob left on the screen we are about to tear down }
   { Restore the original video mode, then clear the screen with a visible
     attribute ($07) so the BIOS prints the C:\> prompt visibly. }
@@ -8886,6 +8914,7 @@ begin
   TapeInit;
   InitVideo;
   InstallBreakGuard;
+  InstallCritErrGuard;
   InitMouse;    { one IVT read when there is no driver, and that is the whole cost }
   ShowCursor;   { once; RenderAll only repositions, never re-shows }
   NewDoc;
