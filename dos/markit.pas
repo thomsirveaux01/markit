@@ -5538,10 +5538,12 @@ begin
     .HTM it is about to write, or may already have written, helps nobody. Open (1) and Save
     As (2) are document dialogs and list only .MD/.TXT. Modes are 1/2/3, there is no 0. }
   docOnly := BrowserMode <> 3;
-  { The INT 21h search needs a FULL path, and the drive COLON is required:
-    "C\*.*" parses as a relative directory named C and fails with error 3. }
+  { The INT 21h search needs a FULL path: the drive COLON is required, and a
+    subdir needs a trailing \ ("C:\A*.*" lists C:\ for A*, not C:\A for *.*). }
   fullpath := Chr(65+BDrive) + ':';
   fullpath := fullpath + BPath;
+  if BPath[Length(BPath)] <> '\' then
+    fullpath := fullpath + '\';
   fullpath := fullpath + '*.*';
   SetLength(BFiles, 0);
   SetLength(BDirs, 0);
