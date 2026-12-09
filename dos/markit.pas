@@ -3336,10 +3336,13 @@ begin
   while MouseWheelAcc > 0 do     { WheelAPI: positive = rolled down/away from the user }
   begin
     Dec(MouseWheelAcc);
+    { The begin/end is load-bearing: without it the else binds to the INNER if,
+      so the wrap-off branch never runs and the wheel is dead with wrap off. }
     if WrapOn then
-      if VScroll + visH - 1 < RowTotal - 1 then Inc(VScroll)
-    else
-      if VScroll + visH - 1 < High(Lines) then Inc(VScroll);
+    begin
+      if VScroll + visH - 1 < RowTotal - 1 then Inc(VScroll);
+    end
+    else if VScroll + visH - 1 < High(Lines) then Inc(VScroll);
   end;
   while MouseWheelAcc < 0 do
   begin
@@ -3387,10 +3390,13 @@ begin
         if (MouseRow <= EDIT_TOP) and (VScroll > 0) then
           Dec(VScroll)
         else if (MouseRow >= EDIT_BOTTOM) then
+          { begin/end is load-bearing, as in WheelScroll: without it the else binds
+            to the inner if and the wrap-off branch never runs. }
           if WrapOn then
-            if VScroll + visH - 1 < RowTotal - 1 then Inc(VScroll)
-          else
-            if VScroll + visH - 1 < High(Lines) then Inc(VScroll);
+          begin
+            if VScroll + visH - 1 < RowTotal - 1 then Inc(VScroll);
+          end
+          else if VScroll + visH - 1 < High(Lines) then Inc(VScroll);
         PlaceCaretAtCell(MouseCol, MouseRow);
         SelRepaint;
       end;
