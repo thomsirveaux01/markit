@@ -1086,7 +1086,6 @@ function TParser.TryRefDefAt(firstLine: string; firstLineIdx: Integer;
 var
   curLine, curPos, maxL, destEndLine, destEndPos: Integer;
   lbl, dest, title: string;
-  i: Integer;
   c: Char;
   parenDepth, k: Integer;
 
@@ -1466,7 +1465,7 @@ function ParseListMarker(const ALine: string; out IsOrdered: Boolean;
   out MarkerChar: Char; interruptsParagraph: Boolean): Boolean;
 var
   i, n, digits, mpos: Integer;
-  cc, gap: Integer;
+  gap: Integer;
   c: Char;
   { column-width of the run of spaces/tabs starting at position pos (which is
     at 1-based column startCol); returns the gap in columns. } 
@@ -1574,7 +1573,6 @@ end;
 
 procedure TParser.FreeTree;
 var
-  i: LongInt;
   c: PBlock;
 begin
   if Root <> Nil then
@@ -3512,8 +3510,6 @@ var
   leftFlanking, rightFlanking: Boolean;
   canOpen, canClose: Boolean;
   d: PInline;
-  s: string;
-  k: Integer;
 begin
   ch := FSourceP[(startPos) - 1];
   num := 0;

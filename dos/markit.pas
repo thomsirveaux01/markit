@@ -339,17 +339,14 @@ var
   MousePressCol, MousePressRow: Integer;
 
   PerfOn: Boolean;
-  PerfPhases: Boolean;  { live per-frame timing - OFF while benching }
-  PerfTA, PerfChrome, PerfFlush, PerfFrame, PerfPit, BootMs: LongInt;  { ticks }
-  { tick-based benchmark results, in TENTHS of a millisecond per iteration }
-  BenchType, BenchFull, BenchIdle, BenchFlush, BenchChrome, BenchText: LongInt;
+  { boot time and benchmark results, in TENTHS of a millisecond per iteration }
+  BootMs: LongInt;
+  BenchType, BenchFull, BenchFlush, BenchChrome, BenchText: LongInt;
   BenchCpu: LongInt;      { ms for the CPU baseline loop (VM speed check) }
   CpuSink: LongInt;       { keeps the baseline loop from being optimised out }
   ParamBench: Boolean;    { /B = run the startup benchmark (slow) }
   KeyCount: LongInt;      { keystrokes consumed by NextKey }
   TelTick: LongInt;       { last BIOS tick the /P telemetry line was redrawn on }
-  LastKeyCh: Byte;        { last INT 16h record, for the telemetry line }
-  LastKeyScan: Byte;
 
   DocRev:      LongInt;   { bumped by every mutation of Lines[] }
   MaxLenRev:   LongInt;   { revision MaxLenCache was computed at }
@@ -791,14 +788,6 @@ end;
 function InvOf(const k: TInk): Byte;
 begin
   Result := Byte(((k.fg and $07) shl 4) or k.bg);
-end;
-
-{ The visual inverse of any attribute byte: swap the ink and field nibbles, masking
-  bit 7 off the promoted ink so nothing blinks (the same rule InvOf applies). Used to
-  draw the MS-Edit accelerator letter reverse-video on top of an item's own attribute. }
-function InvAttr(a: Byte): Byte;
-begin
-  Result := Byte(((a and $07) shl 4) or (a shr 4));
 end;
 
 procedure RefreshTheme;
@@ -1822,8 +1811,6 @@ begin
       AH=00h preserves CX, so the old `KeyFlags := reg.CH` was always 0. }
   KeyFlags := PByte(Ptr($0040, $0017))^;
   Inc(KeyCount);
-  LastKeyCh := Ord(KeyCh);
-  LastKeyScan := KeyScan;
   { Keep the edge state honest while keys are flowing: Alt+letter arrives with
     Alt still held, and that press must not be reported as a fresh bare-Alt. }
   AltLastDown := AltHeldNow;
@@ -2053,32 +2040,6 @@ begin
   else begin s := ''; while n > 0 do begin s := Chr(48 + (n mod 10)) + s; n := n div 10; end; end;
   if neg then s := '-' + s;
   Result := s;
-end;
-
-{ PIT counter 0 counts down at 1.193182 MHz and reloads every 54.9 ms; unwrapped
-  latch reads give 0.84 us resolution. Inert unless /P is on the command line. }
-function PitTicks: LongInt;
-var lo, hi: Byte;
-begin
-  Port[$43] := $00;              { latch counter 0, binary }
-  lo := Port[$40];
-  hi := Port[$40];
-  PitTicks := lo + (LongInt(hi) shl 8);
-end;
-
-function TicksBetween(t0, t1: LongInt): LongInt;
-var d: LongInt;
-begin
-  d := t0 - t1;                  { the counter counts DOWN }
-  if d < 0 then Inc(d, 65536);
-  TicksBetween := d;
-end;
-
-{ ticks -> tenths of a millisecond (PIT counter 0: 1193.182 ticks per ms) }
-function PitToMs10(t: LongInt): LongInt;
-begin
-  if t < 0 then t := 0;
-  PitToMs10 := (t * 1000 + 596) div 1193;
 end;
 
 { BIOS tick word (0040:6C) at 18.2065 Hz = 54.925 ms: too coarse for one frame,
@@ -3009,7 +2970,6 @@ end;
 
 procedure MoveRight;
 var line: string;
-  n: Integer;
 begin
   line := Lines[CurLine];
   if CurCol < Length(line) then
@@ -7276,7 +7236,6 @@ var
   Overlay, ForceChrome: Boolean;
   sig: LongInt;
   caretRow: LongInt;
-  t0, t1, t2, t3, t4, p0: LongInt;
 begin
   { overlays and menu popdowns paint over text rows: when they open or
     close, every visible row must be rebuilt afterwards }
@@ -7298,7 +7257,6 @@ begin
   PrevInMenu  := InMenu;
   PrevMenuSel := MenuSel;
   PrevSubOpen := SubOpen;
-  if PerfOn and PerfPhases then begin t0 := PitTicks; p0 := t0; end;
 
   sig := LongInt(Ord(InMenu)) + LongInt(Ord(InMenuBar)) * 2 + LongInt(MenuSel) * 4;
   if ForceChrome or (sig <> LastMenuSig) then
@@ -7307,9 +7265,7 @@ begin
   if ForceChrome or (CurFile <> LastTitleFile) then
   begin DrawTitleBar; LastTitleFile := CurFile; end;
 
-  if PerfOn and PerfPhases then t1 := PitTicks;
   DrawTextArea;
-  if PerfOn and PerfPhases then t2 := PitTicks;
 
   if ForceChrome then
   begin DrawFrame; ChromeStaticOk := True; end;   { no bottom border: EDIT has none }
@@ -7348,7 +7304,6 @@ begin
     DrawAbout;
   if InWelcome then
     DrawWelcome;
-  if PerfOn and PerfPhases then t3 := PitTicks;
   { DoFlush=False defers this to the caller: the Display dialog repaints its box
     after RenderAll and flushes once, so the box is in the same full-screen write
     instead of blinking out for the gap between two flushes (user 2026-12-08). } 
@@ -7403,15 +7358,6 @@ begin
     LastCurC := c;
     LastCurR := r;
   end;
-  if PerfOn and PerfPhases then
-  begin
-    t4         := PitTicks;
-    PerfTA     := TicksBetween(t1, t2);   { text rows                     }
-    PerfChrome := TicksBetween(t2, t3);   { borders, scrollbars, popups   }
-    PerfFlush  := TicksBetween(t3, t4);   { video diff + writes           }
-    PerfFrame  := TicksBetween(t0, t4);   { whole RenderAll               }
-    PerfPit    := TicksBetween(p0, t4);   { same span: must equal PerfFrame }
-  end;
 end;
 
 { /P only: times render paths with the BIOS tick word (0040:6C), the only clock
@@ -7422,7 +7368,6 @@ begin
   { PerfOn forces a status redraw and builds ~60 strings per frame, so the
     benches run with it off and turn it back on only to display results. }
   PerfOn := False;
-  PerfPhases := False;
   { CPU baseline: 50,000 adds of a 21-instruction/60-byte fetch-bound loop =
     ~12M clocks, ~2,514 ms at 4.77 MHz (measured 3,790 ms with DMA steal). }
   t0 := BiosTicks;
@@ -7476,14 +7421,8 @@ begin
   end;
   dt := BiosTicks - t0;
   BenchFull := TicksToMs10Per(dt, 30);
-  { 6. idle frame: nothing dirty anywhere, so this should read ~0. }
-  t0 := BiosTicks;
-  for i := 1 to 400 do RenderAll;
-  dt := BiosTicks - t0;
-  BenchIdle := TicksToMs10Per(dt, 400);
 
   PerfOn := True;
-  PerfPhases := True;
   { leave the screen in a known-good state }
   FullRedraw := True;
   MarkAllDirty;
@@ -8897,7 +8836,6 @@ end;
 
 var
   i: Integer;
-  r: Integer;
   BootTicks: LongInt;
   IsFileArg: Boolean;
   MouseWasBrowser: Boolean;
@@ -8906,7 +8844,7 @@ begin
     init, InitVideo probes and the first paint (shown with /P). }
   BootTicks := BiosTicks;
   { Usage: MARKIT [/M | /C] [/P] [FILE]  --  /M force mono mode 7, /C force
-    color mode 3, /P perf overlay (per-frame PIT timing + boot time). }
+    color mode 3, /P perf overlay (boot time, bench readout, telemetry row). }
   for i := 1 to ParamCount do
     if (ParamStr(i) = '/M') or (ParamStr(i) = '/m') then
       ParamForceMono := True
@@ -8916,7 +8854,6 @@ begin
       PerfOn := True
     else if (ParamStr(i) = '/B') or (ParamStr(i) = '/b') then
       ParamBench := True;
-  PerfPhases := True;   { live phase timing on; RunBench turns it off itself }
   LastVScroll := -1;
   LastHScroll := -1;
   LastCurC := -1;
