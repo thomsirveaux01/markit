@@ -178,8 +178,13 @@ shutdown procedure is in `rules.md`.
   ring at `0040:1E`, bumping the tail at `0040:1C`. **⚠ `[MEAS 2026-12-04]` this fallback is NOT usable in
   the container for MARKIT:** a direct ring write desyncs DOSBox's keyboard state and MARKIT replays
   buffered keys into a runaway (rock-stable when the ring is left alone), and it reads a stuffed entry as
-  `[char,scan]`, not `[scan,char]`. Ring-stuffing is a VM-only technique here; `Shift+<arrow>` is a VM-block
-  hand test.
+  `[char,scan]`, not `[scan,char]`. Ring-stuffing is a VM-only technique here.
+- **`Shift+<arrow>` IS container-testable — the old "VM-block hand test" claim was FALSE (2026-12-09).**
+  The cause of every earlier negative result: `doskey.py` combos fire shift-make/arrow/arrow-break/shift-break
+  as one **burst**, so the ISR has cleared `0040:17` before the app samples it. **Timed injection works:**
+  `/root/holdsel.py` (shift press → 0.5 s pause → arrow → pause → release) forms a real 28-byte selection
+  and `Ctrl+C` reports `Copied`. A/B proof: burst-after-reset gives `Selected 0 bytes`; held gives the span.
+  **Rule: for any modifier-held test, never trust a burst — separate the make from the use with a pause.**
 - **`ks.py` "DELIVERED" does NOT mean the key did anything.** The check is the BIOS keyboard-buffer
   head/tail, so it proves only that a scan code entered the buffer and left it — not that the app acted.
   Measured in EDIT: `f2`, and `f10` followed by `enter`, each reported `DELIVERED (head 20->22, tail 22)`
@@ -600,13 +605,19 @@ exception tables, not features); most of the data segment is the engine's consta
    an exception escaping `main`. **217 = unhandled exception; `try..finally` does NOT catch.**
 
 ## Deploy workflow (PROVEN) — ONLY on the user's explicit word
-1. Increment `APP_BUILD` in the app source. 2. Rebuild with the container recipe
-(`docs/harness-dosbox.md`).
-3. Graceful-shutdown DOSBox so the image flushes: `POST /api/v1/control/shutdown`, wait for exit.
-4. `mcopy -ov -i /dos/markit35.DSK /root/tui/markit-large.exe ::/MARKIT.EXE`; verify with `mdir -i`.
-5. Restart the stack, mount C: + A:, `boot -l c`, **run the app and confirm About shows the new build**.
-6. Sync back: `container exec dosbox-test base64 /dos/markit35.DSK > /tmp/img.b64`, then
-   `base64 -D -i /tmp/img.b64 -o <workingdir>/markit35.DSK`; verify md5. (**`cat` returns 0 bytes for
+The floppy is **wiped and rebuilt every deploy, never refreshed in place** (user order: in-place
+`mcopy -o` over an EXE can fragment it, and nothing on a test floppy is precious):
+1. Increment `APP_BUILD`; back up the working-dir `markit35.DSK` as `.bak-buildN-<date>` (`cp -c`).
+2. Rebuild fresh in a new container dir with the recipe above (md5-verify sources both sides).
+3. `dd if=/dev/zero` a fresh 1,474,560 B image → `mkfs.fat -F 12 -s 1 -r 224 -i 8B5248A9` (blessed
+   geometry; `mkfs.fat` needs the file to EXIST first) → `mlabel ::MARKIT` → `mcopy -oi` the payload in
+   (currently MARKIT.EXE + SAMPLE.MD + KEYDUMP.EXE). `fsck.fat -v`, `mdir`, then extract each file back
+   out and md5-compare.
+4. Boot C: (`/root/bootc-only.sh`), swap A: in at RUNTIME (`POST /api/v1/drive/swap` — boot-time A:
+   imgmount is the unreadable path), run the app, **confirm the welcome box/About shows the new build**.
+5. Exit the app cleanly, `POST /api/v1/control/shutdown` so the image flushes, then sync back:
+   `container exec dosbox-test base64 /dos/markit35.DSK > /tmp/img.b64` →
+   `base64 -D -i /tmp/img.b64 -o <workingdir>/markit35.DSK`; md5 both sides. (**`cat` returns 0 bytes for
    binary — use `base64`.**)
 
 ## Probing safely

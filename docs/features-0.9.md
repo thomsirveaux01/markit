@@ -7,8 +7,9 @@ what is **feasible, what it costs, and what is still undecided**; landed items c
 and their resolved decisions. Each item is taken up one at a time, and the open questions are
 resolved with the user before code.
 
-**Status (2026-12-06):** F1, F4, F6, F7, F8 done · F2 and F3 delegated to a subagent workstream,
-to be merged later · F5 awaits its feasibility pass.
+**Status (2026-12-09):** F1, F4, F6, F7, F8 done (F1 reworked to continuous-paragraph wrap 2026-12-08;
+latency measurement owed in the VM block) · F2 and F3 delegated to a subagent workstream, to be merged
+later · F5 awaits its feasibility pass. **v0.8.0a released to GitHub 2026-12-09** (build 42).
 
 Order of the master to-do entries in `rules.md` is F1..F8; the recommended *execution* order is at
 the bottom, and it is not the same.
@@ -179,8 +180,9 @@ knowing colour can't have it? Does highlighting default on?
 Options · Help (`View` dropped by the user 2026-12-05, `Tools` kept for the spellcheck entry);
 letters F E P M T O H, so Format is Alt+M, not Alt+F. The Paragraph menu fits the popdown without
 splitting (14 rows including dividers); only List Indent uses the flyout. Chords that shipped:
-**Strong Ctrl+B · Emphasis Ctrl+I · Hyperlink Ctrl+K** — the proposed Ctrl+U (underline) and
-Ctrl+E (code span) did not ship, and Ctrl+U later went to F8's Replace.
+**Strong Ctrl+B · Emphasis Ctrl+I · Underline Ctrl+U · Hyperlink Ctrl+K · Clear Format Ctrl+\\** —
+the proposed Ctrl+E (code span) did not ship. (Ctrl+U briefly went to Replace; Replace later dropped
+its chord and Ctrl+U became Underline, 2026-12-08.)
 
 Mechanically the cheapest of the four: menu content is table data (`MenuDefs` row plus the flat
 `MenuTxt`/`MenuDescs`/`MenuHot` tables), and applying formatting is a text transform that goes through
@@ -300,9 +302,10 @@ a hit is selected and scrolled into view, the dialog stays open (Enter = next, E
 Replace = the same search plus [Replace] (next hit, stays open) and [Replace All] (whole document,
 "N replaced"). Out: multi-line, case-sensitivity/whole-word/regex options, per-hit Y/N/A.
 
-**UI (approved):** Edit menu after Paste (EDIT-style; the item-index shift is accepted); chords
-Ctrl+L / Ctrl+U (EDIT.COM's own); Find accelerator `F`, Replace accelerator `R` (Redo moved to `E`
-to free it, 2026-12-07).
+**UI (approved):** Edit menu after Paste (EDIT-style; the item-index shift is accepted);
+**chords: Find is Ctrl+F** (2026-12-08, ex-Ctrl+L); the item is 'Find and replace' keeping
+accelerator `R` (Redo moved to `E` to free it, 2026-12-07), its chord dropped — Find and Replace
+share one dialog.
 
 **Decisions (user-approved 2026-12-05):** Replace All costs **N undo steps** (one per replacement;
 `core/undotape.pas` untouched); search semantics are case-insensitive, single-line, from caret,

@@ -68,15 +68,19 @@ immediately before a deploy**.
    double-delivered once (`saved1.md` arrived as `saved1.mded1.md`), so read the field back on screen before
    submitting anything that writes a file.
 
-   **Three keys this host cannot inject as themselves** (`keydump` records, both VMs, both DOS versions):
-   **`Shift+<arrow>`** arrives byte-identical to the plain arrow (`AL=$00`, scan `4B/4D/48/50`, `f17=$00`) by
-   both routes — `key code … using shift down` **and** an explicit shift make/break held around the arrow —
-   while Shift+F1 (`sc=$54`) and Shift+A (`AL=$41`) arrive correct with `f17=$02`, so the modifier path works
-   generally and only the arrow case is lost: **selection is unverifiable by injection.**
-   **`Ctrl+Ins`** vanishes or arrives as Ctrl+Backspace (`$08`/`$0E`) — fn+Delete+Ctrl is a macOS system
-   combination. **`Ctrl-Break`** needs a Pause key this keyboard has not got. Anything needing those three
-   goes through the guest-side ring stuff (`0040:17` + `(AL,scan)` at `0040:1E`, bump `0040:1C`) or a hand
-   session. **And do not trust `f17` from injection at all:** `Ctrl+V` read `$04` on one machine and `$00` on
+   **Two keys this host cannot inject as themselves:** **`Ctrl+Ins`** vanishes or arrives as
+   Ctrl+Backspace (`$08`/`$0E`) — fn+Delete+Ctrl is a macOS system combination. **`Ctrl-Break`** needs a
+   Pause key this keyboard has not got. Anything needing those goes through the guest-side ring stuff
+   (`0040:17` + `(AL,scan)` at `0040:1E`, bump `0040:1C`) or a hand session.
+   **`Shift+<arrow>` was WRONGLY on that list (corrected 2026-12-09):** every earlier negative (`f17=$00` by
+   both routes) came from burst injection — shift make/break fired in one burst, cleared before the app
+   sampled. **Timed injection (press shift, pause, arrow, pause, release) delivers the bit** — container-proven
+   with real selections forming (`/root/holdsel.py`). On a real keyboard the picture is machine-specific
+   (KEYDUMP, DOS 6.22/VGA VM, 2026-12-09): **right shift+arrow carries `f17=$01` rock-solid but a CORRUPT
+   char (`al='2'` on `sc=$50`)** — trust the scan, not the char (build 42 normalizes); **left shift+arrow
+   never sets the bit at keystroke time on that machine (`00/00`, 12/12, while held)** though idle `k17`
+   reads `02` and EDIT fails identically there — environmental, parked by the user.
+   **And do not trust `f17` from burst injection:** `Ctrl+V` read `$04` on one machine and `$00` on
    the other, and two of three `Alt+letter` sends arrived with `f17=$00` — match on `AL`/scan.
 
    **Key codes (`tools/vmprobes/ty.sh`):** `a`=0 `b`=11 `c`=8 `d`=2 `e`=14 `f`=3 `g`=5 `h`=4 `i`=34 `j`=38
