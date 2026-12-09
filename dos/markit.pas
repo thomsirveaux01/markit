@@ -1482,6 +1482,17 @@ begin
   if v > 127 then Result := Integer(v) - 256 else Result := Integer(v);
 end;
 
+{ The one place an INT 33h call happens: clear the record, load the function and
+  its CX/DX inputs, call. The caller reads the answer back out of reg. }
+procedure MouseIntr(var reg: Registers; fn: Word; cx: Word = 0; dx: Word = 0);
+begin
+  FillChar(reg, SizeOf(reg), 0);
+  reg.AX := fn;
+  reg.CX := cx;
+  reg.DX := dx;
+  Intr($33, reg);
+end;
+
 { ONE boolean guards both calls: 0001/0002 are a visibility COUNTER in some
   drivers, so an unbalanced pair can hide the pointer for good. }
 procedure MouseShowNow;
@@ -1490,9 +1501,7 @@ begin
   if MousePresent and not MouseShown then
   begin
     MouseShown := True;
-    FillChar(reg, SizeOf(reg), 0);
-    reg.AX := $0001;
-    Intr($33, reg);
+    MouseIntr(reg, $0001);
   end;
 end;
 
@@ -1502,9 +1511,7 @@ begin
   if MousePresent and MouseShown then
   begin
     MouseShown := False;
-    FillChar(reg, SizeOf(reg), 0);
-    reg.AX := $0002;
-    Intr($33, reg);
+    MouseIntr(reg, $0002);
   end;
 end;
 
@@ -1538,30 +1545,20 @@ begin
      far IRET $FF/7, RET $C3, RETF $CB. (CuteMouse's handler starts $FC CLD; MS
      MOUSE starts with a push - neither is masked by this test.) }
   if (b = $CF) or (b = $FF) or (b = $C3) or (b = $CB) then Exit;
-  FillChar(reg, SizeOf(reg), 0);
-  reg.AX := $0003;               { where the pointer is, before the reset moves it }
-  Intr($33, reg);
+  MouseIntr(reg, $0003);         { where the pointer is, before the reset moves it }
   px := reg.CX; py := reg.DX;
-  FillChar(reg, SizeOf(reg), 0);
-  reg.AX := $0000;               { the documented init/status call }
-  Intr($33, reg);
+  MouseIntr(reg, $0000);         { the documented init/status call }
   if reg.AX <> $FFFF then Exit;  { a vector that is not a driver: not ours to use }
   MousePresent := True;
   MouseBtnCount := reg.BX and $FF;
   { 0000 recentres the pointer. Jumping it under the user's hand at startup is not
     "leave the driver as we found it", so put it back. }
-  FillChar(reg, SizeOf(reg), 0);
-  reg.AX := $0004; reg.CX := px; reg.DX := py;
-  Intr($33, reg);
-  FillChar(reg, SizeOf(reg), 0);
-  reg.AX := $0011;               { WheelAPI signature; unassigned elsewhere, so a
+  MouseIntr(reg, $0004, px, py);
+  MouseIntr(reg, $0011);         { WheelAPI signature; unassigned elsewhere, so a
                                      driver that lacks it echoes AX back unharmed }
-  Intr($33, reg);
   MouseWheelApi := (reg.AX = $574D);
   MouseWheelDev := MouseWheelApi and ((reg.CX and $0001) <> 0);
-  FillChar(reg, SizeOf(reg), 0);
-  reg.AX := $0026;               { max virtual coordinates (a read) }
-  Intr($33, reg);
+  MouseIntr(reg, $0026);         { max virtual coordinates (a read) }
   if (Integer(reg.CX) >= COLS) and (Integer(reg.DX) >= ScreenRows) then
   begin
     MouseCellW := (Integer(reg.CX) + 1) div COLS;
@@ -1589,19 +1586,11 @@ var reg: Registers; px, py: Word; wasShown: Boolean;
 begin
   if not MousePresent then Exit;
   wasShown := MouseShown;
-  FillChar(reg, SizeOf(reg), 0);
-  reg.AX := $0003;               { position before the reset moves it }
-  Intr($33, reg);
+  MouseIntr(reg, $0003);         { position before the reset moves it }
   px := reg.CX; py := reg.DX;
-  FillChar(reg, SizeOf(reg), 0);
-  reg.AX := $0000;               { re-detect the mode's geometry; recentres + hides }
-  Intr($33, reg);
-  FillChar(reg, SizeOf(reg), 0);
-  reg.AX := $0004; reg.CX := px; reg.DX := py;   { restore the position }
-  Intr($33, reg);
-  FillChar(reg, SizeOf(reg), 0);
-  reg.AX := $0026;               { max virtual coordinates of the NEW mode }
-  Intr($33, reg);
+  MouseIntr(reg, $0000);         { re-detect the mode's geometry; recentres + hides }
+  MouseIntr(reg, $0004, px, py);   { restore the position }
+  MouseIntr(reg, $0026);         { max virtual coordinates of the NEW mode }
   if (Integer(reg.CX) >= COLS) and (Integer(reg.DX) >= ScreenRows) then
   begin
     MouseCellW := (Integer(reg.CX) + 1) div COLS;
@@ -1613,9 +1602,7 @@ begin
   MouseMapCell;
   if wasShown then
   begin
-    FillChar(reg, SizeOf(reg), 0);
-    reg.AX := $0001;             { the reset hid it; bring it back if it was up }
-    Intr($33, reg);
+    MouseIntr(reg, $0001);       { the reset hid it; bring it back if it was up }
     MouseShown := True;
   end
   else
@@ -1642,9 +1629,7 @@ var reg: Registers;
 begin
   MouseEvt := ME_NONE;             { one delivery per poll: a dropped event cannot spin }
   if not MousePresent then Exit;
-  FillChar(reg, SizeOf(reg), 0);
-  reg.AX := $0003;
-  Intr($33, reg);
+  MouseIntr(reg, $0003);
   x := reg.CX; y := reg.DX;
   btn := reg.BX and $FF;
   whl := 0;
@@ -1652,13 +1637,9 @@ begin
     wheel is attached: CTMOUSE without /O answers 574D with CX=0, and BH is then
     padding, so an ordinary button word would read as a phantom scroll. }
   if MouseWheelApi and MouseWheelDev then whl := Sgn8((reg.BX shr 8) and $FF);
-  FillChar(reg, SizeOf(reg), 0);
-  reg.AX := $0005; reg.BX := 0;    { left presses since the last call }
-  Intr($33, reg);
+  MouseIntr(reg, $0005);         { left presses since the last call }
   lp := reg.BX;
-  FillChar(reg, SizeOf(reg), 0);
-  reg.AX := $0006; reg.BX := 0;    { left releases since the last call }
-  Intr($33, reg);
+  MouseIntr(reg, $0006);         { left releases since the last call }
   lr := reg.BX;
 
   if whl <> 0 then Inc(MouseWheelAcc, whl);
@@ -2729,6 +2710,23 @@ begin
   if CurCol > Length(Lines[CurLine]) then CurCol := Length(Lines[CurLine]);
 end;
 
+{ Wrap off: the legacy line maths ClampCaretToViewport no-ops over -- clamp the
+  caret's line into the viewport's range, then its column. SetVScroll and
+  WheelScroll both carry the caret this way. }
+procedure CarryCaretInView;
+var visH, nl: Integer;
+begin
+  visH := EDIT_BOTTOM - EDIT_TOP + 1;
+  nl := CurLine;
+  if nl < VScroll then nl := VScroll
+  else if nl >= VScroll + visH then nl := VScroll + visH - 1;
+  if nl <> CurLine then
+  begin
+    CurLine := nl;
+    if CurCol > Length(Lines[CurLine]) then CurCol := Length(Lines[CurLine]);
+  end;
+end;
+
 procedure DeleteLine(idx: Integer);
 var i: Integer;
 begin
@@ -3299,7 +3297,6 @@ end;
   caret with it. UpdateScroll runs after every event and snaps VScroll back to keep
   the caret visible, so a view move that leaves the caret behind is silently undone. }
 procedure SetVScroll(want: LongInt);
-var visH, nl: Integer;
 begin
   if want < 0 then want := 0;
   if WrapOn then
@@ -3312,15 +3309,7 @@ begin
   begin
     if want > High(Lines) then want := High(Lines);
     VScroll := want;
-    visH := EDIT_BOTTOM - EDIT_TOP + 1;
-    nl := CurLine;
-    if nl < VScroll then nl := VScroll
-    else if nl >= VScroll + visH then nl := VScroll + visH - 1;
-    if nl <> CurLine then
-    begin
-      CurLine := nl;
-      if CurCol > Length(Lines[CurLine]) then CurCol := Length(Lines[CurLine]);
-    end;
+    CarryCaretInView;
   end;
 end;
 
@@ -3341,7 +3330,7 @@ end;
   as Page Up/Down carry it: leave the caret outside the window and UpdateScroll
   snaps the scroll straight back, which reads as a wheel that does nothing. }
 procedure WheelScroll;
-var visH, nl: Integer;
+var visH: Integer;
 begin
   visH := EDIT_BOTTOM - EDIT_TOP + 1;
   while MouseWheelAcc > 0 do     { WheelAPI: positive = rolled down/away from the user }
@@ -3360,16 +3349,7 @@ begin
   if WrapOn then
     ClampCaretToViewport
   else
-  begin
-    nl := CurLine;
-    if nl < VScroll then nl := VScroll
-    else if nl >= VScroll + visH then nl := VScroll + visH - 1;
-    if nl <> CurLine then
-    begin
-      CurLine := nl;
-      if CurCol > Length(Lines[CurLine]) then CurCol := Length(Lines[CurLine]);
-    end;
-  end;
+    CarryCaretInView;
 end;
 
 procedure HandleMouseText;
