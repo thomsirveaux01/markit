@@ -123,12 +123,32 @@ paths + table row-continuation and tagfilter edge cases).
   (all extensions, `--unsafe`) on both GFM inputs; CM output identical to the
   reference base layer except the documented 0.29-vs-0.31.2 emphasis case.
 
-**Post-split status (2026-12-09):** the runs above predate the compile-time
-split (runtime-flavour build). Native re-verification after the split is
-green: expcheck 3/3 OK per config, SAMPLE.MD renders 5,993 B in both. Owed
-before any markitGH.exe deploy: the on-target re-run of the split `-dGFM`
-build plus the capacity ladder on the GFM config. The CM side is covered by
-byte-identity with the field-proven build-42 binary.
+**Post-split status (2026-12-10):** on-target (i8086, DOSBox / MS-DOS 3.30,
+container) runs of the split builds, compared against native:
+
+- Standard inputs, GFM config: all three exports byte-identical to native
+  (5,993 + 18,015 + 3,364 B).
+- Capacity ladder, GFM config: U2047/U2048/U2049 (2,048/2,049/2,050 lines),
+  U30K (30,000 B), ENT3 (2,125 entities) — first-position exports all
+  byte-identical to native (22,634 / 22,645 / 22,656 / 30,117 / 17,501 B).
+  A >32,767 B doc (BIG, 64,893 B) dies with a 0-byte log: it is outside the
+  app's MaxDocBytes contract and expcheck's 16-bit string read cannot hold it
+  — expected ceiling behaviour, not a regression.
+
+**Finding — second-export corruption on i8086 (OPEN, both configs):** when the
+first export of a process is a large document (≥22.5 KB / ≥2,047 lines tested;
+5.4 KB does not trigger), the NEXT export in the same process is deterministically
+corrupted on target — byte-identical anomaly in the CM and GFM configs (19,169 B
+vs the correct 18,015 B; 13 NUL bytes; the same ~476 B fragment of GFMREF.MD
+repeated, starting at source byte 2,893 / line 168; the file tail matches the
+correct output). Reproduced across four independent boots with a small-doc
+control and fresh dirs (X1–X5, Y0–Y2, Z0); native builds unaffected; the run
+logs OK regardless. The app's ExportHtml has the same parser lifecycle (fresh
+Create per export), so an app session that exports a large document and then
+exports again can reach it — latent in the shipped markit.exe (engine
+byte-identical to build 42), i.e. not a merge regression. The standard expcheck
+inputs never trigger it (SAMPLE.MD is small), so the branch-era on-target
+greens stand but did not cover this combination.
 
 ## App integration
 
