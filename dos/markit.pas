@@ -18,8 +18,8 @@ uses Dos, cmark, cmarkutil, undotape;
 
 const
   { APP_BUILD moves only on a deploy (rules.md), never for a test build. }
-  APP_VERSION = 'v0.8.0a';
-  APP_BUILD   = 42;
+  APP_VERSION = 'v0.8.1a';
+  APP_BUILD   = 43;
 
   COLS    = 80;
   MAXROWS = 50;   { F7: static video buffers are sized to the tallest mode (80x50) }
