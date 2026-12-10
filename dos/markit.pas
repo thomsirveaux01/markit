@@ -823,8 +823,9 @@ begin
   { The erase byte, paired with Ch := 32 on every write (FillRect / ClearShadow),
     so its fg nibble never renders -- spent on the hardware cursor instead: the
     adapter paints the cursor block in the cell's fg colour, so fg := bg
-    camouflages the caret on every blank cell. Colour: fg := bg xor $07,
-    differing by construction. Mono: the field lights only when ink is $00
+    camouflages the caret on every blank cell. Colour: the theme body fg, so the
+    caret matches the text (a bg-derived xor nibble decoded brown on Blue).
+    Mono: the field lights only when ink is $00
     (else the striped-body bug), so bright body erases to $70, dark to $00;
     caret-over-blank on mono is an unmeasured VM question. Never pair bBody with
     a glyph: its fg would show. Never $F0: same field, but it blinks. }
@@ -834,7 +835,7 @@ begin
     else bBody := $00;
   end
   else
-    bBody := Byte((Ink[sfBody].bg shl 4) or (Ink[sfBody].bg xor $07));
+    bBody := Byte((Ink[sfBody].bg shl 4) or Ink[sfBody].fg);
 end;
 
 { MarkAllDirty lives with the document code, far below; ApplyTheme needs it to
