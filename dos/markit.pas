@@ -254,8 +254,9 @@ var
   InWelcome: Boolean;  { the first-open intro box (name + version + "press ESC") }
 
   { Editing mode (user decisions 2026-12-10): False = insert (launch default),
-    True = overwrite, bare INS toggles; caret block-vs-underscore and the OVR
-    indicator follow it; overwrite replaces the WHOLE char under the caret, no-op at EOL. }
+    True = overwrite, bare INS toggles; underscore caret in insert, full block in
+    overwrite (user, 2026-12-10); OVR indicator only in overwrite; overwrite
+    replaces the WHOLE char under the caret, no-op at EOL. }
   Overwrite: Boolean;
   { Overwrite run buffer: a contiguous overwrite run is ONE undo patch, matching
     how a typed insert run coalesces (TapeRecord only coalesces pure inserts, so
@@ -1393,8 +1394,8 @@ end;
 { CH/CL are scanlines WITHIN the character cell and the font height varies with
   the mode (BDA 0040:0085: 16 at 25 rows, 8 at 43/50 -- SetScreenRows' font
   verify already relies on it), so both caret shapes derive from it: insert =
-  full block, overwrite = one-scanline underscore at the cell bottom. The
-  registers hold 5 bits, hence the clamp. }
+  one-scanline underscore at the cell bottom, overwrite = full block (user,
+  2026-12-10). The registers hold 5 bits, hence the clamp. }
 procedure ApplyCursorShape;
 var reg: Registers; h: Byte;
 begin
@@ -1402,8 +1403,8 @@ begin
   if (h < 1) or (h > 31) then h := 16;
   FillChar(reg, SizeOf(reg), 0);
   reg.AH := $01;
-  if Overwrite then begin reg.CH := h - 1; reg.CL := h - 1; end
-  else begin reg.CH := 0; reg.CL := h - 1; end;
+  if Overwrite then begin reg.CH := 0; reg.CL := h - 1; end
+  else begin reg.CH := h - 1; reg.CL := h - 1; end;
   Intr($10, reg);
 end;
 
