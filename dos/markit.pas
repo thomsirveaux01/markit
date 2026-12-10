@@ -7052,7 +7052,7 @@ var r: Integer;
 const
   txt: array[0..6] of string = (
 {$IFDEF GFM}
-    'Time To Mark It! GFM Edition',
+    'Time to Mark It! GFM Edition',
 {$ELSE}
     'Time to Mark It!',
 {$ENDIF}
@@ -7091,7 +7091,7 @@ var BT, c: Integer;
   vs: string;
 const
 {$IFDEF GFM}
-  NAME   = 'Time To Mark It! GFM Edition';
+  NAME   = 'Time to Mark It! GFM Edition';
   TAG    = 'A GitHub-Flavored Markdown editor for DOS.';
 {$ELSE}
   NAME   = 'Time to Mark It!';
