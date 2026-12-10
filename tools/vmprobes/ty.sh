@@ -10,7 +10,7 @@ BS=$'\\'   # a single backslash, for safe comparison (unusable as a case pattern
 #   mode alt -> bare Alt HELD (an instant key code 58 lands only sporadically)
 #   mode altkey -> Alt + one letter, for the menu contract's Alt+<hotkey>
 #   mode keys -> space-separated NAMED keys, the modifier/NAV path `kc` cannot
-#               express: Shift+Tab, F10, Esc, arrows, Ctrl-C (Batch 9 needs all)
+#               express: Shift+Tab, F10, Esc, arrows, Ctrl-C (the VM pass needs all)
 # docs/harness-86box.md: frontmost + ONE KEY CODE AT A TIME is the only path that works.
 pid=$1; mode=$2; delay=$3; text=$4; enter=$5
 

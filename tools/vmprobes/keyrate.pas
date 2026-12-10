@@ -1,4 +1,4 @@
-{ KEYRATE.COM - keystroke injection ceiling probe (Batch 9 VM phase).
+{ KEYRATE.COM - keystroke injection ceiling probe (VM pass).
   Resident by design: a one-shot probe costs a 14 s floppy launch per data point,
   so KEYRATE takes an unlimited series of bursts instead --
     Ctrl-Z ($1A) ends the current burst, reports it, starts the next

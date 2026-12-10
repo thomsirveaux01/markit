@@ -166,8 +166,8 @@ Hitting the cap kills the session mid-pass, so images are a budget -- count them
   all four echoes back → Enter → read the results with `ocr` (0 images).
 * **Pixels stay mandatory** for what OCR cannot see: colour, intensity, inverse video, blink
   and cursor position -- i.e. every adapter/attribute rendering judgement, which is the whole
-  point of Batch 9. Budget those views; spend nothing else on pixels.
-* Rotate a **fresh session per Batch 9 sub-phase** rather than one long session; the budget
+  point of the VM pass. Budget those views; spend nothing else on pixels.
+* Rotate a **fresh session per VM-pass sub-phase** rather than one long session; the budget
   cannot be reclaimed inside a session.
 
 ## Measuring free RAM with the app loaded

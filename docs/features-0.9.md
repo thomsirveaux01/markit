@@ -19,7 +19,7 @@ the bottom, and it is not the same.
 ## F1 — Soft wrap (default on, toggle in Options)
 
 **Done (2026-12-04).** The 8088-floor keystroke-latency confirmation is owed in the VM block
-(Batch 9). Wrap persistence arrived with the separate `MARKIT.INI` config work (2026-12-05), not
+(rules.md open issues / questions). Wrap persistence arrived with the separate `MARKIT.INI` config work (2026-12-05), not
 the F5 pass.
 
 **Contract:** display-only. The document bytes are never touched — no inserted newlines, real `$09`
@@ -263,7 +263,7 @@ paths. Sources: RBIL Table 00010 note [17] (via the `pc-video-adapters` skill), 
 explicit cursor shape), dosbench's INT 10h AH=11h guide, and Ferraro, *Programmer's Guide to the EGA,
 VGA and Super VGA Cards* 3rd ed, Table 2.3. **Container measurement (2026-12-05) diverges from the
 sources above:** `AX=1112h` is what gives 43/50 rows in the container; `AX=1102h` gives 25. The app
-ships the 1112h call; the real-hardware re-check is owed in the VM block (Batch 9).
+ships the 1112h call; the real-hardware re-check is owed in the VM block (rules.md open issues / questions).
 
 **Why it is cheap for this app specifically (two lucky properties):**
 1. **The 160-byte row stride is unchanged.** 80×25 is 25 rows × 160 B; 80×50 is 50 rows × 160 B. The

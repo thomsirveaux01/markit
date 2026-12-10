@@ -1,5 +1,5 @@
 program hwprobe;
-(* Batch 9 probe. Two jobs in one boot.
+(* VM-pass probe. Two jobs in one boot.
 
    1. CLOCK - settle "is this VM underclocked?" ABSOLUTELY.
    The BIOS tick word (0040:6C) is driven by the PIT, which 86Box runs in real
