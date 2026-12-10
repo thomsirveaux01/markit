@@ -167,24 +167,31 @@ begin
 end;
 
 { Split on #13/#10 (CRLF as a unit) and rejoin with #10: the net effect of
-  LoadFile's split plus ExportHtml's join, in one pass. }
+  LoadFile's split plus ExportHtml's join, in one pass. Two identical scans,
+  one SetLength, Move per line - the app's ExportHtml pattern: a
+  `Result := Result + ...` chain corrupts on i8086 once the heap carries the
+  churn of a prior large export (second-export anomaly, docs/gfm.md). }
 function BuildBody(const data: string): string;
 var
-  i, start: Integer;
+  i, start, n, pos: Integer;
+  c: Char;
   first: Boolean;
 begin
-  Result := '';
+  { pass 1 - the exact joined size, same scan as pass 2 so the two cannot
+    disagree (the DoSplit rule). }
+  n := 0;
   first := True;
   start := 1;
   i := 1;
   while i <= Length(data) do
   begin
-    if (data[i] = #13) or (data[i] = #10) then
+    c := data[i];
+    if (c = #13) or (c = #10) then
     begin
-      if not first then Result := Result + #10;
-      Result := Result + Copy(data, start, i - start);
+      if not first then Inc(n);
+      Inc(n, i - start);
       first := False;
-      if (data[i] = #13) and (i < Length(data)) and (data[i + 1] = #10) then
+      if (c = #13) and (i < Length(data)) and (data[i + 1] = #10) then
         Inc(i, 2)
       else
         Inc(i);
@@ -195,8 +202,45 @@ begin
   end;
   if start <= Length(data) then
   begin
-    if not first then Result := Result + #10;
-    Result := Result + Copy(data, start, Length(data) - start + 1);
+    if not first then Inc(n);
+    Inc(n, Length(data) - start + 1);
+  end;
+
+  SetLength(Result, n);
+  pos := 1;
+  first := True;
+  start := 1;
+  i := 1;
+  while i <= Length(data) do
+  begin
+    c := data[i];
+    if (c = #13) or (c = #10) then
+    begin
+      if not first then
+      begin
+        Result[pos] := #10;
+        Inc(pos);
+      end;
+      if i > start then Move(data[start], Result[pos], i - start);
+      Inc(pos, i - start);
+      first := False;
+      if (c = #13) and (i < Length(data)) and (data[i + 1] = #10) then
+        Inc(i, 2)
+      else
+        Inc(i);
+      start := i;
+    end
+    else
+      Inc(i);
+  end;
+  if start <= Length(data) then
+  begin
+    if not first then
+    begin
+      Result[pos] := #10;
+      Inc(pos);
+    end;
+    Move(data[start], Result[pos], Length(data) - start + 1);
   end;
 end;
 
