@@ -479,6 +479,24 @@ b)c</p>
 <?php ?>*a*
 === 187 ===
 <!-- x --><b>t</b>
+=== 188 ===
+<p><strong><strong>foo</strong></strong></p>
+=== 189 ===
+<p>a <xmp> b</p>
+=== 190 ===
+<p><script>x</script></p>
+=== 191 ===
+<ul>
+<li>[ ] foo</li>
+<li>[x] bar</li>
+</ul>
+=== 192 ===
+<p>A proper ~strikethrough~.</p>
+<p>~~two~~ ~~~three~~~ ~mismatch~~</p>
+=== 193 ===
+<p>| a | b |
+| --- | --- |
+| c | d |</p>
 === 153 ===
 <div>
 <!-- c -->

@@ -6,7 +6,7 @@
  * disagree everywhere the spec has no example and stay 652/652 green. This is
  * the gate that priced and checked the merges of the two HTML grammars and the
  * two link-reference-definition parsers.
- * WHAT: renders 187 inputs (each aimed at a branch the spec does not exercise)
+ * WHAT: renders 193 inputs (each aimed at a branch the spec does not exercise)
  * plus sample.md as one stream; the output must be byte-identical before and
  * after a refactor that claims to preserve behaviour.
  * RUN (from the repo root; fresh output dir, a stale .ppu is a trap):
@@ -48,7 +48,7 @@ begin
   New(p, Create);
   try
     b := p^.Parse(md);
-    RenderBlockToStream(b, @WriteStr);
+    RenderBlockToStream(b, @WriteStr, flavorCommonMark);
   finally
     Dispose(p);
   end;
@@ -262,6 +262,16 @@ begin
   T(185, '<!DOCTYPE html>*a*');
   T(186, '<?php ?>*a*');
   T(187, '<!-- x --><b>t</b>');
+  { GFM leak guards (CommonMark flavour must stay literal) ------
+    G1-G4 add GFM-gated branches to the emphasis, raw-HTML, list,
+    inline-delimiter and block-structure paths; these pin the CommonMark
+    behaviour those branches must not touch. }
+  T(188, '____foo____');
+  T(189, 'a <xmp> b');
+  T(190, '<p><script>x</script></p>');
+  T(191, '- [ ] foo' + #10 + '- [x] bar');
+  T(192, 'A proper ~strikethrough~.' + #10 + #10 + '~~two~~ ~~~three~~~ ~mismatch~~');
+  T(193, '| a | b |' + #10 + '| --- | --- |' + #10 + '| c | d |');
   { mixed documents that hit several sites at once -------------- }
   T(153, #10 + '<div>' + #10 + '<!-- c -->' + #10 + '<![CDATA[x]]>' + #10 + '<?y?>' + #10 + '<!z>' + #10 + '</div>' + #10 + #10 + '## Head' + #10 + #10 + '5. [a][r]' + #10 + #10 + '[r]: /u "t"');
   T(154, StringOfChar('x', 3000) + ' <b>bold</b> ' + StringOfChar('y', 3000));

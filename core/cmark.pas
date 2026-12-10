@@ -4,14 +4,24 @@
 {$mode objfpc}{$H+}
 unit cmark;
 
+{ The GFM code pushed this unit past the 64 KB per-module code limit (the
+  LARGE model still caps one module's code at 64 KB): HUGECODE puts each
+  procedure in its own segment. }
+{$HUGECODE on}
+
 interface
 
 type
+  { Markdown dialect: CommonMark only, or GFM (CommonMark + the five GFM
+    extensions; the gate and its provenance are in tests/gfm_test.pas). }
+  TFlavor = (flavorCommonMark, flavorGFM);
+
   TBlockType = (btParagraph, btHeading, btThematicBreak, btCodeBlock,
-                btBlockQuote, btList, btListItem, btHtmlBlock, btDocument);
+                btBlockQuote, btList, btListItem, btHtmlBlock, btDocument,
+                btTable, btTableRow, btTableCell);
 
   TInlineType = (itText, itNewline, itHardBreak, itCodeSpan, itEmph, itStrong,
-                 itLink, itImage, itHtmlInline, itBackslashEscape);
+                 itStrike, itLink, itImage, itHtmlInline, itBackslashEscape);
 
   { A slice of pooled document text: an address and a length, and NOTHING else.
     A managed field here means i8086 refcount bookkeeping on every assignment. }
@@ -66,6 +76,7 @@ type
     markerWidth: Byte;
     padding: Byte;
     itemHasParagraph: Boolean;
+    taskChecked: Byte;   { GFM: 0 not a task item, 1 unchecked, 2 checked }
     lastLineBlank: Boolean; { cmark CMARK_NODE__LAST_LINE_BLANK }
     inlines: PInline;
   end;
@@ -112,9 +123,18 @@ type
     function TryRefDefAt(firstLine: string; firstLineIdx: Integer;
                          singleLine: Boolean): Integer;
     procedure ParseInlinesInTree(B: PBlock);
+    procedure TblCellAdd(const S: string; APos, ALen: Integer);
+    function ParseTableRow(const S: string; out AParaOffset: Integer): Boolean;
+    function TryOpenTableHeader(P: PBlock; const S: string;
+      ALineNo: Integer): Boolean;
+    function TryAddTableRow(T: PBlock; const S: string;
+      ALineNo: Integer): Boolean;
+    function ClosesTableRow(const S: string): Boolean;
     procedure DoSplit(const AText: string);
   public
     Root: PBlock;
+    { Dialect for Parse; set after Create, before Parse. }
+    Flavor: TFlavor;
     constructor Create;
     destructor Destroy;
     function Parse(const AText: string): PBlock;
@@ -124,7 +144,7 @@ type
     NewInstance/Dispatch/Create family, allocated with New/Dispose. } 
   PParser = ^TParser;
 
-  procedure RenderBlockToStream(B: PBlock; W: TWriteProc);
+  procedure RenderBlockToStream(B: PBlock; W: TWriteProc; Flavor: TFlavor);
 
   { A failed allocation marks this flag instead of raising: the tree is left
     incomplete but safe to free, and an unchecked nil GetMem would write the IVT. }
@@ -140,6 +160,14 @@ var
   GRenderLast: Char;
   { the outer write proc for the current render pass (set by RenderBlockToStream) }
   GTargetW: TWriteProc;
+  { flavour of the current render pass (set by RenderBlockToStream, read by the
+    GFM render rules deep in the recursion) }
+  GRenderFlavor: TFlavor;
+  { GFM table row parse scratch: one line at a time, pooled cell text. A global
+    (not a TParser field) so the record size, and the heap layout, is unchanged. }
+  GTblCells: PSlice;
+  GTblCellCap: Integer;
+  GTblCellCount: Integer;
 
 procedure GW(const s: string);
 begin
@@ -156,7 +184,8 @@ procedure FinalizeLists(B: PBlock); forward;
 procedure ClearAncestorFlags(B: PBlock); forward;
 function EndsWithBlankLine(B: PBlock): Boolean; forward;
 function ParseInlineString(const S: string; ARefs: PLinkRef;
-  ARefLabels: PSlice; ARefCount: Integer): PInline; forward;
+  ARefLabels: PSlice; ARefCount: Integer; AFlavor: TFlavor): PInline; forward;
+procedure GfmPostprocessEmails(Root: PInline); forward;
 procedure FreeInline(I: PInline); forward;
 function DecodeUrlOrTitle(const S: string): string; forward;
 function PlainText(I: PInline): string; forward;
@@ -574,6 +603,7 @@ begin
   Result^.markerWidth := 0;
   Result^.padding := 0;
   Result^.itemHasParagraph := False;
+  Result^.taskChecked := 0;
   Result^.lastLineBlank := False;
   Result^.inlines := Nil;
 end;
@@ -1554,6 +1584,7 @@ end;
 
 constructor TParser.Create;
 begin
+  Flavor := flavorCommonMark;
   FCurrent := Nil;
   FRefs := Nil;
   FRefLabels := Nil;
@@ -1672,6 +1703,23 @@ begin
       PoolAddSubstr(AText, start, Length(AText) - start + 1));
     Inc(FLineCount);
   end;
+end;
+
+{ GFM task list (tasklist.c): the 1-based index of the '[' that opens a task
+  marker at the start of S (after leading blanks), else 0. The marker is '[' +
+  blank/x/X + ']' + a blank; 4+ leading columns are an indented code block, so
+  case 9 only ever sees 0-3. }
+function TaskListMarkerAt(const S: string): Integer;
+var
+  i: Integer;
+begin
+  Result := 0;
+  i := 1;
+  while (i <= Length(S)) and IsBlankChar(S[i]) do Inc(i);
+  if (i + 3 <= Length(S)) and (S[i] = '[') and
+     ((S[i + 1] = ' ') or (S[i + 1] = 'x') or (S[i + 1] = 'X')) and
+     (S[i + 2] = ']') and IsBlankChar(S[i + 3]) then
+    Result := i;
 end;
 
 { Opens blocks as children of parent from S (parent's markers already stripped,
@@ -1835,7 +1883,22 @@ begin
   { 9. Paragraph (leading whitespace of the first line is not content) }
   b := NewBlock(btParagraph, lineNo);
   AppendChild(parent, b);
-  AddLine(b, TrimLeft(S));
+  if (Flavor = flavorGFM) and (parent^.bt = btListItem) and
+     (parent^.firstChild = b) then
+  begin
+    i := TaskListMarkerAt(S);
+    if i > 0 then
+    begin
+      { GFM: the item's first block begins with a task marker; the marker is
+        replaced by a checkbox at render time (tasklist.c). } 
+      parent^.taskChecked := Ord(S[i + 1] in ['x', 'X']) + 1;
+      AddLine(b, TrimLeft(Copy(S, i + 3, Length(S) - i - 2)));
+    end
+    else
+      AddLine(b, TrimLeft(S));
+  end
+  else
+    AddLine(b, TrimLeft(S));
   FCurrent := b;
   Result := b;
 end;
@@ -1879,6 +1942,9 @@ begin
   s2 := StripCols(S, SC, ccol);
   OpenNewBlocks(b, s2, SC + ccol, lineNo);
 end;
+
+{ declared later with the table row parser; the paragraph branch needs it } 
+function IsTableDelimiterLine(const S: string): Boolean; forward;
 
 function TParser.Parse(const AText: string): PBlock;
 var
@@ -2137,6 +2203,13 @@ begin
       { all containers matched }
       if FCurrent^.bt = btParagraph then
       begin
+        { GFM tables: a delimiter row under a matching header row converts the
+          paragraph (try_opening_table_header); setext was tried above, so a
+          bare `---` underline keeps heading priority. }
+        if (Flavor = flavorGFM) and (not FCurrent^.setext) and
+           (IndentFrom(s, sc) < 4) and IsTableDelimiterLine(s) and
+           TryOpenTableHeader(FCurrent, s, i) then
+          Continue;
         { a paragraph is interrupted only by specific block types; anything else
           (indented code, HTML 7) lazy-continues it, whitespace stripped. }
         if InterruptsParagraph(s, True) then
@@ -2150,6 +2223,19 @@ begin
       else if FCurrent = doc then
       begin
         OpenNewBlocks(doc, s, sc, i);
+      end
+      else if FCurrent^.bt = btTable then
+      begin
+        { GFM: a line continues the table only as a bare row; a block prefix or
+          4-space indent closes it and the line is re-dispatched. }
+        if (IndentFrom(s, sc) < 4) and (not ClosesTableRow(s)) and
+           TryAddTableRow(FCurrent, s, i) then
+          Continue
+        else
+        begin
+          FCurrent := FCurrent^.parent;
+          OpenNewBlocks(FCurrent, s, sc, i);
+        end;
       end
       else
       begin
@@ -2281,6 +2367,356 @@ begin
   end;
 end;
 
+{ GFM tables (cmark-gfm table.c + ext_scanners.re): a delimiter row under a
+  matching header row turns the paragraph into a table; later lines are body
+  rows until a non-row line closes it. }
+
+{ spacechar of the table grammar: [ \t\v\f]. }
+function IsTableSpace(c: Char): Boolean;
+begin
+  Result := (c = ' ') or (c = #9) or (c = #11) or (c = #12);
+end;
+
+{ Length of "| space*" at S[Ai], or 0 (scan_table_cell_end). }
+function ScanTablePipe(const S: string; Ai: Integer): Integer;
+var
+  j: Integer;
+begin
+  if (Ai < 1) or (Ai > Length(S)) or (S[Ai] <> '|') then Exit(0);
+  j := Ai + 1;
+  while (j <= Length(S)) and IsTableSpace(S[j]) do Inc(j);
+  Result := j - Ai;
+end;
+
+{ Length of the cell run at S[Ai]: chars other than |, CR, LF; a backslash
+  before a pipe stays in the cell (scan_table_cell). }
+function ScanTableCell(const S: string; Ai: Integer): Integer;
+var
+  j, k, bs: Integer;
+begin
+  j := Ai;
+  while j <= Length(S) do
+  begin
+    if (S[j] = #13) or (S[j] = #10) then Break;
+    if S[j] = '|' then
+    begin
+      { a pipe ends the cell unless an odd run of backslashes precedes it
+        (escaped_char in the table grammar; \\| keeps the pipe a separator) }
+      k := j - 1;
+      bs := 0;
+      while (k >= Ai) and (S[k] = '\') do
+      begin
+        Inc(bs);
+        Dec(k);
+      end;
+      if (bs and 1) = 1 then
+      begin
+        Inc(j);
+        Continue;
+      end;
+      Break;
+    end;
+    Inc(j);
+  end;
+  Result := j - Ai;
+end;
+
+{ Length of a delimiter cell at S[Ai]: space* :? -+ :? space* (table_marker). }
+function ScanTableMarker(const S: string; Ai: Integer): Integer;
+var
+  j: Integer;
+begin
+  j := Ai;
+  while (j <= Length(S)) and IsTableSpace(S[j]) do Inc(j);
+  if (j <= Length(S)) and (S[j] = ':') then Inc(j);
+  if (j > Length(S)) or (S[j] <> '-') then Exit(0);
+  while (j <= Length(S)) and (S[j] = '-') do Inc(j);
+  if (j <= Length(S)) and (S[j] = ':') then Inc(j);
+  while (j <= Length(S)) and IsTableSpace(S[j]) do Inc(j);
+  Result := j - Ai;
+end;
+
+{ Length of "space* #10" at S[Ai], or 0 (scan_table_row_end; a single-line row
+  ends at the input's end instead, which the caller sees as the offset). }
+function ScanTableRowEnd(const S: string; Ai: Integer): Integer;
+var
+  j: Integer;
+begin
+  j := Ai;
+  while (j <= Length(S)) and IsTableSpace(S[j]) do Inc(j);
+  if (j <= Length(S)) and (S[j] = #10) then
+    Result := j - Ai + 1
+  else
+    Result := 0;
+end;
+
+{ True when the whole line is a delimiter row (scan_table_start from the first
+  non-space): pipe? marker (pipe marker)* pipe? space*. }
+function IsTableDelimiterLine(const S: string): Boolean;
+var
+  j, n: Integer;
+begin
+  j := 1;
+  while (j <= Length(S)) and IsTableSpace(S[j]) do Inc(j);
+  if (j <= Length(S)) and (S[j] = '|') then Inc(j);
+  n := ScanTableMarker(S, j);
+  if n = 0 then Exit(False);
+  Inc(j, n);
+  while (j <= Length(S)) and (S[j] = '|') do
+  begin
+    Inc(j);
+    n := ScanTableMarker(S, j);
+    if n = 0 then
+    begin
+      { no marker after this pipe: it is the trailing pipe, not a separator }
+      Dec(j);
+      Break;
+    end;
+    Inc(j, n);
+  end;
+  if (j <= Length(S)) and (S[j] = '|') then Inc(j);
+  while (j <= Length(S)) and IsTableSpace(S[j]) do Inc(j);
+  Result := j > Length(S);
+end;
+
+{ cmark-gfm unescape_pipes: drop the backslash of every `\|`. }
+function UnescapePipes(const S: string): string;
+var
+  i, w: Integer;
+begin
+  SetLength(Result, Length(S));
+  w := 0;
+  i := 1;
+  while i <= Length(S) do
+  begin
+    if (S[i] = '\') and (i < Length(S)) and (S[i + 1] = '|') then
+      Inc(i)
+    else
+    begin
+      Inc(w);
+      Result[w] := S[i];
+      Inc(i);
+    end;
+  end;
+  SetLength(Result, w);
+end;
+
+{ 'l'/'c'/'r' from a delimiter cell, #0 for none (try_opening_table_header). }
+function TableAlignOf(const sl: TSlice): Char;
+var
+  left, right: Boolean;
+begin
+  if sl.len = 0 then Exit(#0);
+  left := SliceChar(sl, 1) = ':';
+  right := SliceChar(sl, sl.len) = ':';
+  if left and right then
+    Result := 'c'
+  else if left then
+    Result := 'l'
+  else if right then
+    Result := 'r'
+  else
+    Result := #0;
+end;
+
+{ A table block's column count: the first two bytes of its info slice. }
+function TblColsOf(B: PBlock): Word;
+begin
+  Result := Word(Ord(SliceChar(B^.info, 1)) * 256 + Ord(SliceChar(B^.info, 2)));
+end;
+
+{ A table block's i-th column alignment (1-based): info byte 2+i. }
+function TblAlignAt(B: PBlock; i: Integer): Char;
+begin
+  Result := SliceChar(B^.info, 2 + i);
+end;
+
+{ One pooled cell into the row scratch: unescaped (\| -> |), then trimmed
+  (strbuf_trim; a cell holds no CR/LF). }
+procedure TParser.TblCellAdd(const S: string; APos, ALen: Integer);
+var
+  tmp: string;
+  t0, t1: Integer;
+begin
+  if ALen > 0 then
+  begin
+    tmp := UnescapePipes(Copy(S, APos, ALen));
+    t0 := 1;
+    t1 := Length(tmp);
+    while (t0 <= t1) and IsTableSpace(tmp[t0]) do Inc(t0);
+    while (t1 >= t0) and IsTableSpace(tmp[t1]) do Dec(t1);
+    if t0 <= t1 then
+      tmp := Copy(tmp, t0, t1 - t0 + 1)
+    else
+      tmp := '';
+  end
+  else
+    tmp := '';
+  SliceArrAppend(GTblCells, GTblCellCount, GTblCellCap, PoolAddStr(tmp));
+end;
+
+{ GFM table row (row_from_string): pipe? cell (pipe cell)* pipe? to end of
+  line; multi-line input: a line ending before the input's end is a preceding
+  paragraph, not a row - AParaOffset is the 1-based start of the row's line
+  (0 = the whole input is the row). Cells land in the row scratch, pooled. }
+function TParser.ParseTableRow(const S: string; out AParaOffset: Integer): Boolean;
+var
+  L, pos, cellLen, pipeLen, rowEndLen: Integer;
+begin
+  L := Length(S);
+  GTblCellCount := 0;
+  AParaOffset := 0;
+  Result := False;
+  if L = 0 then Exit;
+  pos := 1;
+  while (pos <= L) and IsTableSpace(S[pos]) do Inc(pos);
+  Inc(pos, ScanTablePipe(S, pos));
+  while pos <= L do
+  begin
+    cellLen := ScanTableCell(S, pos);
+    pipeLen := ScanTablePipe(S, pos + cellLen);
+    if (cellLen > 0) or (pipeLen > 0) then
+      TblCellAdd(S, pos, cellLen);
+    Inc(pos, cellLen + pipeLen);
+    if pipeLen = 0 then
+    begin
+      rowEndLen := ScanTableRowEnd(S, pos);
+      Inc(pos, rowEndLen);
+      if (rowEndLen > 0) and (pos <= L) then
+      begin
+        { the line ended before the input's end: a preceding paragraph line;
+          its cells were only a means to find this line's start } 
+        AParaOffset := pos;
+        GTblCellCount := 0;
+        Inc(pos, ScanTablePipe(S, pos));
+      end
+      else
+        Break;
+    end;
+  end;
+  Result := (pos > L) and (GTblCellCount > 0);
+end;
+
+{ GFM (try_opening_table_header): s is a delimiter row; the paragraph P's last
+  line must be a matching header row. The lines before it become their own
+  paragraph. True when the table was opened (s is consumed). }
+function TParser.TryOpenTableHeader(P: PBlock; const S: string;
+  ALineNo: Integer): Boolean;
+var
+  joined, prev, align: string;
+  i, dcols, hcols, po: Integer;
+  t, row, cell, c: PBlock;
+  sl: TSlice;
+begin
+  Result := False;
+  if not ParseTableRow(S, po) then Exit;
+  dcols := GTblCellCount;
+  { column count in the first two info bytes, alignments after (TblColsOf) }
+  align := Chr(dcols div 256);
+  align := align + Chr(dcols mod 256);
+  for i := 0 to dcols - 1 do
+    align := align + TableAlignOf(SliceAt(GTblCells, i));
+  joined := JoinSlicesNL(P^.content, P^.contentCount);
+  if not ParseTableRow(joined, po) then
+  begin
+    P^.setext := True;
+    Exit;
+  end;
+  hcols := GTblCellCount;
+  if hcols <> dcols then
+  begin
+    { cmark-gfm TABLE_VISITED: a failed attempt is never retried on this
+      paragraph (a later delimiter row would otherwise match this one). }
+    P^.setext := True;
+    Exit;
+  end;
+  if po > 1 then
+  begin
+    { the lines before the header keep their pipes; the separator #10 and the
+      outer whitespace go (unescape_pipes + strbuf_trim) }
+    prev := TrimStr(UnescapePipes(Copy(joined, 1, po - 2)));
+    t := NewBlock(btParagraph, P^.startLine);
+    t^.parent := P^.parent;
+    t^.nextSibling := P;
+    if P^.parent^.firstChild = P then
+      P^.parent^.firstChild := t
+    else
+    begin
+      c := P^.parent^.firstChild;
+      while c^.nextSibling <> P do c := c^.nextSibling;
+      c^.nextSibling := t;
+    end;
+    AddLine(t, prev);
+  end;
+  P^.bt := btTable;
+  P^.info := PoolAddStr(align);
+  P^.contentCount := 0;
+  row := NewBlock(btTableRow, ALineNo - 1);
+  AppendChild(P, row);
+  for i := 0 to hcols - 1 do
+  begin
+    cell := NewBlock(btTableCell, ALineNo - 1);
+    AppendChild(row, cell);
+    sl := SliceAt(GTblCells, i);
+    SliceArrAppend(cell^.content, cell^.contentCount, cell^.contentCap, sl);
+  end;
+  Result := True;
+end;
+
+{ GFM (open_new_blocks): a line that would open another block type closes an
+  open table instead of becoming a row. } 
+function TParser.ClosesTableRow(const S: string): Boolean;
+var
+  lvl, cs: Integer;
+  fc: Char; fl: Integer; info: string; fnd: Integer;
+  isOrd: Boolean; dl: Byte; st: LongInt; mw, ccs, ccol: Integer;
+  mchar: Char;
+  ht: Byte;
+begin
+  { cmark-gfm checks these before the table-row extension; a lone list marker
+    at EOL (and HTML type 7) also close a table, unlike paragraph interrupts. }
+  if AtxHeading(S, lvl, cs) > 0 then Exit(True);
+  if IsThematicBreak(S) then Exit(True);
+  if FencedOpen(S, fc, fl, info, fnd) then Exit(True);
+  if MatchesBlockQuote(S) then Exit(True);
+  if ParseListMarker(S, isOrd, dl, st, mw, ccs, ccol, mchar, False) then Exit(True);
+  ht := HtmlBlockType(S);
+  if ht > 0 then Exit(True);
+  Result := False;
+end;
+
+{ GFM (try_opening_table_row): s becomes a body row of table T; cells are
+  truncated to the table's width, short rows padded with empty cells. }
+function TParser.TryAddTableRow(T: PBlock; const S: string;
+  ALineNo: Integer): Boolean;
+var
+  row, cell: PBlock;
+  i, n, po, cols: Integer;
+  sl: TSlice;
+begin
+  Result := False;
+  if IsBlankLine(S) then Exit;
+  if not ParseTableRow(S, po) then Exit;
+  row := NewBlock(btTableRow, ALineNo);
+  AppendChild(T, row);
+  cols := TblColsOf(T);
+  n := GTblCellCount;
+  if n > cols then n := cols;
+  for i := 0 to n - 1 do
+  begin
+    cell := NewBlock(btTableCell, ALineNo);
+    AppendChild(row, cell);
+    sl := SliceAt(GTblCells, i);
+    SliceArrAppend(cell^.content, cell^.contentCount, cell^.contentCap, sl);
+  end;
+  for i := n to cols - 1 do
+  begin
+    cell := NewBlock(btTableCell, ALineNo);
+    AppendChild(row, cell);
+  end;
+  Result := True;
+end;
+
 procedure TParser.ParseInlinesInTree(B: PBlock);
 var
   c: PBlock;
@@ -2294,12 +2730,21 @@ begin
   case B^.bt of
     btParagraph:
       B^.inlines := ParseInlineString(
-        JoinSlicesNL(B^.content, B^.contentCount), FRefs, FRefLabels, FRefCount);
+        JoinSlicesNL(B^.content, B^.contentCount), FRefs, FRefLabels, FRefCount,
+        Flavor);
     btHeading:
       B^.inlines := ParseInlineString(
         TrimRight(JoinSlicesNL(B^.content, B^.contentCount)),
-        FRefs, FRefLabels, FRefCount);
+        FRefs, FRefLabels, FRefCount, Flavor);
+    btTableCell:
+      B^.inlines := ParseInlineString(
+        JoinSlicesNL(B^.content, B^.contentCount), FRefs, FRefLabels, FRefCount,
+        Flavor);
   end;
+  { GFM bare-email autolinks are a post-pass over the finished inline tree
+    (cmark-gfm autolink postprocess), one per block: text never spans blocks. }
+  if (Flavor = flavorGFM) and (B^.inlines <> Nil) then
+    GfmPostprocessEmails(B^.inlines);
 end;
 
 { The 2125 named references are matched IN PLACE in the packed blob (layout is
@@ -2715,7 +3160,7 @@ begin
       Result := '';
     itImage:
       Result := PlainTextChildren(I);
-    itEmph, itStrong, itLink:
+    itEmph, itStrong, itStrike, itLink:
       begin
         Result := '';
         c := I^.firstChild;
@@ -2730,9 +3175,83 @@ begin
   end;
 end;
 
-procedure RenderInline(I: PInline; W: TWriteProc);
+{ GFM tagfilter (cmark-gfm tagfilter.c): the 9 tag names that must not pass
+  through raw HTML. Blob form (IsBlockTagName house pattern) = one Pos call. }
+const
+  DisallowedTagsBlob = '|title|textarea|style|xmp|iframe|noembed|noframes|script|plaintext|';
+
+{ True when the tag opening at S[Ai] ('<') is a disallowed tag: '<' + optional
+  '/' + the full name, then a blank, '>', ' />', or (AEolIsMatch) end of line.
+  A following letter is a different tag, not a match. }
+function IsDisallowedTagAt(const S: string; Ai: Integer; AEolIsMatch: Boolean): Boolean;
+var
+  j, n: Integer;
+  c: Char;
+  buf: array[0..15] of AnsiChar;
+  name, t: string;
+begin
+  Result := False;
+  if (Ai < 1) or (Ai > Length(S)) or (S[Ai] <> '<') then Exit;
+  j := Ai + 1;
+  if (j <= Length(S)) and (S[j] = '/') then Inc(j);
+  n := 0;
+  while (j <= Length(S)) and IsAlpha(S[j]) do
+  begin
+    if n < 16 then
+    begin
+      c := S[j];
+      if c in ['A'..'Z'] then c := Chr(Ord(c) + $20);
+      buf[n] := c;
+    end;
+    Inc(n);
+    Inc(j);
+  end;
+  if (n = 0) or (n > 16) then Exit;
+  SetLength(name, n);
+  Move(buf, name[1], n);
+  { Sequential append, not '|' + name + '|': a 3-operand chain pulls in the
+    1,167 B _fpc_ansistr_concat_multi_ (see IsBlockTagName). }
+  t := '|';
+  t := t + name;
+  t := t + '|';
+  if Pos(t, DisallowedTagsBlob) = 0 then Exit;
+  if j > Length(S) then
+  begin
+    Result := AEolIsMatch;   { name at end of line: the block's '\n' counts }
+    Exit;
+  end;
+  c := S[j];
+  if IsBlankChar(c) or (c = '>') then
+    Result := True
+  else if (c = '/') and (j + 1 <= Length(S)) and (S[j + 1] = '>') then
+    Result := True;
+end;
+
+{ GFM tagfilter for one HTML-block line (html.c filter_html_block): each '<'
+  that opens a disallowed tag becomes '&lt;'; the rest of the tag stays. }
+procedure FilterRawHtmlLine(const S: string; W: TWriteProc);
+var
+  i, last: Integer;
+begin
+  last := 1;
+  i := 1;
+  while i <= Length(S) do
+  begin
+    if (S[i] = '<') and IsDisallowedTagAt(S, i, True) then
+    begin
+      W(Copy(S, last, i - last));
+      W('&lt;');
+      last := i + 1;
+    end;
+    Inc(i);
+  end;
+  W(Copy(S, last, Length(S) - last + 1));
+end;
+
+procedure RenderInline(I: PInline; W: TWriteProc; ParentStrong: Boolean);
 var
   c: PInline;
+  s: string;
 begin
   if I = Nil then Exit;
   case I^.it of
@@ -2749,15 +3268,25 @@ begin
       begin
         W('<em>');
         c := I^.firstChild;
-        while c <> Nil do begin RenderInline(c, W); c := c^.nextSibling; end;
+        while c <> Nil do begin RenderInline(c, W, False); c := c^.nextSibling; end;
         W('</em>');
       end;
     itStrong:
       begin
-        W('<strong>');
+        { GFM (html.c): a strong whose parent is a strong skips its tags. }
+        if (GRenderFlavor <> flavorGFM) or (not ParentStrong) then
+          W('<strong>');
         c := I^.firstChild;
-        while c <> Nil do begin RenderInline(c, W); c := c^.nextSibling; end;
-        W('</strong>');
+        while c <> Nil do begin RenderInline(c, W, True); c := c^.nextSibling; end;
+        if (GRenderFlavor <> flavorGFM) or (not ParentStrong) then
+          W('</strong>');
+      end;
+    itStrike:
+      begin
+        W('<del>');
+        c := I^.firstChild;
+        while c <> Nil do begin RenderInline(c, W, False); c := c^.nextSibling; end;
+        W('</del>');
       end;
     itLink:
       begin
@@ -2770,7 +3299,7 @@ begin
         end;
         W('">');
         c := I^.firstChild;
-        while c <> Nil do begin RenderInline(c, W); c := c^.nextSibling; end;
+        while c <> Nil do begin RenderInline(c, W, False); c := c^.nextSibling; end;
         W('</a>');
       end;
     itImage:
@@ -2789,7 +3318,18 @@ begin
         end;
         W(' />');
       end;
-    itHtmlInline: W(SliceToStr(I^.data));
+    itHtmlInline:
+      begin
+        s := SliceToStr(I^.data);
+        { GFM tagfilter: a disallowed tag is escaped at its opening '<'. }
+        if (GRenderFlavor = flavorGFM) and IsDisallowedTagAt(s, 1, False) then
+        begin
+          W('&lt;');
+          W(Copy(s, 2, Length(s) - 1));
+        end
+        else
+          W(s);
+      end;
     itBackslashEscape: WriteEscaped(W, SliceToStr(I^.data));
   end;
 end;
@@ -2804,7 +3344,7 @@ begin
   c := root^.firstChild;
   while c <> Nil do
   begin
-    RenderInline(c, W);
+    RenderInline(c, W, False);
     c := c^.nextSibling;
   end;
 end;
@@ -2822,9 +3362,9 @@ end;
 
 procedure RenderBlock(B: PBlock; W: TWriteProc);
 var
-  c: PBlock;
+  c, cell: PBlock;
   i, last: LongInt;
-  tight: Boolean;
+  tight, inBody: Boolean;
   word, s: string;
 begin
   if B = Nil then Exit;
@@ -2904,10 +3444,15 @@ begin
       end;
     btHtmlBlock:
       begin
+        { GFM tagfilter: filter_html_block has no block-type restriction, so
+          disallowed tags are escaped in every HTML block under flavourGFM. }
         DoCr(W);
         for i := 0 to B^.contentCount - 1 do
         begin
-          W(SliceToStr(SliceAt(B^.content, i)));
+          if GRenderFlavor = flavorGFM then
+            FilterRawHtmlLine(SliceToStr(SliceAt(B^.content, i)), W)
+          else
+            W(SliceToStr(SliceAt(B^.content, i)));
           W(#10);
         end;
       end;
@@ -2945,6 +3490,14 @@ begin
           emits <li> ... </li> and renders every child block. } 
         DoCr(W);
         W('<li>');
+        { GFM task list: the marker is replaced by a checkbox (tasklist.c). }
+        if (GRenderFlavor = flavorGFM) and (B^.taskChecked <> 0) then
+        begin
+          if B^.taskChecked = 2 then
+            W('<input type="checkbox" checked="" disabled="" /> ')
+          else
+            W('<input type="checkbox" disabled="" /> ');
+        end;
         c := B^.firstChild;
         while c <> Nil do
         begin
@@ -2953,13 +3506,76 @@ begin
         end;
         W('</li>'#10);
       end;
+    btTable:
+      begin
+        { GFM (table.c html_render): <table>/<thead>/<tr>/<th|td align=...>;
+          a header-only table has no <tbody>. }
+        DoCr(W);
+        W('<table>');
+        inBody := False;
+        c := B^.firstChild;
+        while c <> Nil do
+        begin
+          DoCr(W);
+          if c = B^.firstChild then
+          begin
+            W('<thead>');
+            DoCr(W);
+          end
+          else if not inBody then
+          begin
+            W('<tbody>');
+            DoCr(W);
+            inBody := True;
+          end;
+          W('<tr>');
+          i := 1;
+          cell := c^.firstChild;
+          while cell <> Nil do
+          begin
+            DoCr(W);
+            if c = B^.firstChild then W('<th') else W('<td');
+            if 2 + i <= B^.info.len then
+            begin
+              case TblAlignAt(B, i) of
+                'l': W(' align="left"');
+                'c': W(' align="center"');
+                'r': W(' align="right"');
+              end;
+            end;
+            W('>');
+            RenderInlineList(cell^.inlines, W);
+            if c = B^.firstChild then W('</th>') else W('</td>');
+            Inc(i);
+            cell := cell^.nextSibling;
+          end;
+          DoCr(W);
+          W('</tr>');
+          if c = B^.firstChild then
+          begin
+            DoCr(W);
+            W('</thead>');
+          end;
+          c := c^.nextSibling;
+        end;
+        if inBody then
+        begin
+          DoCr(W);
+          W('</tbody>');
+          DoCr(W);
+        end;
+        DoCr(W);
+        W('</table>');
+        DoCr(W);
+      end;
   end;
 end;
 
-procedure RenderBlockToStream(B: PBlock; W: TWriteProc);
+procedure RenderBlockToStream(B: PBlock; W: TWriteProc; Flavor: TFlavor);
 begin
   GRenderLast := #0;
   GTargetW := W;
+  GRenderFlavor := Flavor;
   RenderBlock(B, @GW);
 end;
 
@@ -2981,6 +3597,13 @@ private
   FRefLabels: PSlice;
   FRefCount: Integer;
   FNoLinks: Boolean;
+  FFlavor: TFlavor;  { GFM only: `~` runs are emphasis-style delimiters }
+  { GFM autolink suppression (cmark-gfm in_bracket): while i < FNoAutolinkUntil
+    the ':'/'w' dispatch is off; 0 = off. FFailedBracketEnd is set by
+    ParseLinkOrImage on failure: just past the unmatched ']', or FSourceLen+1
+    when the bracket never closes. }
+  FNoAutolinkUntil: Integer;
+  FFailedBracketEnd: Integer;
   procedure BufNeed(n: Integer);
   procedure BufAppendChar(c: Char);
   procedure BufAppend(base: PChar; start0, len: Integer);
@@ -2994,6 +3617,10 @@ private
   function ScanAutolinkUri(j: Integer): Integer;
   function ScanAutolinkEmail(j: Integer): Integer;
   function ParseAutolink(startPos: Integer): Integer;
+  { GFM extended autolinks (flavorGFM only): UrlMatch on ':', WwwwMatch on 'w'.
+    Bare email / mailto: / xmpp: is the standalone GfmPostprocessEmails. }
+  function WwwwMatch(startPos: Integer): Integer;
+  function UrlMatch(startPos: Integer): Integer;
   function ScanHtmlTag(j: Integer): Integer;
   { The ONE raw-HTML grammar (comment/CDATA/declaration/PI/tag), shared by
     ScanHtmlEnd and ParseRawHtml; returns the index OF the element's '>', or 0. }
@@ -3002,6 +3629,7 @@ private
   function ParseRawHtml(startPos: Integer): Integer;
   function ParseEntity(startPos: Integer): Integer;
   function ParseEmphDelim(startPos: Integer): Integer;
+  function ParseStrikeDelim(startPos: Integer): Integer;
   function ScanSpaceChars(pos: Integer): Integer;
   function ScanLinkUrl(pos: Integer; AUrl: PStr): Integer;
   function ScanLinkTitle(pos: Integer; ATitle: PStr): Integer;
@@ -3020,15 +3648,389 @@ private
   procedure ProcessMatch(opener, closer: PInline);
 public
   constructor Create(const ASource: string; ARefs: PLinkRef;
-    ARefLabels: PSlice; ARefCount: Integer);
+    ARefLabels: PSlice; ARefCount: Integer; AFlavor: TFlavor);
   destructor Destroy;
   function Parse: PInline;
   function DetachRoot: PInline;
 end;
   PInlineParser = ^TInlineParser;
 
+{ --- GFM extended autolink (cmark-gfm 0.29.0.gfm.13, extensions/autolink.c) ---
+  Three parts: UrlMatch (http/https/ftp, fired on ':'), WwwwMatch (www., fired
+  on 'w'), and GfmPostprocessEmails (bare email / mailto: / xmpp:, a post-pass
+  over the text nodes, hooked in ParseInlinesInTree). Links store the RAW url;
+  the renderer's PercentEncodeUrl is the one and only URL escaper (byte-identical
+  to cmark houdini_escape_href). All node data is pooled; no managed type on the
+  path. }
+
+function GfmUpChar(c: Char): Char;
+begin
+  if c in ['a'..'z'] then Result := Char(Ord(c) - 32) else Result := c;
+end;
+
+{ A host char: any non-space, non-punctuation char (cmark is_valid_hostchar).
+  For this engine: alnum, or a non-ASCII (UTF-8) byte. }
+function GfmIsHostChar(c: Char): Boolean;
+var
+  b: Byte;
+begin
+  b := Ord(c);
+  if b >= $80 then Exit(True);
+  Result := IsAlpha(c) or (c in ['0'..'9']);
+end;
+
+{ Case-insensitive compare of base[start0..start0+len-1] with S. }
+function GfmFoldEq(base: PChar; start0, len: Integer; const S: string): Boolean;
+var
+  i: Integer;
+begin
+  Result := (len = Length(S));
+  if not Result then Exit;
+  for i := 1 to len do
+    if GfmUpChar(base[(start0 + i - 1) - 1]) <> GfmUpChar(S[i]) then
+      Exit(False);
+end;
+
+{ cmark check_domain: returns the number of chars in the valid domain
+  (S[1..Result]) or 0. Scans S[2..Length(S)-1] (S[1] is known valid), counting
+  dots and underscores in the last two segments; breaks at the first non-host
+  char other than '-'. allow_short: a dot is not required. }
+function GfmCheckDomain(const S: string; allowShort: Boolean): Integer;
+var
+  i, np, uscore1, uscore2, domainEnd: Integer;
+begin
+  Result := 0;
+  if Length(S) = 0 then Exit(0);
+  if Length(S) = 1 then
+  begin
+    { cmark's loop never runs and returns i = 1: a one-char domain is valid
+      only with allow_short (url_match; www. itself is always 4+ chars). }
+    if allowShort then Result := 1;
+    Exit;
+  end;
+  np := 0;
+  uscore1 := 0;
+  uscore2 := 0;
+  domainEnd := Length(S) - 1;
+  i := 2;
+  while i <= Length(S) - 1 do
+  begin
+    if (S[i] = '\') and (i < Length(S) - 1) then
+      Inc(i);
+    if S[i] = '_' then
+      Inc(uscore2)
+    else if S[i] = '.' then
+    begin
+      uscore1 := uscore2;
+      uscore2 := 0;
+      Inc(np);
+    end
+    else if (not GfmIsHostChar(S[i])) and (S[i] <> '-') then
+    begin
+      domainEnd := i - 1;
+      Break;
+    end;
+    Inc(i);
+  end;
+  if ((uscore1 > 0) or (uscore2 > 0)) and (np <= 10) then
+    Exit(0);
+  if allowShort then
+    Result := domainEnd
+  else if np > 0 then
+    Result := domainEnd
+  else
+    Result := 0;
+end;
+
+{ cmark autolink_delim: returns the validated length of the URL. Truncates at
+  '<', strips trailing '? ! . , : * _ ~ '' "', balances trailing ')', and drops
+  a trailing '&...;' entity reference. }
+function GfmAutolinkDelim(const S: string): Integer;
+var
+  i, closing, opening, newEnd, linkEnd: Integer;
+begin
+  linkEnd := Length(S);
+  closing := 0;
+  opening := 0;
+  for i := 1 to linkEnd do
+  begin
+    if S[i] = '<' then
+    begin
+      linkEnd := i - 1;
+      Break;
+    end
+    else if S[i] = '(' then
+      Inc(opening)
+    else if S[i] = ')' then
+      Inc(closing);
+  end;
+  while linkEnd > 0 do
+  begin
+    case S[linkEnd] of
+      ')':
+        begin
+          if closing <= opening then Exit(linkEnd);
+          Dec(closing);
+          Dec(linkEnd);
+        end;
+      '?', '!', '.', ',', ':', '*', '_', '~', #39, #34:
+        Dec(linkEnd);
+      ';':
+        begin
+          newEnd := linkEnd - 1;
+          while (newEnd > 0) and IsAlpha(S[newEnd]) do
+            Dec(newEnd);
+          if (newEnd < linkEnd - 1) and (S[newEnd] = '&') then
+            linkEnd := newEnd - 1
+          else
+            Dec(linkEnd);
+        end;
+    else
+      Exit(linkEnd);
+    end;
+  end;
+  Result := linkEnd;
+end;
+
+{ cmark-gfm autolink postprocess: bare email / mailto: / xmpp: are found in a
+  pass over the finished text nodes (postprocess/postprocess_text). The href is
+  the raw email (plus 'mailto:' when the source had no protocol); the renderer
+  escapes it like any other url. }
+
+{ Case-sensitive equality (CompareStr folds case). }
+function GfmStrEq(const A, B: string): Boolean;
+var
+  i: Integer;
+begin
+  Result := Length(A) = Length(B);
+  if not Result then Exit;
+  for i := 1 to Length(A) do
+    if A[i] <> B[i] then
+      Exit(False);
+end;
+
+{ cmark validate_protocol: True when the len chars before the local part are
+  exactly Proto, and the char before the protocol (if any) is non-alnum.
+  S[at] = '@'; the rewind scan has consumed rewind chars before it. }
+function GfmValidateProtocol(const Proto: string; const S: string;
+  pos, at, rewind: Integer): Boolean;
+var
+  len, p0: Integer;
+begin
+  Result := False;
+  len := Length(Proto);
+  if len > at - pos - rewind then Exit;
+  p0 := at - rewind - len;
+  if not GfmStrEq(Copy(S, p0, len), Proto) then Exit;
+  if p0 = pos then Exit(True);
+  Result := not IsAlnum(S[p0 - 1]);
+end;
+
+{ cmark postprocess_text's candidate scan: finds the first email in S (1-based)
+  and returns its extent. AStart..AEnd is the email INCLUDING any mailto:/xmpp:
+  prefix; AAutoMailto is False when such a prefix was part of the match. The
+  second-'@' retry mirrors the `goto found_at`. }
+function GfmFindEmail(const S: string; out AStart, AEnd: Integer;
+  out AAutoMailto, AIsXmpp: Boolean): Boolean;
+label
+  RetryRewind;
+var
+  pos, at, rewind, i, linkEnd, np: Integer;
+  c: Char;
+begin
+  Result := False;
+  pos := 1;
+  while pos <= Length(S) do
+  begin
+    at := 0;
+    i := pos;
+    while (i <= Length(S)) and (S[i] <> '@') do
+      Inc(i);
+    if i > Length(S) then Exit(False);
+    at := i;
+RetryRewind:
+    rewind := 0;
+    AAutoMailto := True;
+    AIsXmpp := False;
+    while rewind < at - pos do
+    begin
+      c := S[at - 1 - rewind];
+      if IsAlnum(c) then
+        Inc(rewind)
+      else if c in ['.', '+', '-', '_'] then
+        Inc(rewind)
+      else if c = ':' then
+      begin
+        if GfmValidateProtocol('mailto:', S, pos, at, rewind) then
+        begin
+          AAutoMailto := False;
+          Inc(rewind);
+        end
+        else if GfmValidateProtocol('xmpp:', S, pos, at, rewind) then
+        begin
+          AAutoMailto := False;
+          AIsXmpp := True;
+          Inc(rewind);
+        end
+        else
+          Break;
+      end
+      else
+        Break;
+    end;
+    if rewind = 0 then
+    begin
+      pos := at + 1;
+      Continue;
+    end;
+    np := 0;
+    i := at + 1;
+    while i <= Length(S) do
+    begin
+      c := S[i];
+      if IsAlnum(c) then
+        Inc(i)
+      else if c = '@' then
+      begin
+        { a second '@': the local part is the text between the two; retry. }
+        pos := at + 1;
+        at := i;
+        Goto RetryRewind;
+      end
+      else if (c = '.') and (i < Length(S)) and IsAlnum(S[i + 1]) then
+      begin
+        Inc(np);
+        Inc(i);
+      end
+      else if (c = '/') and AIsXmpp then
+        Inc(i)
+      else if (c = '-') or (c = '_') then
+        Inc(i)
+      else
+        Break;
+    end;
+    linkEnd := i - at - 1;  { valid domain chars after the '@' }
+    if (linkEnd < 2) or (np = 0) or
+       ((not IsAlpha(S[at + linkEnd])) and (S[at + linkEnd] <> '.')) then
+    begin
+      pos := at + linkEnd + 1;
+      Continue;
+    end;
+    { cmark's link_end counts the '@' itself: pass linkEnd + 1 chars, and the
+      result L is the valid length including the '@'. The email then spans
+      1-based at-rewind .. at-1+L. }
+    linkEnd := GfmAutolinkDelim(Copy(S, at, linkEnd + 1));
+    if linkEnd = 0 then
+    begin
+      pos := at + 1;
+      Continue;
+    end;
+    AStart := at - rewind;
+    AEnd := at - 1 + linkEnd;
+    Result := True;
+    Exit;
+  end;
+end;
+
+{ Split T at each email it contains: T keeps the prefix, a link node and a
+  suffix text node are spliced in after it. Returns the sibling to continue
+  from (T's old next sibling when no email was found). Empty text nodes are
+  kept, as cmark's. }
+function GfmPostprocessTextNode(T: PInline): PInline;
+var
+  S: string;
+  st, en: Integer;
+  autoM, xmpp: Boolean;
+  link, post, cur: PInline;
+  email, href: string;
+begin
+  S := SliceToStr(T^.data);
+  cur := T;
+  while GfmFindEmail(S, st, en, autoM, xmpp) do
+  begin
+    email := Copy(S, st, en - st + 1);
+    href := email;
+    if autoM then
+      href := 'mailto:' + email;
+    cur^.data := PoolAddSubstr(S, 1, st - 1);
+    link := NewInline(itLink, '');
+    link^.url := PoolAddStr(href);
+    AppendInline(link, NewInline(itText, email));
+    post := NewInline(itText, Copy(S, en + 1, Length(S) - en));
+    { splice: ... cur, link, post, (cur's old next) ... }
+    link^.parent := cur^.parent;
+    post^.parent := cur^.parent;
+    post^.nextSibling := cur^.nextSibling;
+    if cur^.nextSibling <> Nil then
+      cur^.nextSibling^.prevSibling := post
+    else
+      cur^.parent^.lastChild := post;
+    link^.nextSibling := post;
+    post^.prevSibling := link;
+    link^.prevSibling := cur;
+    cur^.nextSibling := link;
+    S := Copy(S, en + 1, Length(S) - en);
+    cur := post;
+  end;
+  Result := cur^.nextSibling;
+end;
+
+{ cmark postprocess's walk: text nodes outside links are email-scanned; link
+  subtrees are skipped (an image is NOT a link in cmark, so its alt text is
+  scanned). }
+procedure GfmPostprocessChildren(P: PInline; InLink: Boolean);
+var
+  c: PInline;
+begin
+  c := P^.firstChild;
+  while c <> Nil do
+  begin
+    if InLink or (c^.it = itLink) then
+    begin
+      GfmPostprocessChildren(c, True);
+      c := c^.nextSibling;
+    end
+    else if c^.it = itText then
+      c := GfmPostprocessTextNode(c)
+    else
+    begin
+      GfmPostprocessChildren(c, False);
+      c := c^.nextSibling;
+    end;
+  end;
+end;
+
+{ cmark_consolidate_text_nodes: merge adjacent text siblings before the
+  post-pass (an email may span an entity boundary). }
+procedure GfmConsolidateChildren(P: PInline);
+var
+  c, n: PInline;
+begin
+  c := P^.firstChild;
+  while c <> Nil do
+  begin
+    GfmConsolidateChildren(c);
+    n := c^.nextSibling;
+    while (n <> Nil) and (n^.it = itText) and (c^.it = itText) do
+    begin
+      c^.data := PoolAddStr(SliceToStr(c^.data) + SliceToStr(n^.data));
+      UnhookInline(n);
+      FreeInline(n);
+      n := c^.nextSibling;
+    end;
+    c := n;
+  end;
+end;
+
+procedure GfmPostprocessEmails(Root: PInline);
+begin
+  if Root = Nil then Exit;
+  GfmConsolidateChildren(Root);
+  GfmPostprocessChildren(Root, False);
+end;
+
 constructor TInlineParser.Create(const ASource: string;
-  ARefs: PLinkRef; ARefLabels: PSlice; ARefCount: Integer);
+  ARefs: PLinkRef; ARefLabels: PSlice; ARefCount: Integer; AFlavor: TFlavor);
 begin
   { Private raw copy of the source: a managed `FSource := ASource` would be a
     refcount bump on a heap-record field, which the document path forbids. }
@@ -3050,6 +4052,9 @@ begin
   FRefLabels := ARefLabels;
   FRefCount := ARefCount;
   FNoLinks := False;
+  FFlavor := AFlavor;
+  FNoAutolinkUntil := 0;
+  FFailedBracketEnd := 0;
   FBufP := Nil;
   FBufLen := 0;
   FBufCap := 0;
@@ -3280,6 +4285,81 @@ begin
   AppendInline(FRoot, link);
   AppendInline(link, NewInline(itText, url));
   Result := j + 1;
+end;
+
+{ GFM www. autolink: fired on 'w'. Predecessor must be whitespace or * _ ~ (
+  (or line start); the domain needs a dot; href = 'http://' + text. }
+function TInlineParser.WwwwMatch(startPos: Integer): Integer;
+var
+  i, urlLen: Integer;
+  url: string;
+  link: PInline;
+begin
+  Result := 0;
+  if startPos > 1 then
+  begin
+    if not (FSourceP[(startPos - 1) - 1] in
+            [' ', #9, #10, #13, #11, #12, '*', '_', '~', '(']) then
+      Exit(0);
+  end;
+  if (FSourceLen - startPos + 1 < 4) then Exit(0);
+  if (SliceCopyP(FSourceP, FSourceLen, startPos, 4) <> 'www.') then Exit(0);
+  i := startPos;
+  while (i <= FSourceLen) and not IsSpaceCh(FSourceP[(i) - 1]) and
+        (FSourceP[(i) - 1] <> '<') do
+    Inc(i);
+  url := SliceCopyP(FSourceP, FSourceLen, startPos, i - startPos);
+  if GfmCheckDomain(url, False) = 0 then Exit(0);
+  urlLen := GfmAutolinkDelim(url);
+  if urlLen = 0 then Exit(0);
+  url := Copy(url, 1, urlLen);
+  FlushText;
+  link := NewInline(itLink, '');
+  link^.url := PoolAddStr('http://' + url);
+  AppendInline(FRoot, link);
+  AppendInline(link, NewInline(itText, url));
+  Result := startPos + urlLen;  { just past the link's last char }
+end;
+
+{ GFM http/https/ftp autolink: fired on ':' (must be 'X://'). The scheme is the
+  alpha run before ':' (already buffered as text, so it is dropped from the
+  buffer and folded into the link). Domain may be dotless (allow_short). }
+function TInlineParser.UrlMatch(startPos: Integer): Integer;
+var
+  i, urlLen, rewind: Integer;
+  url, domain: string;
+  link: PInline;
+begin
+  Result := 0;
+  if (FSourceLen - startPos + 1 < 4) then Exit(0);
+  if (FSourceP[(startPos + 1) - 1] <> '/') or (FSourceP[(startPos + 2) - 1] <> '/') then
+    Exit(0);
+  rewind := 0;
+  while (rewind < startPos - 1) and IsAlpha(FSourceP[(startPos - 1 - rewind) - 1]) do
+    Inc(rewind);
+  if not ((rewind = 4) and GfmFoldEq(FSourceP, startPos - 4, 4, 'http')) and
+         not ((rewind = 5) and GfmFoldEq(FSourceP, startPos - 5, 5, 'https')) and
+         not ((rewind = 3) and GfmFoldEq(FSourceP, startPos - 3, 3, 'ftp')) then
+    Exit(0);
+  i := startPos + 3;  { just past '://' }
+  if (i > FSourceLen) or (not GfmIsHostChar(FSourceP[(i) - 1])) then Exit(0);
+  while (i <= FSourceLen) and not IsSpaceCh(FSourceP[(i) - 1]) and
+        (FSourceP[(i) - 1] <> '<') do
+    Inc(i);
+  url := SliceCopyP(FSourceP, FSourceLen, startPos - rewind, i - (startPos - rewind));
+  domain := Copy(url, rewind + 4, Length(url) - (rewind + 3));  { past 'X://' }
+  if GfmCheckDomain(domain, True) = 0 then Exit(0);
+  urlLen := GfmAutolinkDelim(url);
+  if urlLen = 0 then Exit(0);
+  url := Copy(url, 1, urlLen);
+  if FBufLen >= rewind then
+    Dec(FBufLen, rewind);  { the scheme chars join the link, not the text }
+  FlushText;
+  link := NewInline(itLink, '');
+  link^.url := PoolAddStr(url);
+  AppendInline(FRoot, link);
+  AppendInline(link, NewInline(itText, url));
+  Result := startPos - rewind + urlLen;  { just past the link's last char }
 end;
 
   { Scans an open or closing tag at j (just after '<'); the grammar is at ValidTag
@@ -3557,6 +4637,24 @@ begin
   else d^.url := SliceWithChar(d^.url, '0');
   AppendInline(FRoot, d);
   Result := j;
+end;
+
+{ GFM strikethrough (cmark-gfm strikethrough.c match): a run of 3+ tildes is
+  always literal; a flanking run of 1-2 is a delimiter with the * flanking. }
+function TInlineParser.ParseStrikeDelim(startPos: Integer): Integer;
+var
+  j, num: Integer;
+begin
+  num := 0;
+  j := startPos;
+  while (j <= FSourceLen) and (FSourceP[(j) - 1] = '~') do begin Inc(num); Inc(j); end;
+  if num > 2 then
+  begin
+    BufAppend(FSourceP, startPos - 1, num);
+    Result := j;
+    Exit;
+  end;
+  Result := ParseEmphDelim(startPos);
 end;
 
 { Like ParseCodeSpan but pure: returns the position just past the closing
@@ -3942,8 +5040,11 @@ var
       node := NewInline(itLink, '');
     AppendInline(FRoot, node);
     { The label is re-parsed as a fresh inline context: cmark resets
-      no_link_openers on every non-image '[' push, so each bracket is its own. }
-    New(sub, Create(text, FRefs, FRefLabels, FRefCount));
+      no_link_openers on every non-image '[' push, so each bracket is its own.
+      The whole label is bracket-suppressed (cmark in_bracket): GFM autolinks
+      never form inside a link label. }
+    New(sub, Create(text, FRefs, FRefLabels, FRefCount, FFlavor));
+    sub^.FNoAutolinkUntil := sub^.FSourceLen + 1;
     try
       sub^.Scan;
       sub^.ProcessEmphasis;
@@ -3956,7 +5057,14 @@ begin
   Result := 0;
   { find the label's closing ']' via the bracket-stack simulation } 
   j := ScanLabelEnd(startPos, isImage, @nlo, @hasNested);
-  if j = 0 then Exit(0);
+  if j = 0 then
+  begin
+    { no closing ']': cmark pops the bracket only at EOF, so GFM autolinks
+      stay suppressed to the end of the source. }
+    FFailedBracketEnd := FSourceLen + 1;
+    Exit(0);
+  end;
+  FFailedBracketEnd := j;
   { a link (not image) is blocked if a link formed inside its label } 
   if (not isImage) and nlo then Exit(0);
   { the label text (raw, between the brackets); the ']' is at j-1 } 
@@ -4035,7 +5143,8 @@ function TInlineParser.IsDelimNode(D: PInline): Boolean;
 begin
   Result := (D <> Nil) and (D^.it = itText) and (D^.url.len = 2) and
             (D^.data.len > 0) and
-            ((SliceChar(D^.data, 1) = '*') or (SliceChar(D^.data, 1) = '_'));
+            ((SliceChar(D^.data, 1) = '*') or (SliceChar(D^.data, 1) = '_') or
+             (SliceChar(D^.data, 1) = '~'));
 end;
 
 { Wraps the nodes strictly between opener and closer in an emph/strong node and
@@ -4048,16 +5157,38 @@ var
 begin
   oLen := opener^.data.len;
   cLen := closer^.data.len;
-  { cmark S_insert_emph: use 2 delims (strong) iff both runs currently have
-    >= 2 chars, else 1 (emph). } 
-  if (oLen >= 2) and (cLen >= 2) then
-    use := 2
+  if SliceChar(opener^.data, 1) = '~' then
+  begin
+    { cmark-gfm strikethrough insert: unequal runs never match; the runs and
+      the delims between stay literal, only the delimiter flags are cleared. }
+    if oLen <> cLen then
+    begin
+      tmp := closer^.prevSibling;
+      while (tmp <> Nil) and (tmp <> opener) do
+      begin
+        if IsDelimNode(tmp) then tmp^.url.len := 0;
+        tmp := tmp^.prevSibling;
+      end;
+      opener^.url.len := 0;
+      closer^.url.len := 0;
+      Exit;
+    end;
+    use := oLen;
+    E := NewInline(itStrike, '');
+  end
   else
-    use := 1;
-  if use = 2 then
-    E := NewInline(itStrong, '')
-  else
-    E := NewInline(itEmph, '');
+  begin
+    { cmark S_insert_emph: use 2 delims (strong) iff both runs currently have
+      >= 2 chars, else 1 (emph). }
+    if (oLen >= 2) and (cLen >= 2) then
+      use := 2
+    else
+      use := 1;
+    if use = 2 then
+      E := NewInline(itStrong, '')
+    else
+      E := NewInline(itEmph, '');
+  end;
   child := opener^.nextSibling;
   while (child <> Nil) and (child <> closer) do
   begin
@@ -4198,9 +5329,32 @@ begin
         Continue;
       end;
     end
+    else if (ch = ':') and (FFlavor = flavorGFM) and (i >= FNoAutolinkUntil) then
+    begin
+      n := UrlMatch(i);
+      if n > 0 then
+      begin
+        i := n;
+        Continue;
+      end;
+    end
+    else if (ch = 'w') and (FFlavor = flavorGFM) and (i >= FNoAutolinkUntil) then
+    begin
+      n := WwwwMatch(i);
+      if n > 0 then
+      begin
+        i := n;
+        Continue;
+      end;
+    end
     else if (ch = '*') or (ch = '_') then
     begin
       i := ParseEmphDelim(i);
+      Continue;
+    end
+    else if (ch = '~') and (FFlavor = flavorGFM) then
+    begin
+      i := ParseStrikeDelim(i);
       Continue;
     end
     else if ch = '!' then
@@ -4212,7 +5366,12 @@ begin
         begin
           i := n;
           Continue;
-        end;
+        end
+        else if (i + 1 <= FSourceLen) and (FSourceP[i] = '[') then
+          { cmark pushes a bracket only for a real '![': while it is open,
+            GFM autolinks are suppressed (in_bracket). }
+          if FFailedBracketEnd > FNoAutolinkUntil then
+            FNoAutolinkUntil := FFailedBracketEnd;
       end;
     end
     else if ch = '[' then
@@ -4224,7 +5383,12 @@ begin
         begin
           i := n;
           Continue;
-        end;
+        end
+        else
+          { the unmatched '['..']' label (or the rest of the line when it
+            never closes) stays bracket-suppressed, as in cmark. }
+          if FFailedBracketEnd > FNoAutolinkUntil then
+            FNoAutolinkUntil := FFailedBracketEnd;
       end;
     end
     else if ch = #10 then
@@ -4275,11 +5439,11 @@ begin
 end;
 
 function ParseInlineString(const S: string; ARefs: PLinkRef;
-  ARefLabels: PSlice; ARefCount: Integer): PInline;
+  ARefLabels: PSlice; ARefCount: Integer; AFlavor: TFlavor): PInline;
 var
   p: PInlineParser;
 begin
-  New(p, Create(S, ARefs, ARefLabels, ARefCount));
+  New(p, Create(S, ARefs, ARefLabels, ARefCount, AFlavor));
   try
     p^.Parse;
     Result := p^.DetachRoot;
