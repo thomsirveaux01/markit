@@ -1,27 +1,28 @@
 (*!
  * cmark.pas - clean-room CommonMark 0.31.2 core (https://spec.commonmark.org/0.31.2/),
- * shared by the DOS and Windows builds. No SysUtils: it bloats the i8086 build. !*)
+ * shared by the DOS and Windows builds. No SysUtils: it bloats the i8086 build.
+ * -dGFM compiles the GFM flavour (CM core + the five GFM extensions); without
+ * it the unit is CommonMark-only and carries no GFM code. !*)
 {$mode objfpc}{$H+}
 unit cmark;
 
+{$IFDEF GFM}
 { The GFM code pushed this unit past the 64 KB per-module code limit (the
   LARGE model still caps one module's code at 64 KB): HUGECODE puts each
   procedure in its own segment. }
 {$HUGECODE on}
+{$ENDIF}
 
 interface
 
 type
-  { Markdown dialect: CommonMark only, or GFM (CommonMark + the five GFM
-    extensions; the gate and its provenance are in tests/gfm_test.pas). }
-  TFlavor = (flavorCommonMark, flavorGFM);
-
   TBlockType = (btParagraph, btHeading, btThematicBreak, btCodeBlock,
-                btBlockQuote, btList, btListItem, btHtmlBlock, btDocument,
-                btTable, btTableRow, btTableCell);
+                btBlockQuote, btList, btListItem, btHtmlBlock, btDocument{$IFDEF GFM},
+                btTable, btTableRow, btTableCell{$ENDIF});
 
   TInlineType = (itText, itNewline, itHardBreak, itCodeSpan, itEmph, itStrong,
-                 itStrike, itLink, itImage, itHtmlInline, itBackslashEscape);
+                 {$IFDEF GFM}itStrike,{$ENDIF}
+                 itLink, itImage, itHtmlInline, itBackslashEscape);
 
   { A slice of pooled document text: an address and a length, and NOTHING else.
     A managed field here means i8086 refcount bookkeeping on every assignment. }
@@ -76,7 +77,9 @@ type
     markerWidth: Byte;
     padding: Byte;
     itemHasParagraph: Boolean;
+    {$IFDEF GFM}
     taskChecked: Byte;   { GFM: 0 not a task item, 1 unchecked, 2 checked }
+    {$ENDIF}
     lastLineBlank: Boolean; { cmark CMARK_NODE__LAST_LINE_BLANK }
     inlines: PInline;
   end;
@@ -123,6 +126,7 @@ type
     function TryRefDefAt(firstLine: string; firstLineIdx: Integer;
                          singleLine: Boolean): Integer;
     procedure ParseInlinesInTree(B: PBlock);
+    {$IFDEF GFM}
     procedure TblCellAdd(const S: string; APos, ALen: Integer);
     function ParseTableRow(const S: string; out AParaOffset: Integer): Boolean;
     function TryOpenTableHeader(P: PBlock; const S: string;
@@ -130,11 +134,10 @@ type
     function TryAddTableRow(T: PBlock; const S: string;
       ALineNo: Integer): Boolean;
     function ClosesTableRow(const S: string): Boolean;
+    {$ENDIF}
     procedure DoSplit(const AText: string);
   public
     Root: PBlock;
-    { Dialect for Parse; set after Create, before Parse. }
-    Flavor: TFlavor;
     constructor Create;
     destructor Destroy;
     function Parse(const AText: string): PBlock;
@@ -144,7 +147,7 @@ type
     NewInstance/Dispatch/Create family, allocated with New/Dispose. } 
   PParser = ^TParser;
 
-  procedure RenderBlockToStream(B: PBlock; W: TWriteProc; Flavor: TFlavor);
+  procedure RenderBlockToStream(B: PBlock; W: TWriteProc);
 
   { A failed allocation marks this flag instead of raising: the tree is left
     incomplete but safe to free, and an unchecked nil GetMem would write the IVT. }
@@ -160,14 +163,13 @@ var
   GRenderLast: Char;
   { the outer write proc for the current render pass (set by RenderBlockToStream) }
   GTargetW: TWriteProc;
-  { flavour of the current render pass (set by RenderBlockToStream, read by the
-    GFM render rules deep in the recursion) }
-  GRenderFlavor: TFlavor;
+  {$IFDEF GFM}
   { GFM table row parse scratch: one line at a time, pooled cell text. A global
     (not a TParser field) so the record size, and the heap layout, is unchanged. }
   GTblCells: PSlice;
   GTblCellCap: Integer;
   GTblCellCount: Integer;
+  {$ENDIF}
 
 procedure GW(const s: string);
 begin
@@ -184,8 +186,10 @@ procedure FinalizeLists(B: PBlock); forward;
 procedure ClearAncestorFlags(B: PBlock); forward;
 function EndsWithBlankLine(B: PBlock): Boolean; forward;
 function ParseInlineString(const S: string; ARefs: PLinkRef;
-  ARefLabels: PSlice; ARefCount: Integer; AFlavor: TFlavor): PInline; forward;
+  ARefLabels: PSlice; ARefCount: Integer): PInline; forward;
+{$IFDEF GFM}
 procedure GfmPostprocessEmails(Root: PInline); forward;
+{$ENDIF}
 procedure FreeInline(I: PInline); forward;
 function DecodeUrlOrTitle(const S: string): string; forward;
 function PlainText(I: PInline): string; forward;
@@ -603,7 +607,9 @@ begin
   Result^.markerWidth := 0;
   Result^.padding := 0;
   Result^.itemHasParagraph := False;
+  {$IFDEF GFM}
   Result^.taskChecked := 0;
+  {$ENDIF}
   Result^.lastLineBlank := False;
   Result^.inlines := Nil;
 end;
@@ -1584,7 +1590,6 @@ end;
 
 constructor TParser.Create;
 begin
-  Flavor := flavorCommonMark;
   FCurrent := Nil;
   FRefs := Nil;
   FRefLabels := Nil;
@@ -1705,6 +1710,7 @@ begin
   end;
 end;
 
+{$IFDEF GFM}
 { GFM task list (tasklist.c): the 1-based index of the '[' that opens a task
   marker at the start of S (after leading blanks), else 0. The marker is '[' +
   blank/x/X + ']' + a blank; 4+ leading columns are an indented code block, so
@@ -1721,6 +1727,7 @@ begin
      (S[i + 2] = ']') and IsBlankChar(S[i + 3]) then
     Result := i;
 end;
+{$ENDIF}
 
 { Opens blocks as children of parent from S (parent's markers already stripped,
   S at absolute column SC); returns the leaf block that received the content. }
@@ -1883,7 +1890,8 @@ begin
   { 9. Paragraph (leading whitespace of the first line is not content) }
   b := NewBlock(btParagraph, lineNo);
   AppendChild(parent, b);
-  if (Flavor = flavorGFM) and (parent^.bt = btListItem) and
+  {$IFDEF GFM}
+  if (parent^.bt = btListItem) and
      (parent^.firstChild = b) then
   begin
     i := TaskListMarkerAt(S);
@@ -1899,6 +1907,9 @@ begin
   end
   else
     AddLine(b, TrimLeft(S));
+  {$ELSE}
+  AddLine(b, TrimLeft(S));
+  {$ENDIF}
   FCurrent := b;
   Result := b;
 end;
@@ -1943,8 +1954,10 @@ begin
   OpenNewBlocks(b, s2, SC + ccol, lineNo);
 end;
 
+{$IFDEF GFM}
 { declared later with the table row parser; the paragraph branch needs it } 
 function IsTableDelimiterLine(const S: string): Boolean; forward;
+{$ENDIF}
 
 function TParser.Parse(const AText: string): PBlock;
 var
@@ -2203,13 +2216,15 @@ begin
       { all containers matched }
       if FCurrent^.bt = btParagraph then
       begin
+        {$IFDEF GFM}
         { GFM tables: a delimiter row under a matching header row converts the
           paragraph (try_opening_table_header); setext was tried above, so a
           bare `---` underline keeps heading priority. }
-        if (Flavor = flavorGFM) and (not FCurrent^.setext) and
+        if (not FCurrent^.setext) and
            (IndentFrom(s, sc) < 4) and IsTableDelimiterLine(s) and
            TryOpenTableHeader(FCurrent, s, i) then
           Continue;
+        {$ENDIF}
         { a paragraph is interrupted only by specific block types; anything else
           (indented code, HTML 7) lazy-continues it, whitespace stripped. }
         if InterruptsParagraph(s, True) then
@@ -2224,6 +2239,7 @@ begin
       begin
         OpenNewBlocks(doc, s, sc, i);
       end
+      {$IFDEF GFM}
       else if FCurrent^.bt = btTable then
       begin
         { GFM: a line continues the table only as a bare row; a block prefix or
@@ -2237,6 +2253,7 @@ begin
           OpenNewBlocks(FCurrent, s, sc, i);
         end;
       end
+      {$ENDIF}
       else
       begin
         { New block goes INSIDE a container FCurrent, BESIDE a leaf one; a list
@@ -2367,6 +2384,7 @@ begin
   end;
 end;
 
+{$IFDEF GFM}
 { GFM tables (cmark-gfm table.c + ext_scanners.re): a delimiter row under a
   matching header row turns the paragraph into a table; later lines are body
   rows until a non-row line closes it. }
@@ -2716,6 +2734,7 @@ begin
   end;
   Result := True;
 end;
+{$ENDIF}
 
 procedure TParser.ParseInlinesInTree(B: PBlock);
 var
@@ -2730,21 +2749,23 @@ begin
   case B^.bt of
     btParagraph:
       B^.inlines := ParseInlineString(
-        JoinSlicesNL(B^.content, B^.contentCount), FRefs, FRefLabels, FRefCount,
-        Flavor);
+        JoinSlicesNL(B^.content, B^.contentCount), FRefs, FRefLabels, FRefCount);
     btHeading:
       B^.inlines := ParseInlineString(
         TrimRight(JoinSlicesNL(B^.content, B^.contentCount)),
-        FRefs, FRefLabels, FRefCount, Flavor);
+        FRefs, FRefLabels, FRefCount);
+    {$IFDEF GFM}
     btTableCell:
       B^.inlines := ParseInlineString(
-        JoinSlicesNL(B^.content, B^.contentCount), FRefs, FRefLabels, FRefCount,
-        Flavor);
+        JoinSlicesNL(B^.content, B^.contentCount), FRefs, FRefLabels, FRefCount);
+    {$ENDIF}
   end;
+  {$IFDEF GFM}
   { GFM bare-email autolinks are a post-pass over the finished inline tree
     (cmark-gfm autolink postprocess), one per block: text never spans blocks. }
-  if (Flavor = flavorGFM) and (B^.inlines <> Nil) then
+  if B^.inlines <> Nil then
     GfmPostprocessEmails(B^.inlines);
+  {$ENDIF}
 end;
 
 { The 2125 named references are matched IN PLACE in the packed blob (layout is
@@ -3160,7 +3181,7 @@ begin
       Result := '';
     itImage:
       Result := PlainTextChildren(I);
-    itEmph, itStrong, itStrike, itLink:
+    itEmph, itStrong,{$IFDEF GFM} itStrike,{$ENDIF} itLink:
       begin
         Result := '';
         c := I^.firstChild;
@@ -3175,6 +3196,7 @@ begin
   end;
 end;
 
+{$IFDEF GFM}
 { GFM tagfilter (cmark-gfm tagfilter.c): the 9 tag names that must not pass
   through raw HTML. Blob form (IsBlockTagName house pattern) = one Pos call. }
 const
@@ -3247,11 +3269,18 @@ begin
   end;
   W(Copy(S, last, Length(S) - last + 1));
 end;
+{$ENDIF}
 
+{$IFDEF GFM}
 procedure RenderInline(I: PInline; W: TWriteProc; ParentStrong: Boolean);
 var
   c: PInline;
   s: string;
+{$ELSE}
+procedure RenderInline(I: PInline; W: TWriteProc);
+var
+  c: PInline;
+{$ENDIF}
 begin
   if I = Nil then Exit;
   case I^.it of
@@ -3268,19 +3297,27 @@ begin
       begin
         W('<em>');
         c := I^.firstChild;
-        while c <> Nil do begin RenderInline(c, W, False); c := c^.nextSibling; end;
+        while c <> Nil do begin {$IFDEF GFM}RenderInline(c, W, False);{$ELSE}RenderInline(c, W);{$ENDIF} c := c^.nextSibling; end;
         W('</em>');
       end;
     itStrong:
       begin
+        {$IFDEF GFM}
         { GFM (html.c): a strong whose parent is a strong skips its tags. }
-        if (GRenderFlavor <> flavorGFM) or (not ParentStrong) then
+        if not ParentStrong then
           W('<strong>');
         c := I^.firstChild;
         while c <> Nil do begin RenderInline(c, W, True); c := c^.nextSibling; end;
-        if (GRenderFlavor <> flavorGFM) or (not ParentStrong) then
+        if not ParentStrong then
           W('</strong>');
+        {$ELSE}
+        W('<strong>');
+        c := I^.firstChild;
+        while c <> Nil do begin RenderInline(c, W); c := c^.nextSibling; end;
+        W('</strong>');
+        {$ENDIF}
       end;
+    {$IFDEF GFM}
     itStrike:
       begin
         W('<del>');
@@ -3288,6 +3325,7 @@ begin
         while c <> Nil do begin RenderInline(c, W, False); c := c^.nextSibling; end;
         W('</del>');
       end;
+    {$ENDIF}
     itLink:
       begin
         W('<a href="');
@@ -3299,7 +3337,7 @@ begin
         end;
         W('">');
         c := I^.firstChild;
-        while c <> Nil do begin RenderInline(c, W, False); c := c^.nextSibling; end;
+        while c <> Nil do begin {$IFDEF GFM}RenderInline(c, W, False);{$ELSE}RenderInline(c, W);{$ENDIF} c := c^.nextSibling; end;
         W('</a>');
       end;
     itImage:
@@ -3318,11 +3356,12 @@ begin
         end;
         W(' />');
       end;
+    {$IFDEF GFM}
     itHtmlInline:
       begin
         s := SliceToStr(I^.data);
         { GFM tagfilter: a disallowed tag is escaped at its opening '<'. }
-        if (GRenderFlavor = flavorGFM) and IsDisallowedTagAt(s, 1, False) then
+        if IsDisallowedTagAt(s, 1, False) then
         begin
           W('&lt;');
           W(Copy(s, 2, Length(s) - 1));
@@ -3330,6 +3369,9 @@ begin
         else
           W(s);
       end;
+    {$ELSE}
+    itHtmlInline: W(SliceToStr(I^.data));
+    {$ENDIF}
     itBackslashEscape: WriteEscaped(W, SliceToStr(I^.data));
   end;
 end;
@@ -3344,7 +3386,11 @@ begin
   c := root^.firstChild;
   while c <> Nil do
   begin
+    {$IFDEF GFM}
     RenderInline(c, W, False);
+    {$ELSE}
+    RenderInline(c, W);
+    {$ENDIF}
     c := c^.nextSibling;
   end;
 end;
@@ -3362,9 +3408,9 @@ end;
 
 procedure RenderBlock(B: PBlock; W: TWriteProc);
 var
-  c, cell: PBlock;
+  c{$IFDEF GFM}, cell{$ENDIF}: PBlock;
   i, last: LongInt;
-  tight, inBody: Boolean;
+  tight{$IFDEF GFM}, inBody{$ENDIF}: Boolean;
   word, s: string;
 begin
   if B = Nil then Exit;
@@ -3444,17 +3490,23 @@ begin
       end;
     btHtmlBlock:
       begin
+        {$IFDEF GFM}
         { GFM tagfilter: filter_html_block has no block-type restriction, so
-          disallowed tags are escaped in every HTML block under flavourGFM. }
+          disallowed tags are escaped in every HTML block. }
         DoCr(W);
         for i := 0 to B^.contentCount - 1 do
         begin
-          if GRenderFlavor = flavorGFM then
-            FilterRawHtmlLine(SliceToStr(SliceAt(B^.content, i)), W)
-          else
-            W(SliceToStr(SliceAt(B^.content, i)));
+          FilterRawHtmlLine(SliceToStr(SliceAt(B^.content, i)), W);
           W(#10);
         end;
+        {$ELSE}
+        DoCr(W);
+        for i := 0 to B^.contentCount - 1 do
+        begin
+          W(SliceToStr(SliceAt(B^.content, i)));
+          W(#10);
+        end;
+        {$ENDIF}
       end;
     btBlockQuote:
       begin
@@ -3490,14 +3542,16 @@ begin
           emits <li> ... </li> and renders every child block. } 
         DoCr(W);
         W('<li>');
+        {$IFDEF GFM}
         { GFM task list: the marker is replaced by a checkbox (tasklist.c). }
-        if (GRenderFlavor = flavorGFM) and (B^.taskChecked <> 0) then
+        if B^.taskChecked <> 0 then
         begin
           if B^.taskChecked = 2 then
             W('<input type="checkbox" checked="" disabled="" /> ')
           else
             W('<input type="checkbox" disabled="" /> ');
         end;
+        {$ENDIF}
         c := B^.firstChild;
         while c <> Nil do
         begin
@@ -3506,6 +3560,7 @@ begin
         end;
         W('</li>'#10);
       end;
+    {$IFDEF GFM}
     btTable:
       begin
         { GFM (table.c html_render): <table>/<thead>/<tr>/<th|td align=...>;
@@ -3568,14 +3623,14 @@ begin
         W('</table>');
         DoCr(W);
       end;
+    {$ENDIF}
   end;
 end;
 
-procedure RenderBlockToStream(B: PBlock; W: TWriteProc; Flavor: TFlavor);
+procedure RenderBlockToStream(B: PBlock; W: TWriteProc);
 begin
   GRenderLast := #0;
   GTargetW := W;
-  GRenderFlavor := Flavor;
   RenderBlock(B, @GW);
 end;
 
@@ -3597,13 +3652,14 @@ private
   FRefLabels: PSlice;
   FRefCount: Integer;
   FNoLinks: Boolean;
-  FFlavor: TFlavor;  { GFM only: `~` runs are emphasis-style delimiters }
+  {$IFDEF GFM}
   { GFM autolink suppression (cmark-gfm in_bracket): while i < FNoAutolinkUntil
     the ':'/'w' dispatch is off; 0 = off. FFailedBracketEnd is set by
     ParseLinkOrImage on failure: just past the unmatched ']', or FSourceLen+1
     when the bracket never closes. }
   FNoAutolinkUntil: Integer;
   FFailedBracketEnd: Integer;
+  {$ENDIF}
   procedure BufNeed(n: Integer);
   procedure BufAppendChar(c: Char);
   procedure BufAppend(base: PChar; start0, len: Integer);
@@ -3617,10 +3673,12 @@ private
   function ScanAutolinkUri(j: Integer): Integer;
   function ScanAutolinkEmail(j: Integer): Integer;
   function ParseAutolink(startPos: Integer): Integer;
-  { GFM extended autolinks (flavorGFM only): UrlMatch on ':', WwwwMatch on 'w'.
+  {$IFDEF GFM}
+  { GFM extended autolinks: UrlMatch on ':', WwwwMatch on 'w'.
     Bare email / mailto: / xmpp: is the standalone GfmPostprocessEmails. }
   function WwwwMatch(startPos: Integer): Integer;
   function UrlMatch(startPos: Integer): Integer;
+  {$ENDIF}
   function ScanHtmlTag(j: Integer): Integer;
   { The ONE raw-HTML grammar (comment/CDATA/declaration/PI/tag), shared by
     ScanHtmlEnd and ParseRawHtml; returns the index OF the element's '>', or 0. }
@@ -3629,7 +3687,9 @@ private
   function ParseRawHtml(startPos: Integer): Integer;
   function ParseEntity(startPos: Integer): Integer;
   function ParseEmphDelim(startPos: Integer): Integer;
+  {$IFDEF GFM}
   function ParseStrikeDelim(startPos: Integer): Integer;
+  {$ENDIF}
   function ScanSpaceChars(pos: Integer): Integer;
   function ScanLinkUrl(pos: Integer; AUrl: PStr): Integer;
   function ScanLinkTitle(pos: Integer; ATitle: PStr): Integer;
@@ -3648,13 +3708,14 @@ private
   procedure ProcessMatch(opener, closer: PInline);
 public
   constructor Create(const ASource: string; ARefs: PLinkRef;
-    ARefLabels: PSlice; ARefCount: Integer; AFlavor: TFlavor);
+    ARefLabels: PSlice; ARefCount: Integer);
   destructor Destroy;
   function Parse: PInline;
   function DetachRoot: PInline;
 end;
   PInlineParser = ^TInlineParser;
 
+{$IFDEF GFM}
 { --- GFM extended autolink (cmark-gfm 0.29.0.gfm.13, extensions/autolink.c) ---
   Three parts: UrlMatch (http/https/ftp, fired on ':'), WwwwMatch (www., fired
   on 'w'), and GfmPostprocessEmails (bare email / mailto: / xmpp:, a post-pass
@@ -4028,9 +4089,10 @@ begin
   GfmConsolidateChildren(Root);
   GfmPostprocessChildren(Root, False);
 end;
+{$ENDIF}
 
 constructor TInlineParser.Create(const ASource: string;
-  ARefs: PLinkRef; ARefLabels: PSlice; ARefCount: Integer; AFlavor: TFlavor);
+  ARefs: PLinkRef; ARefLabels: PSlice; ARefCount: Integer);
 begin
   { Private raw copy of the source: a managed `FSource := ASource` would be a
     refcount bump on a heap-record field, which the document path forbids. }
@@ -4052,9 +4114,10 @@ begin
   FRefLabels := ARefLabels;
   FRefCount := ARefCount;
   FNoLinks := False;
-  FFlavor := AFlavor;
+  {$IFDEF GFM}
   FNoAutolinkUntil := 0;
   FFailedBracketEnd := 0;
+  {$ENDIF}
   FBufP := Nil;
   FBufLen := 0;
   FBufCap := 0;
@@ -4287,6 +4350,7 @@ begin
   Result := j + 1;
 end;
 
+{$IFDEF GFM}
 { GFM www. autolink: fired on 'w'. Predecessor must be whitespace or * _ ~ (
   (or line start); the domain needs a dot; href = 'http://' + text. }
 function TInlineParser.WwwwMatch(startPos: Integer): Integer;
@@ -4361,6 +4425,7 @@ begin
   AppendInline(link, NewInline(itText, url));
   Result := startPos - rewind + urlLen;  { just past the link's last char }
 end;
+{$ENDIF}
 
   { Scans an open or closing tag at j (just after '<'); the grammar is at ValidTag
     above. Returns the index of the terminating '>', or 0. }
@@ -4639,6 +4704,7 @@ begin
   Result := j;
 end;
 
+{$IFDEF GFM}
 { GFM strikethrough (cmark-gfm strikethrough.c match): a run of 3+ tildes is
   always literal; a flanking run of 1-2 is a delimiter with the * flanking. }
 function TInlineParser.ParseStrikeDelim(startPos: Integer): Integer;
@@ -4656,6 +4722,7 @@ begin
   end;
   Result := ParseEmphDelim(startPos);
 end;
+{$ENDIF}
 
 { Like ParseCodeSpan but pure: returns the position just past the closing
   backtick run, or 0 if no matching run. } 
@@ -5040,11 +5107,13 @@ var
       node := NewInline(itLink, '');
     AppendInline(FRoot, node);
     { The label is re-parsed as a fresh inline context: cmark resets
-      no_link_openers on every non-image '[' push, so each bracket is its own.
-      The whole label is bracket-suppressed (cmark in_bracket): GFM autolinks
+      no_link_openers on every non-image '[' push, so each bracket is its own. }
+    New(sub, Create(text, FRefs, FRefLabels, FRefCount));
+    {$IFDEF GFM}
+    { The whole label is bracket-suppressed (cmark in_bracket): GFM autolinks
       never form inside a link label. }
-    New(sub, Create(text, FRefs, FRefLabels, FRefCount, FFlavor));
     sub^.FNoAutolinkUntil := sub^.FSourceLen + 1;
+    {$ENDIF}
     try
       sub^.Scan;
       sub^.ProcessEmphasis;
@@ -5057,6 +5126,7 @@ begin
   Result := 0;
   { find the label's closing ']' via the bracket-stack simulation } 
   j := ScanLabelEnd(startPos, isImage, @nlo, @hasNested);
+  {$IFDEF GFM}
   if j = 0 then
   begin
     { no closing ']': cmark pops the bracket only at EOF, so GFM autolinks
@@ -5065,6 +5135,9 @@ begin
     Exit(0);
   end;
   FFailedBracketEnd := j;
+  {$ELSE}
+  if j = 0 then Exit(0);
+  {$ENDIF}
   { a link (not image) is blocked if a link formed inside its label } 
   if (not isImage) and nlo then Exit(0);
   { the label text (raw, between the brackets); the ']' is at j-1 } 
@@ -5143,8 +5216,8 @@ function TInlineParser.IsDelimNode(D: PInline): Boolean;
 begin
   Result := (D <> Nil) and (D^.it = itText) and (D^.url.len = 2) and
             (D^.data.len > 0) and
-            ((SliceChar(D^.data, 1) = '*') or (SliceChar(D^.data, 1) = '_') or
-             (SliceChar(D^.data, 1) = '~'));
+            ((SliceChar(D^.data, 1) = '*') or (SliceChar(D^.data, 1) = '_')
+             {$IFDEF GFM}or (SliceChar(D^.data, 1) = '~'){$ENDIF});
 end;
 
 { Wraps the nodes strictly between opener and closer in an emph/strong node and
@@ -5157,6 +5230,7 @@ var
 begin
   oLen := opener^.data.len;
   cLen := closer^.data.len;
+  {$IFDEF GFM}
   if SliceChar(opener^.data, 1) = '~' then
   begin
     { cmark-gfm strikethrough insert: unequal runs never match; the runs and
@@ -5178,6 +5252,7 @@ begin
   end
   else
   begin
+  {$ENDIF}
     { cmark S_insert_emph: use 2 delims (strong) iff both runs currently have
       >= 2 chars, else 1 (emph). }
     if (oLen >= 2) and (cLen >= 2) then
@@ -5188,7 +5263,9 @@ begin
       E := NewInline(itStrong, '')
     else
       E := NewInline(itEmph, '');
+  {$IFDEF GFM}
   end;
+  {$ENDIF}
   child := opener^.nextSibling;
   while (child <> Nil) and (child <> closer) do
   begin
@@ -5329,7 +5406,8 @@ begin
         Continue;
       end;
     end
-    else if (ch = ':') and (FFlavor = flavorGFM) and (i >= FNoAutolinkUntil) then
+    {$IFDEF GFM}
+    else if (ch = ':') and (i >= FNoAutolinkUntil) then
     begin
       n := UrlMatch(i);
       if n > 0 then
@@ -5338,7 +5416,7 @@ begin
         Continue;
       end;
     end
-    else if (ch = 'w') and (FFlavor = flavorGFM) and (i >= FNoAutolinkUntil) then
+    else if (ch = 'w') and (i >= FNoAutolinkUntil) then
     begin
       n := WwwwMatch(i);
       if n > 0 then
@@ -5347,16 +5425,19 @@ begin
         Continue;
       end;
     end
+    {$ENDIF}
     else if (ch = '*') or (ch = '_') then
     begin
       i := ParseEmphDelim(i);
       Continue;
     end
-    else if (ch = '~') and (FFlavor = flavorGFM) then
+    {$IFDEF GFM}
+    else if (ch = '~') then
     begin
       i := ParseStrikeDelim(i);
       Continue;
     end
+    {$ENDIF}
     else if ch = '!' then
     begin
       if not FNoLinks then
@@ -5367,11 +5448,14 @@ begin
           i := n;
           Continue;
         end
+        {$IFDEF GFM}
         else if (i + 1 <= FSourceLen) and (FSourceP[i] = '[') then
           { cmark pushes a bracket only for a real '![': while it is open,
             GFM autolinks are suppressed (in_bracket). }
           if FFailedBracketEnd > FNoAutolinkUntil then
-            FNoAutolinkUntil := FFailedBracketEnd;
+            FNoAutolinkUntil := FFailedBracketEnd
+        {$ENDIF}
+        ;
       end;
     end
     else if ch = '[' then
@@ -5384,11 +5468,14 @@ begin
           i := n;
           Continue;
         end
+        {$IFDEF GFM}
         else
           { the unmatched '['..']' label (or the rest of the line when it
             never closes) stays bracket-suppressed, as in cmark. }
           if FFailedBracketEnd > FNoAutolinkUntil then
-            FNoAutolinkUntil := FFailedBracketEnd;
+            FNoAutolinkUntil := FFailedBracketEnd
+        {$ENDIF}
+        ;
       end;
     end
     else if ch = #10 then
@@ -5439,11 +5526,11 @@ begin
 end;
 
 function ParseInlineString(const S: string; ARefs: PLinkRef;
-  ARefLabels: PSlice; ARefCount: Integer; AFlavor: TFlavor): PInline;
+  ARefLabels: PSlice; ARefCount: Integer): PInline;
 var
   p: PInlineParser;
 begin
-  New(p, Create(S, ARefs, ARefLabels, ARefCount, AFlavor));
+  New(p, Create(S, ARefs, ARefLabels, ARefCount));
   try
     p^.Parse;
     Result := p^.DetachRoot;

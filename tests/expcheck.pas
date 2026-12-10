@@ -1,6 +1,7 @@
 (*!
  * expcheck.pas - on-target export byte-identity probe: the app's export
- * pipeline minus the TUI, over a fixed input set, in both flavours.
+ * pipeline minus the TUI, over a fixed input set, one flavour per build
+ * (-dGFM compiles the GFM engine; no define = CommonMark).
  *
  * WHY: the native gates (cm_test, gfm_test, corpus) prove the engine on the
  * host; this proves the ppcross8086 build of the same engine emits identical
@@ -11,11 +12,12 @@
  * - and writes <tag>.<flavour>.HTM plus an EXPRESULT.TXT log.
  *
  * RUN native (repo root; fresh output dir, a stale .ppu is a trap):
- *   D=$(mktemp -d); fpc -Cr -Co -Ci -Fu"$PWD/core" -FE"$D" tests/expcheck.pas \
+ *   D=$(mktemp -d); fpc -Cr -Co -Ci [-dGFM] -Fu"$PWD/core" -FE"$D" tests/expcheck.pas \
  *     && (cd "$D" && cp "$PWD/sample.md" SAMPLE.MD \
  *          && cp "$PWD/tests/gfmref.md" GFMREF.MD \
  *          && cp "$PWD/tests/gfmext.md" GFMEXT.MD && ./expcheck)
- *   outputs: S1CM.HTM S1GFM.HTM G1CM.HTM G1GFM.HTM E1CM.HTM E1GFM.HTM
+ *   outputs (CM build): S1CM.HTM G1CM.HTM E1CM.HTM; (-dGFM build):
+ *   S1GFM.HTM G1GFM.HTM E1GFM.HTM
  * RUN DOS (container, docs/harness-dosbox.md): build with the shipped recipe
  *   plus -Fu<dir>, stage EXPCHECK.EXE + the three .MD on C:, AUTOEXEC.BAT
  *   runs EXPCHECK then ECHO EXPDONE; read the .HTM back with mtype and cmp
@@ -35,8 +37,11 @@ const
   FNames: array[0..NFILES - 1] of string =
     ('SAMPLE.MD', 'GFMREF.MD', 'GFMEXT.MD');
   FTags:  array[0..NFILES - 1] of string = ('S1', 'G1', 'E1');
-  FExt:   array[0..1] of string = ('CM', 'GFM');
-  Flavors: array[0..1] of TFlavor = (flavorCommonMark, flavorGFM);
+  {$IFDEF GFM}
+  FExt:   array[0..0] of string = ('GFM');
+  {$ELSE}
+  FExt:   array[0..0] of string = ('CM');
+  {$ENDIF}
 
 var
   RLog: Text;
@@ -195,7 +200,7 @@ begin
   end;
 end;
 
-function ExportOne(const inName, outName: string; Flavor: TFlavor): Boolean;
+function ExportOne(const inName, outName: string): Boolean;
 var
   p: PParser;
   root: PBlock;
@@ -214,7 +219,6 @@ begin
   New(p, Create);
   try
     try
-      p^.Flavor := Flavor;
       root := p^.Parse(body);
       if CmarkOutOfMemory then
       begin
@@ -243,7 +247,7 @@ begin
       OutRaw('<!DOCTYPE html>'#10'<html>'#10'<head>'#10'<meta charset="utf-8">'#10'<title>');
       OutRaw(title);
       OutRaw('</title>'#10'</head>'#10'<body>'#10);
-      RenderBlockToStream(root, @HtmlAppend, Flavor);
+      RenderBlockToStream(root, @HtmlAppend);
       OutRaw(#10'</body>'#10'</html>'#10);
       OutFlush;
     except
@@ -274,9 +278,9 @@ begin
   Rewrite(RLog);
   WriteLn(RLog, 'EXPCHECK v1');
   for i := 0 to NFILES - 1 do
-    for k := 0 to 1 do
+    for k := 0 to High(FExt) do
     begin
-      ok := ExportOne(FNames[i], FTags[i] + FExt[k] + '.HTM', Flavors[k]);
+      ok := ExportOne(FNames[i], FTags[i] + FExt[k] + '.HTM');
       if ok then WriteLn(RLog, 'OK ', FTags[i] + FExt[k] + '.HTM');
     end;
   WriteLn(RLog, 'EXPCHECK DONE');

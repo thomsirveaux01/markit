@@ -1,7 +1,7 @@
 (*!
  * gfm_test.pas - GFM conformance harness (native build only): runs the pinned
- * GFM suite through the parser + renderer with flavourGFM and reports
- * pass/fail. Not a DOS binary.
+ * GFM suite through the parser + renderer under -dGFM and reports pass/fail.
+ * Not a DOS binary.
  *
  * SOURCE (pin): github/cmark-gfm tag 0.29.0.gfm.13 (the latest release; backs
  * the public spec page). test/spec.txt and test/extensions.txt are
@@ -11,7 +11,7 @@
  *   tests/gfm_ext.txt   md5 06eccecde6a41588a22edd26c9e66270   (30 examples)
  *
  * GATE: the 49 examples that assert GFM (extension) behaviour, all run under
- * flavourGFM; every one must pass:
+ * -dGFM; every one must pass:
  *   - 22 tagged spec.txt examples (number = position in gfm_spec.txt):
  *     table 198-205, strikethrough 491-492, autolink 621-631, tagfilter 652;
  *   - 27 in-scope extensions.txt examples (harness numbers 673-699).
@@ -21,7 +21,7 @@
  *
  * WHY NOT ALL 672 UNDER ONE FLAVOUR: the 648 untagged spec examples assert
  * BASE-LAYER (no-extension) behaviour. Nine of them are unsatisfiable under
- * flavourGFM: 610, 616, 619, 620 (spaced angle brackets and bare URLs/emails
+ * -dGFM: 610, 616, 619, 620 (spaced angle brackets and bare URLs/emails
  * must NOT link) directly contradict the tagged autolink examples 621-631,
  * which sit immediately after them and assert the same shapes MUST link; and
  * 140, 141, 142, 145, 147 assert raw <script>/<style> blocks, which tagfilter
@@ -29,13 +29,13 @@
  * flavour the file is unsatisfiable by ANY conforming implementation - the
  * reference resolves it with per-example tags, and so do we.
  *
- * The 648 base-layer examples are still RUN (informational, flavourGFM);
+ * The 648 base-layer examples are still RUN (informational, -dGFM);
  * the 9 failures above are expected and listed as such. Base-layer
  * compliance is the CM gate's job (tests/cm_test.pas, CM 0.31.2, 652/652).
  * Note the plain examples encode CM-0.29 core: 9 emphasis examples differ
  * from CM 0.31.2 (0.29 flattens redundant same-type nesting, 0.31.2 keeps
  * it nested) - a spec-version difference, not a defect; they pass under
- * flavourGFM because G1's flattening follows the 0.29-based GFM standard.
+ * -dGFM because G1's flattening follows the 0.29-based GFM standard.
  *
  * Excluded from the data, with reason:
  *  - 3 extensions.txt examples under the "Footnote*" sections: footnotes are
@@ -58,7 +58,7 @@
  * have since moved to extensions.txt. Do not "fix" output toward the page.
  *
  * RUN (from the repo root; fresh output dir, a stale .ppu is a trap):
- *   D=$(mktemp -d); fpc -Fu"$PWD/core" -Fu"$PWD/tests" -FE"$D" tests/gfm_test.pas \
+ *   D=$(mktemp -d); fpc -dGFM -Fu"$PWD/core" -Fu"$PWD/tests" -FE"$D" tests/gfm_test.pas \
  *     && "$D/gfm_test"
  * Regenerate the data (container or any Python 3):
  *   python3 tools/gen_spec_data.py tests/gfm_spec.txt tests/gfm_spec_data.inc \
@@ -114,9 +114,8 @@ begin
   gOut := '';
   New(p, Create);
   try
-    p^.Flavor := flavorGFM;
     b := p^.Parse(md);
-    RenderBlockToStream(b, @WriteStr, flavorGFM);
+    RenderBlockToStream(b, @WriteStr);
   finally
     Dispose(p);
   end;
@@ -209,9 +208,9 @@ begin
   for k := Low(KnownBaseFails) to High(KnownBaseFails) do
     known := known + IntToStr(KnownBaseFails[k]) + ' ';
   Writeln;
-  Writeln('GFM gate (flavourGFM, tagged spec + extensions.txt): ',
+  Writeln('GFM gate (-dGFM, tagged spec + extensions.txt): ',
           gatePass, '/', gatePass + gateFail);
-  Writeln('Base-layer (flavourGFM, informational): ', basePass, '/',
+  Writeln('Base-layer (-dGFM, informational): ', basePass, '/',
           basePass + baseFail, '  expected failures: ', known);
   if baseUnexpected > 0 then
     Writeln('UNEXPECTED base-layer failures: ', baseUnexpected);

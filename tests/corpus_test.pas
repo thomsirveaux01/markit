@@ -48,7 +48,7 @@ begin
   New(p, Create);
   try
     b := p^.Parse(md);
-    RenderBlockToStream(b, @WriteStr, flavorCommonMark);
+    RenderBlockToStream(b, @WriteStr);
   finally
     Dispose(p);
   end;
