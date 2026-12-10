@@ -7394,8 +7394,12 @@ begin
     else
     begin c := 1; r := STATUS_ROW; end;
   end
-  else if (InHelp or InAbout or InMenuBar) then
+  else if InHelp or InAbout then
   begin c := 1; r := STATUS_ROW; end
+  { Menu browsing parks the caret in the top-right corner: a dropdown must
+    never have the hardware cursor blinking underneath it (user, 2026-12-10). }
+  else if InMenuBar or InMenu then
+  begin c := COLS; r := MENU_ROW; end
   else
   begin
     if WrapOn then
