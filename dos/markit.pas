@@ -806,23 +806,21 @@ begin
   else
     iChord := Byte(((Ink[sfDialog].fg and $07) shl 4) or DimInk.fg);
 
-  { The erase byte.  On a COLOUR card fg := bg is genuinely invisible whatever
-    glyph lands on it.  On MDA no byte is both lit and inkless: the field only
-    lights when the ink nibble is $00, so $77 -- what fg := bg gives a bright
-    body -- draws mid-green ink on a BLACK field, and every cell erased with it
-    (row tails, the title row, the scrollbar row) goes black: the striped-body
-    bug.  Mono picks the byte by field instead -- bright body erases to $70,
-    dark body to $00.  $70 stays invisible ONLY because every bBody write is a
-    space (FillRect / ClearShadow write Ch := 32 alongside it); never pair bBody
-    with a glyph.  Never $F0: same field, but it blinks.  Colour keeps fg := bg,
-    and Dark's mono body field is $00, so no byte of a shipped theme moves. }
+  { The erase byte, paired with Ch := 32 on every write (FillRect / ClearShadow),
+    so its fg nibble never renders -- spent on the hardware cursor instead: the
+    adapter paints the cursor block in the cell's fg colour, so fg := bg
+    camouflages the caret on every blank cell. Colour: fg := bg xor $07,
+    differing by construction. Mono: the field lights only when ink is $00
+    (else the striped-body bug), so bright body erases to $70, dark to $00;
+    caret-over-blank on mono is an unmeasured VM question. Never pair bBody with
+    a glyph: its fg would show. Never $F0: same field, but it blinks. }
   if IsMono then
   begin
     if Ink[sfBody].bg = 7 then bBody := $70
     else bBody := $00;
   end
   else
-    bBody := Byte((Ink[sfBody].bg shl 4) or Ink[sfBody].bg);
+    bBody := Byte((Ink[sfBody].bg shl 4) or (Ink[sfBody].bg xor $07));
 end;
 
 { MarkAllDirty lives with the document code, far below; ApplyTheme needs it to
