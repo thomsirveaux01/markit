@@ -7051,7 +7051,11 @@ var r: Integer;
   vs: string;
 const
   txt: array[0..6] of string = (
+{$IFDEF GFM}
+    'Time To Mark It! GFM Edition',
+{$ELSE}
     'Time to Mark It!',
+{$ENDIF}
     '',                          { version line, filled below from constants }
     '',
     'Andrew Cunningham, 2026',
@@ -7086,8 +7090,13 @@ procedure DrawWelcome;
 var BT, c: Integer;
   vs: string;
 const
+{$IFDEF GFM}
+  NAME   = 'Time To Mark It! GFM Edition';
+  TAG    = 'A GitHub-Flavored Markdown editor for DOS.';
+{$ELSE}
   NAME   = 'Time to Mark It!';
   TAG    = 'A CommonMark editor for DOS.';
+{$ENDIF}
   CREDIT = 'Andrew Cunningham, 2026';
   HINT   = 'Press Esc to exit';
 begin
