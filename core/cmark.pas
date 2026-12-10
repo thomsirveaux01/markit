@@ -1590,6 +1590,9 @@ end;
 
 constructor TParser.Create;
 begin
+  { Root first: New() recycles heap blocks, and Parse's opening FreeTree would
+    FreeBlock() whatever garbage sits in an uninitialized Root. }
+  Root := Nil;
   FCurrent := Nil;
   FRefs := Nil;
   FRefLabels := Nil;
