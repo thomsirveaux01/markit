@@ -4635,8 +4635,17 @@ var
 begin
   n := TryDecodeEntityP(FSourceP, FSourceLen, startPos, value);
   if n <= 0 then Exit(0);
-  FlushText;
-  AppendInline(FRoot, NewInline(itText, value));
+  { Decoded text rides in the pending run - a node per reference made
+    entity-heavy docs blow the inline-heap ceiling; a failed grow sets CmarkOOM. }
+  if Length(value) > 0 then
+  begin
+    BufNeed(Length(value));
+    if FBufLen + Length(value) <= FBufCap then
+    begin
+      Move(value[1], FBufP[FBufLen], Length(value));
+      Inc(FBufLen, Length(value));
+    end;
+  end;
   Result := startPos + n;
 end;
 

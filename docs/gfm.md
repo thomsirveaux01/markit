@@ -181,24 +181,28 @@ the native U2047/ENT3 baselines. On-target expcheck 8/8 byte-identical
 App level (container, build-42 strings, DOS 3.30): U2047 (22,517 B / 2,047
 lines — the pre-fix silent-death input) exports and the app survives; U30K
 (30,000 B), U2048 and U2049 likewise; U32K (32,758 B) fails gracefully with
-"Export failed: not enough memory", app alive, no file left behind. One input does
-not work — an open finding, not a regression of the fixes (which touch only
-`core/cmark.pas`, not `ExportHtml`):
+"Export failed: not enough memory", app alive, no file left behind. ENT3
+(30,189 B / 2,555 lines) initially died silently in both flavours; the cause
+and the fix that resolved it:
 
-- **ENT3** (30,189 B / 2,555 lines): the app dies silently mid-export in BOTH
-  flavours — not a hang. Death signature: the frozen frame gains the AUTOEXEC
-  `APPDONE` echo / `C:\>` overlay; an esc afterwards changes nothing. The guest
-  CPU burn is NOT evidence: an idle guest in this container spins ~87%. The
-  cause is the per-entity inline-node axis, measured with counters: a decodable
-  character reference emits its own inline node (synthetic `&amp;`-per-line doc:
-  1,001 nodes / 999 consolidation merges vs 2 nodes for plain lines), and the
-  entity blob compiles into both flavours, so ENT3's one-entity-per-line builds
-  5,551 nodes where U2047/U30K build 2 (fix (a) collapsed the per-line axis).
-  The transient ~5.5K-record tree exceeds the app's loaded heap; `New()` on an
-  exhausted i8086 heap is process death, not a deliverable OOM. The engine
-  finishes the same input at expcheck level on target (light heap): CM+ENT3,
-  CM+U30K, CM+U2047 all DONE on i8086. The previously suspected O(n²)
-  consolidation merge is not the cause - 447 merges is nothing.
+- **ENT3**: a silent death, not a hang. Death signature: the frozen frame
+  gains the AUTOEXEC `APPDONE` echo / `C:\>` overlay and esc afterwards is
+  inert. The guest CPU burn was environmental (idle guest spins ~87%), and the
+  previously suspected O(n²) consolidation merge was not the cause (447
+  merges). Measured cause: a decodable character reference emitted its own
+  inline node (synthetic `&amp;`-per-line doc: 1,001 nodes / 999 consolidation
+  merges vs 2 nodes for plain lines) and the entity blob compiles into both
+  flavours, so ENT3's one-entity-per-line built 5,551 nodes where U2047/U30K
+  build 2 (fix (a) had collapsed the per-line axis). The transient tree
+  exceeded the app's loaded heap; `New()` on an exhausted i8086 heap is
+  process death, not a deliverable OOM. Fix: the decoded entity text now rides
+  in the pending run instead of becoming a node - 6 nodes post-fix; the app
+  exports ENT3 in both flavours on target (GH ~40 s; CM after answering the
+  overwrite prompt), U2047 stays 2 nodes, U32K stays graceful. One-byte output
+  change, spec-conformant: a decoded `&Tab;` at line end is now stripped by
+  the soft-break trailing-blank trim, as the pinned spec requires ("Spaces at
+  the end of the line ... are removed"); ENT3 export 17,501 -> 17,500 B
+  native, 17,498 B from the app (title length).
 - **CM + U2047**: exports fine on the stock app (~20 s, frame-verified). An
   earlier "inconclusive" reading was a dropped keystroke, not app behaviour.
 
@@ -208,7 +212,8 @@ retry; `doskey.py` (`/input/sequence`) was reliable throughout, and list-
 navigating the Open dialog (tab + arrows + enter) avoids typing entirely.
 `vread.py` text readback can be stale over an open dialog; the video frame is
 ground truth. Idle-guest CPU is ~87% in this container - never read CPU as
-guest activity. Stray characters during a dialog-open race dirty the in-memory
+guest activity. An export onto an existing file asks Overwrite with No
+focused - a test that never answers it just waits, which reads as a hang. Stray characters during a dialog-open race dirty the in-memory
 doc and the replace-on-open Save prompt then writes it on the next Enter
 (observed on C:: U2047.MD +1 B, U2049.MD +10 B) — app contract honoured,
 harness at fault; both exports predate those writes.
