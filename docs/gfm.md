@@ -181,30 +181,37 @@ the native U2047/ENT3 baselines. On-target expcheck 8/8 byte-identical
 App level (container, build-42 strings, DOS 3.30): U2047 (22,517 B / 2,047
 lines — the pre-fix silent-death input) exports and the app survives; U30K
 (30,000 B), U2048 and U2049 likewise; U32K (32,758 B) fails gracefully with
-"Export failed: not enough memory", app alive, no file left behind. Two inputs
-do not work — open findings, not regressions of the fixes (which touch only
+"Export failed: not enough memory", app alive, no file left behind. One input does
+not work — an open finding, not a regression of the fixes (which touch only
 `core/cmark.pas`, not `ExportHtml`):
 
-- **ENT3** (30,189 B / 2,555 lines / 2,125 entities): export never completes
-  in the app — UI frozen, guest ~80% CPU for 9+ min, no output file created.
-  Consistent with the O(n²) `GfmConsolidateChildren` pairwise merge: ENT3 has
-  2 empty lines in 2,555, so the empty-run `itNewline` separator covers at
-  most 2 of 2,553 breaks and every line still lands as an adjacent `itText`
-  node. The engine finishes the same input at expcheck level, where the heap
-  is less loaded.
-- **CM + U2047**: inconclusive — dialog confirmed, no status line within
-  ~3.5 min, app still responsive to keys, CPU burning, no output file. Not
-  attributable to the fixes (engine completes U2047-CM on target via expcheck
-  byte-identical); cause app-side or environmental, unattributed.
+- **ENT3** (30,189 B / 2,555 lines): the app dies silently mid-export in BOTH
+  flavours — not a hang. Death signature: the frozen frame gains the AUTOEXEC
+  `APPDONE` echo / `C:\>` overlay; an esc afterwards changes nothing. The guest
+  CPU burn is NOT evidence: an idle guest in this container spins ~87%. The
+  cause is the per-entity inline-node axis, measured with counters: a decodable
+  character reference emits its own inline node (synthetic `&amp;`-per-line doc:
+  1,001 nodes / 999 consolidation merges vs 2 nodes for plain lines), and the
+  entity blob compiles into both flavours, so ENT3's one-entity-per-line builds
+  5,551 nodes where U2047/U30K build 2 (fix (a) collapsed the per-line axis).
+  The transient ~5.5K-record tree exceeds the app's loaded heap; `New()` on an
+  exhausted i8086 heap is process death, not a deliverable OOM. The engine
+  finishes the same input at expcheck level on target (light heap): CM+ENT3,
+  CM+U30K, CM+U2047 all DONE on i8086. The previously suspected O(n²)
+  consolidation merge is not the cause - 447 merges is nothing.
+- **CM + U2047**: exports fine on the stock app (~20 s, frame-verified). An
+  earlier "inconclusive" reading was a dropped keystroke, not app behaviour.
 
-Harness notes from the same session: `/input/type` (dostype.py) intermittently
+Harness notes from these sessions: `/input/type` (dostype.py) intermittently
 answers 200 "ok" while no character reaches the guest — verify the screen and
-retry; `doskey.py` (`/input/sequence`) was reliable throughout. `vread.py`
-text readback can be stale over an open dialog; the video frame is ground
-truth. Stray characters during a dialog-open race dirty the in-memory doc and
-the replace-on-open Save prompt then writes it on the next Enter (observed on
-C:: U2047.MD +1 B, U2049.MD +10 B) — app contract honoured, harness at fault;
-both exports predate those writes.
+retry; `doskey.py` (`/input/sequence`) was reliable throughout, and list-
+navigating the Open dialog (tab + arrows + enter) avoids typing entirely.
+`vread.py` text readback can be stale over an open dialog; the video frame is
+ground truth. Idle-guest CPU is ~87% in this container - never read CPU as
+guest activity. Stray characters during a dialog-open race dirty the in-memory
+doc and the replace-on-open Save prompt then writes it on the next Enter
+(observed on C:: U2047.MD +1 B, U2049.MD +10 B) — app contract honoured,
+harness at fault; both exports predate those writes.
 
 ## App integration
 
