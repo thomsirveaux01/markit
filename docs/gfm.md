@@ -135,20 +135,36 @@ container) runs of the split builds, compared against native:
   app's MaxDocBytes contract and expcheck's 16-bit string read cannot hold it
   — expected ceiling behaviour, not a regression.
 
-**Finding — second-export corruption on i8086 (OPEN, both configs):** when the
-first export of a process is a large document (≥22.5 KB / ≥2,047 lines tested;
-5.4 KB does not trigger), the NEXT export in the same process is deterministically
-corrupted on target — byte-identical anomaly in the CM and GFM configs (19,169 B
-vs the correct 18,015 B; 13 NUL bytes; the same ~476 B fragment of GFMREF.MD
-repeated, starting at source byte 2,893 / line 168; the file tail matches the
-correct output). Reproduced across four independent boots with a small-doc
-control and fresh dirs (X1–X5, Y0–Y2, Z0); native builds unaffected; the run
-logs OK regardless. The app's ExportHtml has the same parser lifecycle (fresh
-Create per export), so an app session that exports a large document and then
-exports again can reach it — latent in the shipped markit.exe (engine
-byte-identical to build 42), i.e. not a merge regression. The standard expcheck
-inputs never trigger it (SAMPLE.MD is small), so the branch-era on-target
-greens stand but did not cover this combination.
+**Finding — second-export corruption on i8086 (RESOLVED 2026-12-10; the harness,
+not the engine):** when the first export of a process is a large document
+(≥22.5 KB / ≥2,047 lines tested; 5.4 KB does not trigger), the NEXT export in
+the same process was deterministically corrupted on target (19,169 B vs the
+correct 18,015 B; 13 NUL bytes; a ~476 B fragment repeated from mid-document;
+tail correct; identical bytes in both configs; native unaffected; the run logged
+OK). Root cause, proven by dumping the engine's input strings on target (D/B
+.BIN dumps from a diagnostic build): expcheck's own `BuildBody` built the second
+export's input with a `Result := Result + ...` concat chain, and that chain
+corrupts on i8086 once the heap carries the churn of a prior large export
+(~4,000 concats) — the string reached Parse already corrupted (right length,
+wrong content: head replaced, fragment repeated), and the engine faithfully
+rendered the bad input. The engine is exonerated: with clean inputs it renders
+identically on both targets in every run. The app's ExportHtml never
+concatenates (one SetLength at final size + Move per line), so the shipped
+markit.exe was never affected — the earlier "app-reachable" reading was wrong.
+Fix: BuildBody rewritten in the app's two-scan / SetLength / Move pattern.
+After the fix the anomaly sequence renders byte-identical to native in both
+configs, and the full re-run (std + ladder + both anomaly sequences, 17
+comparisons) is 17/17 identical. The standard expcheck inputs never triggered
+the anomaly (SAMPLE.MD is small), so the branch-era on-target greens stand but
+did not cover this combination.
+
+Separate hardening from the same investigation: `TParser.Create` now initialises
+`Root := Nil` — `New()` recycles heap blocks and Parse's opening FreeTree would
+`FreeBlock()` an uninitialised Root. Behaviour-neutral (native battery green,
+every output unchanged) but it closes a real wild-free hazard for multi-export
+sessions. markit.exe/markitGH.exe rebuilt with it: 233,532 B / 250,716 B — the
+CM binary is no longer byte-identical to v0.8.0a from this commit on (user
+approved the contract ending 2026-12-10).
 
 ## App integration
 

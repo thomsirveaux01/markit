@@ -139,7 +139,7 @@ crash-isolation benefit. Multiplatform is already served by `core/`
 4. ~~Owed before any markitGH.exe deploy: on-target (i8086) expcheck re-run of
    the split GFM build + the capacity ladder on the GFM config.~~ Done
    2026-12-10: both pass — standard inputs and the full ladder (2,048/2,049/
-   2,050-line, 30 KB, entity docs) byte-identical to native. One OPEN finding
-   came out of it: second-export corruption on i8086 after a large first
-   export, both configs, latent in the shipped markit.exe — detail in
-   [gfm.md](gfm.md).
+   2,050-line, 30 KB, entity docs) byte-identical to native. One finding came
+   out of it (second-export corruption on i8086 after a large first export) —
+   root-caused to expcheck's own BuildBody concat chain, harness fixed, engine
+   exonerated, app never affected; resolved, detail in [gfm.md](gfm.md).
