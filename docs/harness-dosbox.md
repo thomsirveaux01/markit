@@ -185,6 +185,9 @@ shutdown procedure is in `rules.md`.
   `/root/holdsel.py` (shift press → 0.5 s pause → arrow → pause → release) forms a real 28-byte selection
   and `Ctrl+C` reports `Copied`. A/B proof: burst-after-reset gives `Selected 0 bytes`; held gives the span.
   **Rule: for any modifier-held test, never trust a burst — separate the make from the use with a pause.**
+- **`/api/v1/input/type` schedules a replay chain (~`delay_ms` per char); a key event fired mid-chain
+  returns HTTP 409 "Replay already in progress".** Wait proportional to the text length
+  (~0.15 s/char + margin) before sending the next event. `[MEAS 2026-12-10]`
 - **`ks.py` "DELIVERED" does NOT mean the key did anything.** The check is the BIOS keyboard-buffer
   head/tail, so it proves only that a scan code entered the buffer and left it — not that the app acted.
   Measured in EDIT: `f2`, and `f10` followed by `enter`, each reported `DELIVERED (head 20->22, tail 22)`
@@ -342,6 +345,10 @@ feel questions need a VM.
 - **`mlabel` with no volume-label argument goes INTERACTIVE and on EOF WRITES AN EMPTY LABEL.** Read a label
   with `mdir -i IMG ::` (the `Volume in drive` line); re-md5 after **any** command that touches the image;
   if it changed, discard and re-copy from the known-good original rather than repairing it.
+- **`MTOOLSRC` is mtools' CONFIG-file variable, NOT the image**: pointing it at an image makes every
+  mtools command die with a config-parse "Syntax error … unrecognized keyword". Pass `-i <image>` per
+  command (`mlabel -i IMG ::LABEL`, `mcopy -i IMG …`, `mdir -i IMG ::`). And `dosfstools` (mkfs.fat)
+  does not survive a container recreate — reinstall it in any fresh box. `[MEAS 2026-12-10]`
 - **`mkfs.fat` defaults are unreadable by DOS 3.3**: `mkfs.fat 4.2` on a 1,474,560 B image
   defaults to spc 2 / rootent 32 / FAT 5, which mtools reads perfectly while real DOS 3.3 reports
   **"Error in EXE file"** and every host-side check passes. Use the blessed
@@ -448,6 +455,12 @@ rm -f cmark.ppu cmark.a cmarkutil.ppu cmarkutil.a markit.a markit-large.exe
   -Fu/root/tui -o/root/tui/markit-large.exe /root/tui/markit.pas
 echo "COMPILE_EXIT=${PIPESTATUS[0]}"   # MUST verify 0 — `tail` in a pipe hides the real exit code
 ```
+
+**GH flavour:** same command plus `-dGFM -Sg`, in its OWN fresh directory. `-Sg` is mandatory on the
+i8086 cross for the GFM unit's goto/label: `ppcross8086` rejects it by default while native fpc accepts
+it, so the native battery never surfaces the missing flag. One directory per flavour — a stale `.ppu`
+from the other flavour in a shared dir silently yields a wrong binary (a fake GH, +38 B); at minimum
+`rm -f *.ppu *.o *.a` between flavours, fresh dirs is the discipline. `[MEAS 2026-12-10]`
 - **To answer a codegen question without a VM:** compile a small probe with the app's own flags plus
   `-a -s` — `-a` keeps the generated assembler, `-s` stops before assembling/linking (which also dodges
   `Util wlib not found`: a lone probe unit needs `wlib` to build its `.a` and it is not installed, though the

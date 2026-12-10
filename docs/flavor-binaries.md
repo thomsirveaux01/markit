@@ -41,7 +41,9 @@ interleaved as `TParser`/`TInlineParser` methods, and unit extraction would
 require exposing internals; the in-place wrap gives the same binary separation
 with zero CM codegen drift — proven by md5: the merged tree's CM build is
 **byte-identical to the v0.8.0a build-42 release EXE** (233,516 B, md5
-88be794275ddea3fae4d59521322fcf8, DGROUP 51,710 B). `markitGH.exe` (`-dGFM`):
+88be794275ddea3fae4d59521322fcf8, DGROUP 51,710 B). `markitGH.exe` (`-dGFM`, plus `-Sg` on the
+i8086 cross and a fresh unit dir per flavour — see the *Building* section of
+[harness-dosbox.md](harness-dosbox.md)):
 **250,662 B**, DGROUP **52,272 B** (shipped recipe, container). The runtime
 `TFlavor` machinery is gone; `RenderBlockToStream` / `ParseInlineString` /
 `TInlineParser.Create` keep the build-42 signatures in both configs.
