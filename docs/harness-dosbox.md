@@ -624,8 +624,9 @@ The floppy is **wiped and rebuilt every deploy, never refreshed in place** (user
 1. Increment `APP_BUILD`. No floppy backup: the deploy image is disposable (user, 2026-12-10) and every deployed state is rebuildable from committed source.
 2. Rebuild fresh in a new container dir with the recipe above (md5-verify sources both sides).
 3. `dd if=/dev/zero` a fresh 1,474,560 B image → `mkfs.fat -F 12 -s 1 -r 224 -i 8B5248A9` (blessed
-   geometry; `mkfs.fat` needs the file to EXIST first) → `mlabel ::MARKIT` → `mcopy -oi` the payload in
-   (currently MARKIT.EXE + SAMPLE.MD + KEYDUMP.EXE). `fsck.fat -v`, `mdir`, then extract each file back
+   geometry; `mkfs.fat` needs the file to EXIST first) → `mlabel -i IMG ::MARKIT` → `mcopy -oi` the payload in
+   (currently MARKIT.EXE + MARKITGH.EXE + SAMPLE.MD — KEYDUMP.EXE removed 2026-12-10). `fsck.fat -v`,
+   `mdir`, then extract each file back
    out and md5-compare.
 4. Boot C: (`/root/bootc-only.sh`), swap A: in at RUNTIME (`POST /api/v1/drive/swap` — boot-time A:
    imgmount is the unreadable path), run the app, **confirm the welcome box/About shows the new build**.
