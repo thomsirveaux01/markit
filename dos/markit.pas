@@ -253,6 +253,18 @@ var
   InAbout: Boolean;
   InWelcome: Boolean;  { the first-open intro box (name + version + "press ESC") }
 
+  { Editing mode (user decisions 2026-12-10): False = insert (launch default),
+    True = overwrite, bare INS toggles; caret block-vs-underscore and the OVR
+    indicator follow it; overwrite replaces the WHOLE char under the caret, no-op at EOL. }
+  Overwrite: Boolean;
+  { Overwrite run buffer: a contiguous overwrite run is ONE undo patch, matching
+    how a typed insert run coalesces (TapeRecord only coalesces pure inserts, so
+    per-char records would peel an overwritten word letter by letter). The arena
+    cannot grow two strings per record, so the run is buffered here and committed
+    by FlushOvRun; every op that ends or moves the run calls FlushOvRun first. }
+  OvRunOn: Boolean;
+  OvRunLine, OvRunCol: Integer;
+  OvRunRm, OvRunIn: string;
   LineDirty:   array of Boolean;  { parallel to Lines: row must be rebuilt }
   { LineDirty is sized to Lines, so it cannot reach viewport rows BELOW the last
     line: an overlay's pixels there, or a deleted last line, would never be
@@ -298,6 +310,7 @@ var
   LastStLine, LastStCol, LastStItem: Integer;
   LastStBar, LastStMenu: Boolean;
   LastStSel: Boolean;   { a same-length replace moves no caret: repaint on selection state }
+  LastStOvr: Boolean;   { OVR indicator state at the last status paint }
   LastStMsg: string;
 
   { Bare Alt: polled from the BIOS keyboard flag byte, not hooked. }
@@ -1151,7 +1164,9 @@ procedure MouseResync; forward;
   skip it. The CRTC is left to the BIOS: it programs Vertical Total (0x12 +
   the 0x06 overflow bits) and Max Scan Line (0x06) on the mode set + font
   change, so a hand write is redundant -- and 0x12 is SCANLINES, not rows.
-  The cursor (CH=$06 CL=$07) is already 8-line-safe, so it is left alone. }
+  The caret shape is re-derived from the new font height at the end. }
+procedure ApplyCursorShape; forward;
+
 procedure SetScreenRows(n: Byte);
 var want: Byte;
     reg: Registers;
@@ -1212,6 +1227,7 @@ begin
     To25;
   end;
   FullRedraw := True;
+  ApplyCursorShape;   { the font height changed with the mode }
   MouseResync;   { the mode change left the driver's geometry at the old row count }
 end;
 
@@ -1374,14 +1390,27 @@ begin
   Intr($10, reg);
 end;
 
-procedure ShowCursor;
-var reg: Registers;
+{ CH/CL are scanlines WITHIN the character cell and the font height varies with
+  the mode (BDA 0040:0085: 16 at 25 rows, 8 at 43/50 -- SetScreenRows' font
+  verify already relies on it), so both caret shapes derive from it: insert =
+  full block, overwrite = one-scanline underscore at the cell bottom. The
+  registers hold 5 bits, hence the clamp. }
+procedure ApplyCursorShape;
+var reg: Registers; h: Byte;
 begin
-  { INT 10h AH=01 CH=$06 CL=$07 gives a block cursor on 8-line (MDA/CGA) and
-    16-line (EGA/VGA) fonts; CL=14 is out of range for CGA/MDA cells. }
+  h := PByte(Ptr($0040, $0085))^;
+  if (h < 1) or (h > 31) then h := 16;
   FillChar(reg, SizeOf(reg), 0);
-  reg.AH := $01; reg.CH := $06; reg.CL := $07;
+  reg.AH := $01;
+  if Overwrite then begin reg.CH := h - 1; reg.CL := h - 1; end
+  else begin reg.CH := 0; reg.CL := h - 1; end;
   Intr($10, reg);
+end;
+
+procedure ShowCursor;
+begin
+  { Re-show with the live shape; RenderAll only repositions, never re-shows. }
+  ApplyCursorShape;
 end;
 
 procedure HideCursor;
@@ -2739,6 +2768,58 @@ begin
   Modified := True;
 end;
 
+procedure FlushOvRun;
+begin
+  if not OvRunOn then Exit;
+  OvRunOn := False;
+  TapeRecord(OvRunLine, OvRunCol, OvRunRm, OvRunIn, Modified);
+  OvRunRm := '';
+  OvRunIn := '';
+end;
+
+{ Overwrite typing: replace the WHOLE character under the caret (full UTF-8
+  sequence) with c; at EOL there is nothing to replace and the caret stays.
+  Consecutive chars at the advancing column join the buffered run; a run that
+  breaks commits itself first. }
+procedure OverwriteChar(const c: string);
+var line: string; n: Integer;
+begin
+  line := Lines[CurLine];
+  if CurCol > Length(line) then CurCol := Length(line);
+  if CurCol >= Length(line) then Exit;
+  n := Utf8CharLen(Ord(line[CurCol+1]));
+  if CurCol + n > Length(line) then n := Length(line) - CurCol;
+  if OvRunOn and
+     ((OvRunLine <> CurLine) or (OvRunCol + Length(OvRunIn) <> CurCol)) then
+    FlushOvRun;
+  if not OvRunOn then
+  begin
+    OvRunOn := True;
+    OvRunLine := CurLine;
+    OvRunCol := CurCol;
+    OvRunRm := '';
+    OvRunIn := '';
+  end;
+  OvRunRm := OvRunRm + Copy(line, CurCol+1, n);
+  OvRunIn := OvRunIn + c;
+  EditIdx := CurLine;
+  EditOldLen := Length(line);
+  line := Copy(line, 1, CurCol) + c + Copy(line, CurCol+n+1, MaxInt);
+  Lines[CurLine] := line;
+  if WrapOn then RMLineChanged(CurLine);
+  Inc(CurCol, Length(c));
+  Inc(DocRev);
+  LineDirty[CurLine] := True;
+  Modified := True;
+end;
+
+procedure ToggleOverwrite;
+begin
+  FlushOvRun;
+  Overwrite := not Overwrite;
+  ApplyCursorShape;   { block <-> underscore, live }
+end;
+
 procedure InsertNewline;
 var line, rest: string;
   i: Integer;
@@ -2858,6 +2939,7 @@ procedure DoUndo;
 var l, c: Integer;
   m: Boolean;
 begin
+  FlushOvRun;   { the run's patch must be on the tape before anything pops }
   if not TapeUndo(Lines, l, c, m) then
   begin
     StatusMsg := 'Nothing to undo';
@@ -2873,6 +2955,7 @@ procedure DoRedo;
 var l, c: Integer;
   m: Boolean;
 begin
+  FlushOvRun;   { as in DoUndo: commit the pending run first }
   if not TapeRedo(Lines, l, c, m) then
   begin
     StatusMsg := 'Nothing to redo';
@@ -3352,6 +3435,7 @@ procedure WheelBrowser; forward;
   dispatch in the main loop. }
 procedure HandleMouseEvent;
 begin
+  FlushOvRun;   { any pointer event moves the caret or the layers: the run ends }
   if MouseEvt = ME_WHEEL then
   begin
     { Whatever takes the wheel must CONSUME MouseWheelAcc. The poll re-raises ME_WHEEL
@@ -6610,6 +6694,10 @@ begin
   right  := FormatPos;
   PutStr(1, STATUS_ROW, left, aStatus);
   PutStr(COLS - Length(right) + 1, STATUS_ROW, right, aStatus);
+  { OVR sits left of line:col; insert mode leaves the row clean (D3). /P telemetry
+    owns the whole row, so it skips there. }
+  if Overwrite and not PerfOn then
+    PutStr(COLS - Length(right) - 3, STATUS_ROW, 'OVR', aStatus);
   if center <> '' then
   begin
     if PerfOn then c := 1   { telemetry needs the whole row, left-aligned }
@@ -7269,12 +7357,13 @@ begin
   if ForceChrome or PerfOn or (CurLine <> LastStLine) or (CurCol <> LastStCol) or
      (MenuItem <> LastStItem) or (InMenuBar <> LastStBar) or
      (InMenu <> LastStMenu) or (StatusMsg <> LastStMsg) or
-     (SelHasSpan <> LastStSel) then
+     (SelHasSpan <> LastStSel) or
+     (Overwrite <> LastStOvr) then
   begin
     DrawStatusBar;
     LastStLine := CurLine; LastStCol := CurCol; LastStItem := MenuItem;
     LastStBar := InMenuBar; LastStMenu := InMenu; LastStMsg := StatusMsg;
-    LastStSel := SelHasSpan;
+    LastStSel := SelHasSpan; LastStOvr := Overwrite;
   end;
 
   if InMenu then
@@ -8506,6 +8595,7 @@ var
 begin
   if IsExtKey then
   begin
+    FlushOvRun;   { motion keys move the caret: the run ends }
     case KeyScan of
       { Shift+motion extends the selection, plain motion drops it. Encodings measured
         with keydump on DOS 3.30: AL=$00, scans 48/50/4B/4D/47/4F, 0040:17=$02. }
@@ -8520,8 +8610,9 @@ begin
       $53: if ShiftHeld then DoCut
            else if not EditSelection('') then DoDelete;   { Shift+Del = Cut }
       { Bound on the bare scan, never the Ctrl flag: NextKey samples 0040:17 after Intr() and
-        that sample is unreliable under Ctrl. Ctrl+Ins measured inert on target; Shift+Ins pastes. }
-      $52: if ShiftHeld then DoPaste else DoCopy;         { Shift+Ins = Paste, Ins = Copy }
+        that sample is unreliable under Ctrl. Ctrl+Ins measured inert on target. }
+      $52: ToggleOverwrite;   { Ins = OVR toggle, modifiers ignored (user 2026-12-10); the old
+           Ins-family shortcuts are gone -- Copy keeps Ctrl+C + menu, Paste Ctrl+V + menu }
       $44: begin InMenuBar := True; MenuSel := 0; SubOpen := False; end;  { F10 }
       KEY_ALTARM: begin InMenuBar := True; MenuSel := 0; SubOpen := False; end;  { bare Alt (EDIT) }
       $3B: InHelp := True;
@@ -8542,6 +8633,9 @@ begin
   end
   else
   begin
+    { Chords end the run. Printable chars fall through to the typing branch below,
+      where the run logic owns them -- flushing here would split every run. }
+    if not ((KeyCh >= #32) and (KeyCh <> #127)) then FlushOvRun;
     case KeyCh of
       { Ctrl+Z / Ctrl+Y arrive as plain control bytes ($1A, $19), not extended keys. }
       #$1A: DoUndo;
@@ -8588,7 +8682,11 @@ begin
         { Typing over a selection replaces it; with no selection it just inserts. }
         if KeyCh < #128 then s := KeyCh
         else s := OemToUtf8(Ord(KeyCh));         { CP437 extended key -> UTF-8 }
-        if not EditSelection(s) then InsertChar(s);
+        { A pending run precedes a selection-replace patch on the tape. }
+        if SelOn then FlushOvRun;
+        if not EditSelection(s) then
+          if Overwrite then OverwriteChar(s)
+          else InsertChar(s);
       end;
     end;
   end;
@@ -8600,6 +8698,7 @@ var
   i: Integer;
   c: Char;
 begin
+  FlushOvRun;   { opening or walking a menu ends the run }
   { While a flyout is open it owns the keys: Up/Down move its cursor, Left or Esc
     drop back to the parent with nothing committed, Enter commits. Nothing else
     reaches the menu layer -- a stray Right must not close it and switch menus. }
@@ -8676,6 +8775,7 @@ end;
 procedure HandleMenuBarKey;
 var c: Char;
 begin
+  FlushOvRun;   { arming the bar ends the run }
   if IsExtKey then
   begin
     case KeyScan of
@@ -8705,6 +8805,7 @@ end;
 
 procedure HandleBrowserKey;
 begin
+  FlushOvRun;   { the modal layer takes over: the run ends }
   if IsExtKey then
   begin
     case KeyScan of
@@ -8758,6 +8859,7 @@ end;
 
 procedure HandleDialogKey;
 begin
+  FlushOvRun;   { any key closes help/about; the run ends with it }
   { any key closes help/about }
   InHelp  := False;
   InAbout := False;
@@ -8767,6 +8869,7 @@ end;
   ESC-dismissed): a stray letter must not both clear the box and type into the doc. }
 procedure HandleWelcomeKey;
 begin
+  FlushOvRun;   { the intro box swallows keys: the run ends }
   if (not IsExtKey) and (KeyCh = #$1B) then
     InWelcome := False;
 end;
