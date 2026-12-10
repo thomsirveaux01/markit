@@ -336,8 +336,9 @@ feel questions need a VM.
 - **Wipe and reformat a disk image every time a new build goes on it** (both images); never accumulate
   binaries on a scratch disk. Deploys still need the user's explicit word.
 - **⛔ Never `mformat -C` an existing image** — `-C` means *create*, and as a "does mtools work here" probe
-  it **truncated the hand-test deploy floppy to 0 bytes**. Timestamped backup **before** any host-side image
-  write; never use a destructive-looking tool as a capability probe (`mdir -i` is the probe).
+  it **truncated the hand-test deploy floppy to 0 bytes**. Never use a destructive-looking tool as a capability
+  probe (`mdir -i` is the probe). No image backups — the deploy floppy is disposable (user, 2026-12-10);
+  a wrecked image is rebuilt from source.
 - **`mlabel` with no volume-label argument goes INTERACTIVE and on EOF WRITES AN EMPTY LABEL.** Read a label
   with `mdir -i IMG ::` (the `Volume in drive` line); re-md5 after **any** command that touches the image;
   if it changed, discard and re-copy from the known-good original rather than repairing it.
@@ -607,7 +608,7 @@ exception tables, not features); most of the data segment is the engine's consta
 ## Deploy workflow (PROVEN) — ONLY on the user's explicit word
 The floppy is **wiped and rebuilt every deploy, never refreshed in place** (user order: in-place
 `mcopy -o` over an EXE can fragment it, and nothing on a test floppy is precious):
-1. Increment `APP_BUILD`; back up the working-dir `markit35.DSK` as `.bak-buildN-<date>` (`cp -c`).
+1. Increment `APP_BUILD`. No floppy backup: the deploy image is disposable (user, 2026-12-10) and every deployed state is rebuildable from committed source.
 2. Rebuild fresh in a new container dir with the recipe above (md5-verify sources both sides).
 3. `dd if=/dev/zero` a fresh 1,474,560 B image → `mkfs.fat -F 12 -s 1 -r 224 -i 8B5248A9` (blessed
    geometry; `mkfs.fat` needs the file to EXIST first) → `mlabel ::MARKIT` → `mcopy -oi` the payload in
