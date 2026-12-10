@@ -1,17 +1,22 @@
 # GFM support - feature and conformance record
 
-**Status (2026-12-02, branch `bionic/standalone` @ b2b7998):** full compliance
+**Status (2026-12-09, main, post-merge):** full compliance
 with the current GFM standard (spec 0.29, pinned to cmark-gfm
 0.29.0.gfm.13) on top of existing CommonMark 0.31.2 compliance. GFM gate
 49/49 · CM gate 652/652 · corpus byte-identical · on-target (i8086) export
-byte-identical to native.
+byte-identical to native (branch-era run; post-split on-target re-run owed,
+see *On-target verification*). Merged from `bionic/standalone` and split into
+compile-time flavours (two executables, user decision 2026-12-09): every gate
+re-verified after the split; the CM EXE is byte-identical to the v0.8.0a
+build-42 release.
 
 ## What GFM means here
 
-`TFlavor = (flavorCommonMark, flavorGFM)` (core/cmark.pas). The parser carries
-the flavour (`p^.Flavor := ...` before `Parse`); the renderer takes it as an
-argument (`RenderBlockToStream(root, W, flavor)`). flavourGFM = the CommonMark
-core plus the five GFM extensions:
+The flavour is **compile-time** (2026-12-09 split; the branch's runtime
+`TFlavor` machinery is gone): `-dGFM` compiles the GFM engine — the CommonMark
+core plus the five GFM extensions — and every GFM branch compiles out of the
+CM build. One tree, two executables: `markit.exe` (CM) and `markitGH.exe`
+(GFM); see docs/flavor-binaries.md. flavourGFM's feature set:
 
 | Extension | Spec section | Added in |
 |---|---|---|
@@ -31,12 +36,12 @@ sections above. Separate follow-up if ever wanted.
 - **GFM gate** (`tests/gfm_test.pas`): the 49 examples that assert GFM
   behaviour - 22 tagged spec.txt examples (tables 198-205, strikethrough
   491-492, autolinks 621-631, tagfilter 652) plus 27 in-scope extensions.txt
-  examples (harness numbers 673-699) - all run under flavourGFM; every one
+  examples (harness numbers 673-699) - all run under -dGFM; every one
   must pass. Mirrors cmark-gfm's own CI (test/CMakeLists.txt): spec.txt runs
   each example with only its per-example tag (untagged = no extensions),
   extensions.txt runs with all extensions on.
 - **Base layer (informational)**: the 648 untagged spec examples are still
-  run under flavourGFM; 9 expected failures, all documented in the harness
+  run under -dGFM; 9 expected failures, all documented in the harness
   header: 610/616/619/620 (no-autolink assertions the autolink extension
   overrides - the tagged examples 621-631 immediately after assert the same
   shapes MUST link) and 140/141/142/145/147 (raw `<script>`/`<style>` blocks
@@ -44,7 +49,7 @@ sections above. Separate follow-up if ever wanted.
   is unsatisfiable by ANY conforming implementation - the reference resolves
   it with per-example tags, and so do we.
 - **CM gate** (`tests/cm_test.pas`): CommonMark 0.31.2, 652/652,
-  flavourCommonMark - unchanged by the GFM work.
+  no define - unchanged by the GFM work.
 - **Corpus** (`tests/corpus_test.pas`): no-behaviour-change gate,
   byte-identical to `tests/corpus_golden.txt`.
 
@@ -64,10 +69,10 @@ the page.
   disagree (disabled-first); they were marked disabled in the very commit that
   added the extension (PR #94, 2018-12-02), and the reference (tasklist.c),
   its active suite, and GitHub's production rendering all use type-first.
-- **Emphasis:** flavourGFM flattens redundant same-type nesting (the CM 0.29
-  behaviour the GFM spec encodes); flavourCommonMark keeps CM 0.31.2 nesting.
+- **Emphasis:** the GFM build flattens redundant same-type nesting (the CM
+  0.29 behaviour the GFM spec encodes); the CM build keeps CM 0.31.2 nesting.
   Spec-version difference, not a defect - 9 plain spec examples differ on
-  this and pass under their own flavours.
+  this and pass under their own build.
 - **Autolinks:** three-part - UrlMatch on ':', WwwwMatch on 'w', bare-email /
   mailto: / xmpp: as a post-pass over finished text nodes; bracket suppression
   (in_bracket); raw-URL storage with the renderer percent-encoding as the
@@ -80,7 +85,7 @@ the page.
 - **Tagfilter:** `filter_html_block` has no block-type restriction -
   disallowed tags (title, textarea, style, xmp, iframe, noembed, noframes,
   script, plaintext) are escaped at their opening `<` in EVERY HTML block
-  under flavourGFM, type 1 (`<script>`/`<style>`/`<textarea>`) included.
+  under -dGFM, type 1 (`<script>`/`<style>`/`<textarea>`) included.
   Verified against the reference with tagfilter active (spec examples
   140/141/142/145/147 match byte-for-byte). An earlier `htmlType >= 6` guard
   left type 1 blocks raw - it misread the gate's untagged-example semantics
@@ -88,16 +93,18 @@ the page.
 
 ## 16-bit build notes
 
-- `core/cmark.pas` carries `{$HUGECODE on}`: the GFM code pushed the unit past
+- `core/cmark.pas` carries `{$HUGECODE on}` under `{$IFDEF GFM}` — inert in
+  the CM build (build-42 carried none): the GFM code pushed the unit past
   the 64 KB per-module code limit (the LARGE model still caps one module's
   code at 64 KB). No near/far procedures are declared in the unit.
 - `ClosesTableRow`'s `ParseListMarker` locals are `Integer`, not `LongInt`:
   call-by-var requires an exact type match on i8086 (16-bit Integer).
-- MARKIT.EXE (shipped recipe, no `-O2 -Os`): **183,258 B** (build-22 baseline
-  155,708 B; +27,550 B is the GFM feature set - it compiles in regardless of
-  the app's flavour choice). DGROUP **38,024 B** (25,952 B under the 64 KB
-  ceiling), STACK 0x2000, warning gate 3 NEW/DISPOSE / 0 comparison /
-  0 comment.
+- Shipped recipe (container, `-O2 -Os -Xm`), post-split 2026-12-09:
+  `markit.exe` (CM) **233,516 B**, DGROUP **51,710 B**, STACK 0x2000 —
+  md5 88be794275ddea3fae4d59521322fcf8, **byte-identical to the v0.8.0a
+  build-42 release EXE**. `markitGH.exe` (GFM, `-dGFM`) **250,662 B**,
+  DGROUP **52,272 B** (13,264 B under the 64 KB ceiling). Comparison
+  warnings 0 in both; each binary carries only its own engine.
 
 ## On-target verification
 
@@ -116,9 +123,18 @@ paths + table row-continuation and tagfilter edge cases).
   (all extensions, `--unsafe`) on both GFM inputs; CM output identical to the
   reference base layer except the documented 0.29-vs-0.31.2 emphasis case.
 
+**Post-split status (2026-12-09):** the runs above predate the compile-time
+split (runtime-flavour build). Native re-verification after the split is
+green: expcheck 3/3 OK per config, SAMPLE.MD renders 5,993 B in both. Owed
+before any markitGH.exe deploy: the on-target re-run of the split `-dGFM`
+build plus the capacity ladder on the GFM config. The CM side is covered by
+byte-identity with the field-proven build-42 binary.
+
 ## App integration
 
-`dos/markit.pas` exports with `flavorCommonMark` (the single render call in
-`ExportHtml`). Switching the app to GFM is a one-line change
-(`flavorCommonMark` -> `flavorGFM` there) - a product decision, not yet made.
-Both paths compile in either case.
+The single render call in `ExportHtml` takes no flavour argument: the binary
+**is** the flavour — `markit.exe` (no define) renders CommonMark,
+`markitGH.exe` (`-dGFM`) renders GFM. User decision 2026-12-09: one version
+number per release, two executables, and the CM binary must stay byte-
+identical to the shipped build (it does: v0.8.0a build 42). Release
+packaging (floppy layout, artefact names) is an open decision.

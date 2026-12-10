@@ -1,10 +1,11 @@
 # Per-flavour binaries (Option A) - preliminary findings
 
-**Status (2026-12-02, branch `bionic/standalone` @ b2e7cc4):** research
-findings only - no implementation approved. Measurements taken in
-`bionic-dos` (ppcross8086, shipped recipe + `-Xm`). Question: can the
-markdown engine live outside `main.exe` without a performance cost, and does
-the flavour landscape justify shipping one binary per flavour?
+**Status (2026-12-09, main):** Option A **implemented** — in-place
+`{$IFDEF GFM}` split, measured below. The 2026-12-02 research findings
+(branch `bionic/standalone` @ b2e7cc4, `bionic-dos` measurements) stand as
+history. Original question: can the markdown engine live outside `main.exe`
+without a performance cost, and does the flavour landscape justify shipping
+one binary per flavour?
 
 ## Why the performance question is moot
 
@@ -18,7 +19,7 @@ performance by zero. The only real questions are RAM and export latency.
 
 | Build | EXE | DGROUP |
 |---|---|---|
-| App + GFM engine (current) | 183,258 B | 38,024 B |
+| App + GFM engine (branch-era) | 183,258 B | 38,024 B |
 | App + stub engine (measurement-only fake, never ship) | 76,974 B | 15,002 B |
 | Engine only, GFM | 133,104 B | 25,598 B |
 | Engine only, CM (pre-GFM cmark) | 114,300 B | 25,006 B |
@@ -30,11 +31,20 @@ CM). 155,708 B cross-verified against rules.md (build 22).
 
 ## Option A - build-time flavour variants (recommended)
 
-Ship `MARKIT-CM.EXE` (155,708 B) and `MARKIT-GFM.EXE` (183,258 B) from one
-tree. Zero runtime cost, no double RTL, no new failure modes. The code is
-already flavour-gated (`TFlavor`); the split is mechanical: GFM code into its
-own unit + conditional `uses`. It scales: a future flavour is a future
-binary, and you pay RAM only for the flavours you ship.
+Ship one binary per flavour from one tree. Zero runtime cost, no double RTL,
+no new failure modes. It scales: a future flavour is a future binary, and you
+pay RAM only for the flavours you ship.
+
+**Implemented 2026-12-09 (main, post-merge)** as in-place `{$IFDEF GFM}` in
+`core/cmark.pas` rather than a separate unit: the branch's GFM code is
+interleaved as `TParser`/`TInlineParser` methods, and unit extraction would
+require exposing internals; the in-place wrap gives the same binary separation
+with zero CM codegen drift — proven by md5: the merged tree's CM build is
+**byte-identical to the v0.8.0a build-42 release EXE** (233,516 B, md5
+88be794275ddea3fae4d59521322fcf8, DGROUP 51,710 B). `markitGH.exe` (`-dGFM`):
+**250,662 B**, DGROUP **52,272 B** (shipped recipe, container). The runtime
+`TFlavor` machinery is gone; `RenderBlockToStream` / `ParseInlineString` /
+`TInlineParser.Create` keep the build-42 signatures in both configs.
 
 ## Option B - two processes (rejected)
 
@@ -119,8 +129,12 @@ crash-isolation benefit. Multiplatform is already served by `core/`
 
 ## Open items if pursued
 
-1. Split GFM code into its own unit + conditional `uses` (mechanical; the
-   code is already flavour-gated).
-2. App default flavour (open item in [merge-back-gfm.md](merge-back-gfm.md)).
+1. ~~Split GFM code into its own unit + conditional `uses`~~ — done 2026-12-09
+   as in-place `{$IFDEF GFM}` (rationale above).
+2. ~~App default flavour~~ (open item in [merge-back-gfm.md](merge-back-gfm.md))
+   — resolved: no runtime flavour exists; each binary is one flavour
+   (`markit.exe` = CM, `markitGH.exe` = GFM).
 3. A third flavour, if ever wanted, is a feature project (footnotes first),
    shipped as a third binary under Option A.
+4. Owed before any markitGH.exe deploy: on-target (i8086) expcheck re-run of
+   the split GFM build + the capacity ladder on the GFM config.
