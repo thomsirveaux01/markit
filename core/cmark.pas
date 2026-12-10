@@ -3648,7 +3648,9 @@ private
   FRoot: PInline;
   FBufP: PChar;    { growable text accumulator: FBufLen bytes used of FBufCap }
   FBufLen: Integer;
-  FBufCap: Integer;
+  { LongInt: the doubling cap reaches 32,768 for a run up to MaxDocBytes,
+    which 16-bit Integer overflows - BufNeed would then spin forever. }
+  FBufCap: LongInt;
   { borrowed from the owning parse, never copied: the table outlives every
     inline parser the parse creates } 
   FRefs: PLinkRef;
@@ -4097,19 +4099,10 @@ end;
 constructor TInlineParser.Create(const ASource: string;
   ARefs: PLinkRef; ARefLabels: PSlice; ARefCount: Integer);
 begin
-  { Private raw copy of the source: a managed `FSource := ASource` would be a
-    refcount bump on a heap-record field, which the document path forbids. }
+  { Borrowed: the caller's string outlives the parser, and FSourceP is
+    read-only here - never freed (see Destroy). }
   FSourceLen := Length(ASource);
-  if FSourceLen > 0 then
-  begin
-    GetMem(FSourceP, FSourceLen);
-    if FSourceP = Nil then
-    begin
-      CmarkOOM := True;
-      FSourceLen := 0;   { scan an empty source: every loop tests the length }
-    end
-    else Move(ASource[1], FSourceP^, FSourceLen);
-  end
+  if FSourceLen > 0 then FSourceP := @ASource[1]
   else FSourceP := Nil;
   { Borrow, do not copy: a deep copy of two longstrings per reference would run
     for every line of the document, on the managed-assignment path. }
@@ -4130,9 +4123,8 @@ end;
 destructor TInlineParser.Destroy;
 begin
   FreeInline(FRoot);
-  if FSourceP <> Nil then FreeMem(FSourceP);
   if FBufP <> Nil then FreeMem(FBufP);
-  FSourceP := Nil;
+  FSourceP := Nil;   { borrowed from the caller: never freed here }
   FBufP := Nil;
   FBufCap := 0;
 end;
@@ -4140,7 +4132,7 @@ end;
 { Grow the accumulator so it can hold n more bytes past FBufLen. }
 procedure TInlineParser.BufNeed(n: Integer);
 var
-  ncap: Integer;
+  ncap: LongInt;
   p: PChar;
 begin
   if FBufLen + n <= FBufCap then Exit;
@@ -5494,9 +5486,13 @@ begin
       end
       else
       begin
+        { soft break: the newline rides in the text run, as in cmark - a node
+          per break doubles the inline count on long prose }
         FBufLen := trail;
-        FlushText;
-        AppendInline(FRoot, NewInline(itNewline, ''));
+        if FBufLen > 0 then BufAppendChar(#10)
+        { empty run: the break keeps its own node - text adjacency feeds the
+          GFM consolidate pass, which re-copies each merge } 
+        else AppendInline(FRoot, NewInline(itNewline, ''));
       end;
       Inc(i);
       { leading spaces/tabs of the next line are not content (cmark

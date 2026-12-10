@@ -166,6 +166,46 @@ sessions. markit.exe/markitGH.exe rebuilt with it: 233,532 B / 250,716 B — the
 CM binary is no longer byte-identical to v0.8.0a from this commit on (user
 approved the contract ending 2026-12-10).
 
+## App-level export verification (2026-12-10, fx3 builds)
+
+The peak-reduction fixes — soft breaks ride in the text run instead of a
+per-break `itNewline` node; the inline parser borrows the caller's source
+string instead of copying it; `FBufCap`/`BufNeed` widened to `LongInt` after a
+16-bit wrap hung at 32,768 — verified at three levels. Native battery green:
+652/652, corpus byte-identical to golden, GFM gate 49/49 (base layer 639/648,
+documented), undo 109/109. Output byte-neutral: current-source expcheck refs
+identical to the pre-fix `post2-*` baselines on all six standard inputs and to
+the native U2047/ENT3 baselines. On-target expcheck 8/8 byte-identical
+(CM+GFM standards; U2047-CM 22,634 B; ENT3-GFM 17,501 B).
+
+App level (container, build-42 strings, DOS 3.30): U2047 (22,517 B / 2,047
+lines — the pre-fix silent-death input) exports and the app survives; U30K
+(30,000 B), U2048 and U2049 likewise; U32K (32,758 B) fails gracefully with
+"Export failed: not enough memory", app alive, no file left behind. Two inputs
+do not work — open findings, not regressions of the fixes (which touch only
+`core/cmark.pas`, not `ExportHtml`):
+
+- **ENT3** (30,189 B / 2,555 lines / 2,125 entities): export never completes
+  in the app — UI frozen, guest ~80% CPU for 9+ min, no output file created.
+  Consistent with the O(n²) `GfmConsolidateChildren` pairwise merge: ENT3 has
+  2 empty lines in 2,555, so the empty-run `itNewline` separator covers at
+  most 2 of 2,553 breaks and every line still lands as an adjacent `itText`
+  node. The engine finishes the same input at expcheck level, where the heap
+  is less loaded.
+- **CM + U2047**: inconclusive — dialog confirmed, no status line within
+  ~3.5 min, app still responsive to keys, CPU burning, no output file. Not
+  attributable to the fixes (engine completes U2047-CM on target via expcheck
+  byte-identical); cause app-side or environmental, unattributed.
+
+Harness notes from the same session: `/input/type` (dostype.py) intermittently
+answers 200 "ok" while no character reaches the guest — verify the screen and
+retry; `doskey.py` (`/input/sequence`) was reliable throughout. `vread.py`
+text readback can be stale over an open dialog; the video frame is ground
+truth. Stray characters during a dialog-open race dirty the in-memory doc and
+the replace-on-open Save prompt then writes it on the next Enter (observed on
+C:: U2047.MD +1 B, U2049.MD +10 B) — app contract honoured, harness at fault;
+both exports predate those writes.
+
 ## App integration
 
 The single render call in `ExportHtml` takes no flavour argument: the binary
