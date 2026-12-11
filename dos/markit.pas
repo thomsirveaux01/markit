@@ -7966,6 +7966,10 @@ begin
     MarkAllDirty;
   StatusMsg := 'Display: ' + ThemeName(ThemeIndex) + ', ' +
                Int16ToStr(ScreenRows) + ' rows';
+  { The dialog parked the hardware cursor (and a row change resets the mode):
+    invalidate the placement cache so the next render puts the caret back in the
+    body on its own instead of waiting for the next keystroke (user 2026-12-10). }
+  LastCurC := -1;
   RenderAll;
 end;
 
@@ -8485,6 +8489,9 @@ begin
   { The dialog is painted outside the overlay model, so nothing else would
     rebuild the rows it covered: without this its box stays on screen. }
   MarkAllDirty;
+  { Same as the Display dialog: the loop parked the hardware cursor outside the
+    placement cache, so reposition on the next render, not on the next keystroke. }
+  LastCurC := -1;
 end;
 
 { True when `path` names an existing FILE (a directory is not an overwrite target).
