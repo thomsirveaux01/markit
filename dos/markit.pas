@@ -7137,14 +7137,16 @@ end;
 procedure DrawAbout;
 var r: Integer;
   vs: string;
+  ram: string;
 const
-  txt: array[0..6] of string = (
+  txt: array[0..7] of string = (
 {$IFDEF GFM}
     'Time to Mark It! GFM Edition',
 {$ELSE}
     'Time to Mark It!',
 {$ENDIF}
     '',                          { version line, filled below from constants }
+    '',                          { RAM-available line, filled below }
     '',
     'Andrew Cunningham, 2026',
     '',
@@ -7155,8 +7157,8 @@ begin
     start = 12 + (57 - len) div 2. The box is one row taller than the text needs:
     the row above the border is a blank, so the key prompt does not sit on the
     credit block. }
-  FillRect(12, 8, 68, 19, 32, aDialog);
-  DrawBox(12, 8, 68, 19, aDialog);
+  FillRect(12, 8, 68, 20, 32, aDialog);
+  DrawBox(12, 8, 68, 20, aDialog);
   for r := 0 to High(txt) do
     PutStr(12 + (57 - Length(txt[r])) div 2, 10+r, txt[r], aDialog);
   { Int16ToStr, not Str(): Str() pulls the RTL value-to-string machinery. Two
@@ -7167,7 +7169,12 @@ begin
     class off a VM screenshot, which is how the four machines get verified. }
   vs := vs + '  [' + VideoKindName + ']';
   PutStr(12 + (57 - Length(vs)) div 2, 11, vs, aDialog);
-  PutStr(32, 18, '< Press any key >', iDialog);
+  { Free memory when the About opens (Dos unit MemAvail, the vmprobes figure).
+    KB, not bytes: the app's IntToStr is a 16-bit shadow and bytes would
+    truncate (tools/vmprobes/memprobe.pas header, 2026-12-02). }
+  ram := 'RAM available: ' + Int16ToStr(Integer(MemAvail div 1024)) + ' KB';
+  PutStr(12 + (57 - Length(ram)) div 2, 12, ram, aDialog);
+  PutStr(32, 19, '< Press any key >', iDialog);
 end;
 
 { The first-open intro box (user 2026-12-08), modelled on MS Edit's welcome dialog.
