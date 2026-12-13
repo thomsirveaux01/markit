@@ -456,6 +456,17 @@ rm -f cmark.ppu cmark.a cmarkutil.ppu cmarkutil.a markit.a markit-large.exe
 echo "COMPILE_EXIT=${PIPESTATUS[0]}"   # MUST verify 0 — `tail` in a pipe hides the real exit code
 ```
 
+**DGROUP tracking — every build, both flavours:** add `-FM` to the command above and sum the
+map's DGROUP-group segment sizes:
+`python3 -c "import sys;print(sum(int(l.split()[4],16) for l in open('m.map',errors='ignore') if len(l.split())==5 and l.split()[2]=='DGROUP'))"`
+DGROUP is a HARD 65,536 B ceiling: over it the link is a fatal `Data segment "DGROUP" too large`,
+not a warning (`-WmLarge` = far code, near data, so every unit's data shares it). Record DGROUP
+beside the EXE size for each flavour; headroom = 65,536 - DGROUP.
+[MEAS 2026-12-13] main @ F3: CM EXE 241,746 / DGROUP 52,268 (headroom 13,268); GH EXE 258,914 /
+DGROUP 52,868 (headroom 12,668). Pre-F3 (9d77f33): CM 235,312 / 51,780; GH 252,496 / 52,380 —
+F3 costs +488 B DGROUP and ~+6.4 KB EXE per flavour. The F2 spellcheck branch overflows:
+67,586 B.
+
 **GH flavour:** same command plus `-dGFM -Sg`, in its OWN fresh directory. `-Sg` is mandatory on the
 i8086 cross for the GFM unit's goto/label: `ppcross8086` rejects it by default while native fpc accepts
 it, so the native battery never surfaces the missing flag. One directory per flavour — a stale `.ppu`
