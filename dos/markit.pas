@@ -3329,7 +3329,7 @@ end;
 { Dirty the UNION of painted-before and painted-now: clearing has an empty new range and
   still must repaint what it shaded, so guarding on the new range leaves stale inverse. }
 procedure SelRepaint;
-var nlo, nhi, lo, hi, i: Integer;
+var nlo, nhi, lo, hi, i, p: Integer;
 begin
   SelRowRange(nlo, nhi);
   lo := nlo; hi := nhi;
@@ -3340,6 +3340,16 @@ begin
   end;
   if lo <= hi then
   begin
+    if WrapOn then
+    begin
+      { A display row is owned by the line holding its start but shows the next
+        line's text too: dirty whole paragraphs or rows never repaint. }
+      p := ParaOf(lo);
+      lo := ParaStartLine[p];
+      p := ParaOf(hi);
+      if p + 1 < Length(ParaStartLine) then hi := ParaStartLine[p + 1] - 1
+      else hi := Length(Lines) - 1;
+    end;
     if hi > High(LineDirty) then hi := High(LineDirty);
     for i := lo to hi do LineDirty[i] := True;
   end;
@@ -6477,14 +6487,14 @@ begin
       else
       begin
         { F3: the role attribute for this character's first byte. The span
-          walk runs parallel to the paint walk -- spans tile the line, so the
-          cursor only moves forward. Past the last span (scan skipped, or the
-          line overflowed the buffer) the role falls back to rsText, whose
-          aRole entry is aBody: highlighting off costs nothing here. }
+          walk runs parallel to the paint walk, forward only; spans tile the
+          markup regions alone, so bytes before a span's Start wear aBody. }
         while (SpanIdx < SpanN) and ((p - 1) >= SpanBuf[SpanIdx].Finish) do
           Inc(SpanIdx);
-        if SpanIdx < SpanN then attr := aRole[SpanBuf[SpanIdx].Role]
-        else attr := aBody;
+        if (SpanIdx < SpanN) and ((p - 1) >= SpanBuf[SpanIdx].Start) then
+          attr := aRole[SpanBuf[SpanIdx].Role]
+        else
+          attr := aBody;
       end;
       if (ch = 9) and (TabStop = 0) then
       begin
@@ -6648,8 +6658,10 @@ begin
           { F3: role attribute, same parallel walk as the wrapped painter. }
           while (SpanIdx < SpanN) and ((b - 1) >= SpanBuf[SpanIdx].Finish) do
             Inc(SpanIdx);
-          if SpanIdx < SpanN then attr := aRole[SpanBuf[SpanIdx].Role]
-          else attr := aBody;
+          if (SpanIdx < SpanN) and ((b - 1) >= SpanBuf[SpanIdx].Start) then
+            attr := aRole[SpanBuf[SpanIdx].Role]
+          else
+            attr := aBody;
         end;
         ch := Ord(line[b]);
         if ch = 9 then
