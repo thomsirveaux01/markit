@@ -4001,12 +4001,107 @@ begin
   hi := e;
 end;
 
+{ Word-processor absorption: drop PAIRS of the wrapped marker from content so bolding
+  a paragraph that already carries bold yields one span. Character markers pair on
+  MAXIMAL runs of exactly the marker's length (applying * never splits a ** run);
+  asymmetric pairs (<u>/</u>) match as substrings. Unpaired markers and other kinds
+  stay untouched. }
+function StripMarkerPairs(const s, preM, postM: string): string;
+var i, j, r2, w, mlen, runlen: Integer;
+    ch: Char;
+    found: Boolean;
+begin
+  { absorption only removes, so the input length bounds the output: one
+    SetLength up front, Move fills, final SetLength truncates -- linear, no
+    per-char concat. }
+  SetLength(Result, Length(s));
+  w := 0;
+  mlen := Length(preM);
+  if (postM = preM) and (mlen > 0) then
+  begin
+    { symmetric single-char-family marker: *, **, ~~, ` }
+    runlen := mlen;
+    ch := preM[1];
+    i := 1;
+    while i <= Length(s) do
+    begin
+      if s[i] = ch then
+      begin
+        r2 := 1;
+        while (i + r2 <= Length(s)) and (s[i + r2] = ch) do Inc(r2);
+        found := False;
+        j := i + r2;
+        if r2 = runlen then
+          while j + runlen - 1 <= Length(s) do
+          begin
+            if (s[j] = ch) and ((j + runlen > Length(s)) or (s[j + runlen] <> ch)) and
+               ((j = 1) or (s[j - 1] <> ch)) then
+            begin
+              found := True;
+              Break;
+            end;
+            Inc(j);
+          end;
+        if found then
+        begin
+          Move(s[i + r2], Result[w + 1], j - i - r2);
+          Inc(w, j - i - r2);
+          Inc(i, r2);
+          i := j + runlen;
+          Continue;
+        end;
+        Move(s[i], Result[w + 1], r2);
+        Inc(w, r2);
+        Inc(i, r2);
+      end
+      else
+      begin
+        Result[w + 1] := s[i];
+        Inc(w);
+        Inc(i);
+      end;
+    end;
+    SetLength(Result, w);
+    Exit;
+  end;
+  { asymmetric pair: first preM pairs with the next postM after it }
+  i := 1;
+  while i <= Length(s) do
+  begin
+    if Copy(s, i, mlen) = preM then
+    begin
+      j := i + mlen;
+      found := False;
+      while j + Length(postM) - 1 <= Length(s) do
+      begin
+        if Copy(s, j, Length(postM)) = postM then
+        begin
+          found := True;
+          Break;
+        end;
+        Inc(j);
+      end;
+      if found then
+      begin
+        Move(s[i + mlen], Result[w + 1], j - i - mlen);
+        Inc(w, j - i - mlen);
+        i := j + Length(postM);
+        Continue;
+      end;
+    end;
+    Result[w + 1] := s[i];
+    Inc(w);
+    Inc(i);
+  end;
+  SetLength(Result, w);
+end;
+
 { Toggle a marker pair around the current span: a span already bracketed on both
   sides is unwrapped, not double-wrapped. Open and close are separate parameters
   because Underline's pair is asymmetric (<u> / </u>). Offsets 0-based, Copy 1-based. }
 procedure ToggleInlineMarker(const preM, postM: string);
 var loLine, loCol, hiLine, hiCol, l, c, ml, cl: Integer;
-    line, rm, ins: string;
+    line, rm, ins, old: string;
     pre, post: Boolean;
     wasMod: Boolean;
 begin
@@ -4022,9 +4117,11 @@ begin
   begin
     { multi-line span: wrap the whole thing, one patch, no toggle detection }
     rm  := SpanText(Lines, loLine, loCol, hiLine, hiCol);
+    old := rm;
+    rm  := StripMarkerPairs(rm, preM, postM);
     ins := preM + rm + postM;
-    if not SplicePatch(Lines, loLine, loCol, rm, ins, l, c) then Exit;
-    TapeRecord(loLine, loCol, rm, ins, wasMod);
+    if not SplicePatch(Lines, loLine, loCol, old, ins, l, c) then Exit;
+    TapeRecord(loLine, loCol, old, ins, wasMod);
     CurLine := l; CurCol := c;
     Modified := True; SyncAfterPatch;
     Exit;
@@ -4047,21 +4144,25 @@ begin
     SyncAfterPatch;
     Exit;
   end;
-  { wrap: open + content + close; an empty span drops an empty pair }
+  { wrap: absorb same-kind inner pairs, then open + content + close; an empty
+    span drops an empty pair. The patch removes `old` (the ORIGINAL span) even
+    when absorption made rm shorter. }
   rm  := Copy(line, loCol + 1, hiCol - loCol);
+  old := rm;
+  rm  := StripMarkerPairs(rm, preM, postM);
   ins := preM + rm + postM;
-  if not SplicePatch(Lines, loLine, loCol, rm, ins, l, c) then Exit;
-  TapeRecord(loLine, loCol, rm, ins, wasMod);
+  if not SplicePatch(Lines, loLine, loCol, old, ins, l, c) then Exit;
+  TapeRecord(loLine, loCol, old, ins, wasMod);
   CurLine := l;
   Modified := True;
   SyncAfterPatch;
-  { Re-select the content so a second press unwraps; SyncAfterPatch cleared it. The
-    content's end shifts by the OPENING marker only -- cl overshoots when asymmetric. }
+  { Re-select the absorbed content so a second press unwraps; its end shifts by the
+    OPENING marker only -- cl overshoots when asymmetric. }
   if rm <> '' then
   begin
     SelOn := True;
     SelLine := loLine; SelCol := loCol + ml;
-    CurLine := loLine; CurCol := hiCol + ml;
+    CurLine := loLine; CurCol := loCol + ml + Length(rm);
     SelRepaint;
   end
   else
