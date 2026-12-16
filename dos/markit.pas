@@ -1557,8 +1557,16 @@ end;
 procedure ApplyCursorShape;
 var reg: Registers; h: Byte;
 begin
-  h := PByte(Ptr($0040, $0085))^;
-  if (h < 1) or (h > 31) then h := 16;
+  { BDA 0040:0085 measures 0 on CGA/MDA (2026-12-16) -- those cells are 8/14
+    scanlines, so the EGA/VGA fallback of 16 puts the shape OUT of the cell and
+    the cursor renders nowhere; only EGA/VGA BIOSes populate the byte. }
+  case VideoKind of
+    vkMono: h := 14;
+    vkCga:  h := 8;
+  else
+    h := PByte(Ptr($0040, $0085))^;
+    if (h < 1) or (h > 31) then h := 16;
+  end;
   FillChar(reg, SizeOf(reg), 0);
   reg.AH := $01;
   if Overwrite then begin reg.CH := 0; reg.CL := h - 1; end
