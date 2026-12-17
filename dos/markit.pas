@@ -899,13 +899,15 @@ begin
     camouflages the caret on every blank cell. Colour: the theme body fg, so the
     caret matches the text (a bg-derived xor nibble decoded brown on Blue).
     Mono: the field lights only when ink is $00
-    (else the striped-body bug), so bright body erases to $70, dark to $00;
-    caret-over-blank on mono is an unmeasured VM question. Never pair bBody with
-    a glyph: its fg would show. Never $F0: same field, but it blinks. }
+    (else the striped-body bug), so bright body erases to $70; dark erases to
+    $07, NOT $00 -- MDA paints the cursor band in the cell fg and fg=000 is
+    non-display at any intensity, so a $00 erase is a black-on-black caret
+    (2026-12-17 diagnosis; $07 + Ch=32 still renders blank). Never pair bBody
+    with a glyph: its fg would show. Never $F0: same field, but it blinks. }
   if IsMono then
   begin
     if Ink[sfBody].bg = 7 then bBody := $70
-    else bBody := $00;
+    else bBody := $07;
   end
   else
     bBody := Byte((Ink[sfBody].bg shl 4) or Ink[sfBody].fg);
@@ -1534,10 +1536,19 @@ var reg: Registers; h: Byte;
 begin
   { BDA 0040:0085 measures 0 on CGA/MDA (2026-12-16) -- those cells are 8/14
     scanlines, so the EGA/VGA fallback of 16 puts the shape OUT of the cell and
-    the cursor renders nowhere; only EGA/VGA BIOSes populate the byte. }
+    the cursor renders nowhere; only EGA/VGA BIOSes populate the byte. An EGA
+    BIOS may leave it 0 too, and EGA rows are 14 scanlines (350/25) -- scanline
+    15 does not exist there, so the unclamped shape renders nowhere (container
+    EGA, 0085 poked to 0: insert caret invisible, with the clamp both shapes
+    blink -- verified 2026-12-16). Clamp EGA to 14; a 43-row 8 passes. }
   case VideoKind of
     vkMono: h := 14;
     vkCga:  h := 8;
+    vkEga:
+      begin
+        h := PByte(Ptr($0040, $0085))^;
+        if (h < 1) or (h > 14) then h := 14;
+      end;
   else
     h := PByte(Ptr($0040, $0085))^;
     if (h < 1) or (h > 31) then h := 16;
