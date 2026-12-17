@@ -1548,6 +1548,17 @@ begin
       begin
         h := PByte(Ptr($0040, $0085))^;
         if (h < 1) or (h > 14) then h := 14;
+        { EGA BIOS "cursor emulation" (0040:0087 bit0=0, the power-on default)
+          rescales AX=01 CH/CL from an 8-line basis -- IBM's algorithm adds 5 to
+          any value > 4 -- so a raw 13/13 lands on 18/18, outside the 14-scanline
+          cell: invisible (user's IBM-EGA 86Box VM, 2026-12-17: prompt cursor at
+          the BIOS's own 6/6 -> 11/11 blinks fine, our shape never renders; the
+          container's EGA BIOS does not emulate, which is why it passed there).
+          IBM's prescribed cure for programs that own the scanlines: SET bit0=1,
+          which disables emulation (0=on, 1=off per the guide's prose and
+          VGABIOS.TXT 0:487h; on VGA the documented switch is AX=12/BL=34, but VGA
+          is not affected in the field and stays untouched). }
+        Mem[$0040:$0087] := Mem[$0040:$0087] or $01;
       end;
   else
     h := PByte(Ptr($0040, $0085))^;
@@ -4110,6 +4121,17 @@ begin
     TapeRecord(loLine, loCol, old, ins, wasMod);
     CurLine := l; CurCol := c;
     Modified := True; SyncAfterPatch;
+    { Keep the wrapped content selected (user, 2026-12-17): same rule as the
+      single-line path below -- the highlight stays until the caret moves. The
+      span excludes both markers; (l, c-cl) is the content end, cl bytes short
+      of the insertion end SplicePatch reports. }
+    if rm <> '' then
+    begin
+      SelOn := True;
+      SelLine := loLine; SelCol := loCol + Length(preM);
+      CurLine := l; CurCol := c - Length(postM);
+      SelRepaint;
+    end;
     Exit;
   end;
   ml := Length(preM);
@@ -4128,6 +4150,15 @@ begin
     CurLine := l; CurCol := loCol - ml;
     Modified := True;
     SyncAfterPatch;
+    { Re-select the unwrapped content too (user, 2026-12-17) -- the span now
+      sits between bare markers again, so a third press re-wraps it. }
+    if ins <> '' then
+    begin
+      SelOn := True;
+      SelLine := loLine; SelCol := loCol - ml;
+      CurLine := loLine; CurCol := loCol - ml + Length(ins);
+      SelRepaint;
+    end;
     Exit;
   end;
   { wrap: absorb same-kind inner pairs, then open + content + close; an empty
@@ -6547,7 +6578,9 @@ var
   v: LongInt;
   atJoin: Boolean;
   line: string;
+  lastK: Integer;   { F3: the line SpanBuf currently describes, -1 = none }
 begin
+  lastK := -1;
   for cell := 0 to visW - 1 do
   begin
     Shadow[base + cell].Ch   := 32;
@@ -6597,7 +6630,19 @@ begin
       begin
         { F3: the role attribute for this character's first byte. The span
           walk runs parallel to the paint walk, forward only; spans tile the
-          markup regions alone, so bytes before a span's Start wear aBody. }
+          markup regions alone, so bytes before a span's Start wear aBody.
+          A merged row flows across the paragraph's source lines but SpanBuf
+          describes ONE line, so re-scan whenever p switches lines -- without
+          this, only the first line's spans match (the caller scanned just its
+          own line) and every later line's markup paints as body (user's
+          wrapped sample paragraph, 2026-12-17). One scan per line per row
+          draw; MdScanLine is linear and rows are few. }
+        if k <> lastK then
+        begin
+          ScanLineForRoles(k, Lines[k]);
+          SpanIdx := 0;
+          lastK := k;
+        end;
         while (SpanIdx < SpanN) and ((p - 1) >= SpanBuf[SpanIdx].Finish) do
           Inc(SpanIdx);
         if (SpanIdx < SpanN) and ((p - 1) >= SpanBuf[SpanIdx].Start) then
