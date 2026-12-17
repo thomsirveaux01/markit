@@ -4110,9 +4110,36 @@ begin
     WordSpanAtCaret(loCol, hiCol);
   end;
   wasMod := Modified;
+  ml := Length(preM);
+  cl := Length(postM);
   if loLine <> hiLine then
   begin
-    { multi-line span: wrap the whole thing, one patch, no toggle detection }
+    { Same bracketing test as the single-line path, applied to the span's first
+      and last lines (user, 2026-12-17): a bracketed span unwraps, else wraps. }
+    pre  := (loCol >= ml) and (Copy(Lines[loLine], loCol - ml + 1, ml) = preM);
+    post := (hiCol + cl <= Length(Lines[hiLine])) and (Copy(Lines[hiLine], hiCol + 1, cl) = postM);
+    if pre and post then
+    begin
+      { unwrap: one patch drops the opening marker, the content and the closing
+        marker; the content itself is re-selected, markers excluded. }
+      rm  := SpanText(Lines, loLine, loCol - ml, hiLine, hiCol + cl);
+      ins := SpanText(Lines, loLine, loCol, hiLine, hiCol);
+      if not SplicePatch(Lines, loLine, loCol - ml, rm, ins, l, c) then Exit;
+      TapeRecord(loLine, loCol - ml, rm, ins, wasMod);
+      CurLine := l; CurCol := c;
+      Modified := True; SyncAfterPatch;
+      if ins <> '' then
+      begin
+        { Start shifts left by the dropped opening marker on loLine; the end on
+          hiLine does NOT -- its marker sat AFTER the content. }
+        SelOn := True;
+        SelLine := loLine; SelCol := loCol - ml;
+        CurLine := hiLine; CurCol := hiCol;
+        SelRepaint;
+      end;
+      Exit;
+    end;
+    { wrap the whole thing, one patch }
     rm  := SpanText(Lines, loLine, loCol, hiLine, hiCol);
     old := rm;
     rm  := StripMarkerPairs(rm, preM, postM);
@@ -4134,8 +4161,6 @@ begin
     end;
     Exit;
   end;
-  ml := Length(preM);
-  cl := Length(postM);
   line := Lines[loLine];
   pre  := (loCol >= ml) and (Copy(line, loCol - ml + 1, ml) = preM);
   post := (hiCol + cl <= Length(line)) and (Copy(line, hiCol + 1, cl) = postM);
