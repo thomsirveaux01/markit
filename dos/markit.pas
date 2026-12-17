@@ -68,46 +68,45 @@ const
     ink pair, so a theme colours body, chrome, dialogs and status bar independently.
     No derivation ever sets bit 7, so no theme can make CGA/EGA/VGA blink. }
 
-  { F3 role designs (user decisions 2026-12-07, checkbot.md F3 Step 2): the
-    final attribute per span role, per adapter class, consumed through aRole
-    (RefreshTheme is the only producer). RA_BODY = "use the body ink (aBody)"
-    -- a sentinel RefreshTheme substitutes, never emitted. Rules inherited from
-    the theme table: no entry may be $01 (never-underline) and none sets bit 7
-    (never-blink). MDA has no dim below mid ink on a dark field, so the mono
-    scheme brightens tagged content ($0F) against dim plain text ($07);
-    plumbing (markers, link dest, raw HTML) stays dim while autolinks and bare
-    URLs stay bright. Colour dims markers to fg 8 (dark grey -- real on CGA's
-    4-bit fg AND EGA/VGA palette index 8) and gives each content role a hue.
-    v1 scope: only a black body field (bg = $00) lights up -- Dark everywhere,
-    Terminal on colour; field themes and Light render plain. Order must match
-    TSpanRole's declaration in core/mdspan.pas. }
+  { F3 role designs (user decisions 2026-12-07; per-theme expansion user
+    2026-12-16): the final attribute per span role, per THEME, consumed through
+    aRole (RefreshTheme is the only producer). RA_BODY = "use the body ink
+    (aBody)" -- a sentinel RefreshTheme substitutes, never emitted. Rules
+    inherited from the theme table: no entry may be $01 (never-underline) and
+    none sets bit 7 (never-blink). An entry is a FULL attribute byte, so a
+    field theme's rows carry that theme's bg nibble -- a bg-0 byte on a field
+    page punches a black hole. Shared scheme: markers/plumbing (marker, link
+    dest, html) sit quiet at fg 8; emphasis never shares a colour with another
+    role; a field that cannot fit five hues lets code+links share one. Dark
+    brightens tagged content to $0F (MDA has no dim below mid ink on a dark
+    field); Terminal copies that MDA structure with a green-family accent
+    ($0A over its $02 body -- user 2026-12-16). Order MUST match TThemes'
+    table order -- same hazard as the lab mirror. Role order matches TSpanRole
+    in core/mdspan.pas. }
+  { Table indices, declared before RefreshTheme and DefaultThemeIndex read
+    them. Named because the DEFAULT differs per display class -- those ask the
+    table rather than trusting a position. }
+  THEME_EDITBLUE = 0;
+  THEME_DARK     = 1;
+
   RA_BODY = $FF;
-  RoleDesignMono: array[TSpanRole] of Byte =
-    (RA_BODY,   { rsText }
-     RA_BODY,   { rsMarker }
-     $0F,       { rsCode }
-     $0F,       { rsFence }
-     $0F,       { rsHeading }
-     $0F,       { rsStrong }
-     $0F,       { rsEmph }
-     $0F,       { rsLinkText }
-     RA_BODY,   { rsLinkDest }
-     $0F,       { rsAutolink }
-     $0F,       { rsUrl }
-     RA_BODY);  { rsHtml }
-  RoleDesignColor: array[TSpanRole] of Byte =
-    (RA_BODY,   { rsText }
-     $08,       { rsMarker }
-     $0A,       { rsCode }
-     $0A,       { rsFence }
-     $0E,       { rsHeading }
-     $0F,       { rsStrong }
-     $05,       { rsEmph }
-     $0B,       { rsLinkText }
-     $08,       { rsLinkDest }
-     $0B,       { rsAutolink }
-     $0B,       { rsUrl }
-     $08);      { rsHtml }
+  RoleDesign: array[0..7] of array[TSpanRole] of Byte = (
+    { Edit Blue, bg $01 }
+    (RA_BODY, $18, $1A, $1A, $1E, $1F, $1D, $1B, $18, $1B, $1B, $18),
+    { Dark: the mono design, one bright accent, plumbing at body }
+    (RA_BODY, RA_BODY, $0F, $0F, $0F, $0F, $0F, $0F, RA_BODY, $0F, $0F, RA_BODY),
+    { Red, bg $04: code+links share cyan; emph green }
+    (RA_BODY, $48, $4B, $4B, $4E, $4F, $4A, $4B, $48, $4B, $4B, $48),
+    { Pink, bg $05: links $09 is the approved weak pair }
+    (RA_BODY, $58, $5A, $5A, $5E, $5F, $5B, $59, $58, $59, $59, $58),
+    { Terminal, bg $00: MDA structure, green accent }
+    (RA_BODY, RA_BODY, $0A, $0A, $0A, $0A, $0A, $0A, RA_BODY, $0A, $0A, RA_BODY),
+    { Spring, bg $02: light field; code+links share dark red }
+    (RA_BODY, $28, $24, $24, $2C, $2F, $2D, $24, $28, $24, $24, $28),
+    { Autumn, bg $06: light field; code+links share dark red }
+    (RA_BODY, $68, $64, $64, $6C, $6F, $69, $64, $68, $64, $64, $68),
+    { Winter, bg $03: light field; code+links share dark red }
+    (RA_BODY, $38, $34, $34, $3E, $3F, $35, $34, $38, $34, $34, $38));
 
   { CP437 glyphs }
   G_NW  = $DA; G_NE = $BF; G_SE = $D9; G_SW = $C0;
@@ -239,7 +238,7 @@ var
     HighlightEnabled is the user's on/off (Options toggle, Step 5); default
     ON per the 2026-12-07 decision. }
   aRole: array[TSpanRole] of Byte;
-  HighlightOn: Boolean;             { theme x kind gate, set by RefreshTheme }
+  HighlightOn: Boolean;             { user toggle, set by RefreshTheme }
   HighlightEnabled: Boolean = True;
 
   { Spans for the line being painted: one reusable heap buffer (fixed cap; a
@@ -840,8 +839,8 @@ end;
   INTO the field position has bit 7 masked off, because bit 7 of the attribute
   byte is BLINK on every adapter, never brightness (measured on the mono VM:
   $F0 and $70 are pixel-identical apart from blinking, docs/harness-86box.md).
-  A theme is therefore free to use a bright ink nibble for text -- Light's chrome
-  is $0F -- without its inverse turning into a blinking $F0; the mask lands on
+  A theme is therefore free to use a bright ink nibble for text -- a $0F chrome
+  -- without its inverse turning into a blinking $F0; the mask lands on
   $70, black ink on a lit field, which is the highlight we want anyway.  That
   makes the "nothing ever blinks" rule structural, not table discipline. }
 function InvOf(const k: TInk): Byte;
@@ -870,7 +869,7 @@ begin
     letter takes the Edit cell -- the same bright-on-inverse byte, which on a dark
     field IS a black cell; colour spends a bright WHITE letter on the surface
     field instead, because a black cell there is the MDA trick and reads worse.
-    Checked visible on all nine shipped themes. Light (mono) degrades on the
+    Checked visible on all eight shipped themes. Mono degrades on the
     selected item to the bar byte itself -- degrade to normal, never to invisible. }
   iChromeHot := Byte(((Ink[sfChrome].fg and $07) shl 4) or ((Ink[sfChrome].bg and $07) or $08));
   iDialogHot := Byte(((Ink[sfDialog].fg and $07) shl 4) or ((Ink[sfDialog].bg and $07) or $08));
@@ -913,15 +912,18 @@ begin
 
   { F3 role layer, produced HERE -- the only producer, same rule as the
     surface bytes -- so the paint walk never computes an attribute itself.
-    HighlightOn = the user toggle AND a black body field (the designs are
-    tuned for a dark page; field themes and Light stay plain in v1). Every
-    entry is written on every call: with the gate False all entries are aBody,
-    so the paint walk needs no gate test of its own. }
-  HighlightOn := HighlightEnabled and (Ink[sfBody].bg = 0);
+    HighlightOn = the user toggle alone: every theme carries its own design
+    (user 2026-12-16), keyed by ThemeIndex in TThemes order. Out-of-range is a
+    bug, not user input -- it falls back to Dark rather than reading past the
+    table. Every entry is written on every call: with the gate False all
+    entries are aBody, so the paint walk needs no gate test of its own. }
+  HighlightOn := HighlightEnabled;
   if HighlightOn then
   begin
-    if VideoKind = vkMono then design := RoleDesignMono
-    else design := RoleDesignColor;
+    if (ThemeIndex >= 0) and (ThemeIndex <= High(RoleDesign)) then
+      design := RoleDesign[ThemeIndex]
+    else
+      design := RoleDesign[THEME_DARK];
     for r := Low(TSpanRole) to High(TSpanRole) do
       if design[r] = RA_BODY then aRole[r] := aBody
       else aRole[r] := design[r];
@@ -954,48 +956,20 @@ procedure MarkAllDirty; forward;
   the lab is a row DELETED here. Parse both sides and diff after editing either.
   The lab is a design aid, not a build input -- no gate covers it. }
 const
-  { Table indices. Named because the DEFAULT differs per display class (see
-    DefaultThemeIndex), which asks the table rather than trusting a position. }
-  THEME_DARK  = 0;
-  THEME_BLUE  = 1;
-  THEME_LIGHT = 2;
-
-  TThemes: array[0..8] of TTheme = (
+  { Order is the picker's (user 2026-12-16): Edit Blue first on colour machines,
+    Dark second. The Light row was REMOVED by the same order: MDA keeps one theme
+    and no display options at all, and Light existed only for mono. }
+  TThemes: array[0..7] of TTheme = (
+    { Edit Blue: a blue page is not a mono theme -- on MDA a bg nibble of $01 is
+      not reverse video, so it would decode as ordinary white-on-black. }
+    (Name: 'Edit Blue'; onKinds: [vkCga, vkEga, vkVga];
+     ink: ((fg:$07; bg:$01), (fg:$00; bg:$07), (fg:$00; bg:$07), (fg:$00; bg:$03));
+     dim: (fg:$08; bg:$07); dimMono: (fg:$08; bg:$07)),
     { Dark is the all-adapters white-on-black default: one value set that is
       correct on every adapter. }
     (Name: 'Dark'; onKinds: [vkMono, vkCga, vkEga, vkVga];
      ink: ((fg:$07; bg:$00), (fg:$00; bg:$07), (fg:$00; bg:$07), (fg:$00; bg:$07));
      dim: (fg:$08; bg:$07); dimMono: (fg:$08; bg:$07)),
-    { Blue: a blue page is not a mono theme -- on MDA a bg nibble of $01 is not
-      reverse video, so it would decode as ordinary white-on-black. }
-    (Name: 'Blue'; onKinds: [vkCga, vkEga, vkVga];
-     ink: ((fg:$07; bg:$01), (fg:$00; bg:$07), (fg:$00; bg:$07), (fg:$00; bg:$03));
-     dim: (fg:$08; bg:$07); dimMono: (fg:$08; bg:$07)),
-    { Light: the mono "paper" theme -- black ink on a lit field for the
-      document, mid green ink on black for the chrome and status bar, bright
-      green ink on black for dialogs.  Mono-only: a bg nibble of $07 is only a
-      lit FIELD on MDA, and on a colour card this row would decode as an ordinary
-      grey-on-black screen, so it is hidden there rather than shown broken (Blue
-      stays the colour default, Dark the shared one).
-      MDA has exactly ONE lit field, so "black ink on green" can be spent on
-      exactly one surface: Dark spends it on the chrome, Light spends it on the
-      document and the chrome must therefore separate by INK, not by field.
-      (This is also why a "dim green field" for the bars is unconstructible --
-      the background has no intensity bit; bit 7, where it would live, is BLINK.)
-      Chrome and status use $07 mid ink, the softer of the two inks on black
-      (user's choice over the $0F bright that shipped first); $0F is kept for
-      DIALOGS, which want to pop off the paper rather than match the bars.  Both
-      inverse to $70, black on a lit field, via InvOf -- never $F0, which blinks.
-      CONSEQUENCE, accepted: with chrome at mid ink, a disabled item on that black
-      field has nothing dimmer left -- $08 would be non-display, i.e. invisible
-      text -- so dimMono is $07, deliberately IDENTICAL to the chrome ink, and
-      Light's disabled menu items read as normal rather than dim.  Degrading to
-      normal is the documented-correct fallback; degrading to invisible is not.
-      (The theme still uses all three measured levels overall: $70 body, $07
-      chrome, $0F dialog.) }
-    (Name: 'Light'; onKinds: [vkMono];
-     ink: ((fg:$00; bg:$07), (fg:$07; bg:$00), (fg:$0F; bg:$00), (fg:$07; bg:$00));
-     dim: (fg:$08; bg:$07); dimMono: (fg:$07; bg:$00)),
     { The six colour-only themes below.
       All are [vkCga, vkEga, vkVga]: every one of them is a FIELD theme -- it says
       something by tinting the page -- and on MDA a bg nibble is only lit or dark,
@@ -1005,7 +979,7 @@ const
       mono display and these rows are never listable there.
       Winter's inverse chrome/dialog/status byte is $71, i.e. foreground RGB 001 --
       underline on MDA, blue on colour -- so it must stay off mono for the same
-      second, independent reason Blue does (see the invariant note above). }
+      second, independent reason Edit Blue does (see the invariant note above). }
     (Name: 'Red'; onKinds: [vkCga, vkEga, vkVga];
      ink: ((fg:$07; bg:$04), (fg:$00; bg:$07), (fg:$00; bg:$07), (fg:$00; bg:$05));
      dim: (fg:$08; bg:$07); dimMono: (fg:$08; bg:$07)),
@@ -1103,16 +1077,17 @@ end;
   (ChromeStaticOk covers the chrome layers). Without MarkAllDirty the document
   keeps its old colours and only the frame changes. }
 { The theme a display gets before the user chooses one:
-  Blue on a colour display -- the one theme that actually spends the colour the
-  hardware has instead of drawing a grey screen on a colour card -- and Dark on
-  mono, the classic screen. Declared BEFORE ApplyTheme because ApplyTheme falls
-  back to it. Asks the table whether Blue is listable here rather than testing
-  IsMono, so the rule cannot drift from the onKinds sets; on mono Blue is not
-  listable and this returns Dark. Dark is onKinds-complete, so the fallback can
-  never land on a hidden theme. }
+  Edit Blue on a colour display -- the one theme that actually spends the colour
+  the hardware has instead of drawing a grey screen on a colour card -- and Dark
+  on mono, the classic screen and the mono screen, full stop (Light is gone,
+  MDA gets no display options). Declared BEFORE ApplyTheme because ApplyTheme
+  falls back to it. Asks the table whether Edit Blue is listable here rather
+  than testing IsMono, so the rule cannot drift from the onKinds sets; on mono
+  it is not listable and this returns Dark. Dark is onKinds-complete, so the
+  fallback can never land on a hidden theme. }
 function DefaultThemeIndex: Integer;
 begin
-  if ThemeVisible(THEME_BLUE) then DefaultThemeIndex := THEME_BLUE
+  if ThemeVisible(THEME_EDITBLUE) then DefaultThemeIndex := THEME_EDITBLUE
   else DefaultThemeIndex := THEME_DARK;
 end;
 
@@ -6037,17 +6012,30 @@ end;
 const
   MenuCountMenus = 7;
 
+{ Hidden rows: Options > Display exists on colour machines ONLY -- MDA has one
+  theme (Dark) and one row count, so the whole dialog is meaningless there and
+  the row must not exist (user 2026-12-16). Display is Options table index 0;
+  on mono the first table entry is hidden and every visible row shifts down by
+  one. EVERY row<->table-index conversion goes through MenuRowToIdx; a raw
+  Start+row lookup on Options is a bug on mono. }
+function MenuRowToIdx(sel, row: Integer): Integer;
+begin
+  if (sel = MENU_OPTIONS) and IsMono then Exit(row + 1);
+  Result := row;
+end;
+
 { Item count per menu. }
 function MenuCount(sel: Integer): Integer;
 begin
   Result := MenuDefs[sel].Count;
+  if (sel = MENU_OPTIONS) and IsMono then Dec(Result);   { Display is hidden }
 end;
 
 { A divider row: see the MenuTxt note. Checked by EMPTY LABEL, so the table stays
   the single source of truth -- no parallel list of divider indices to keep in step. }
 function MenuIsDivider(sel, idx: Integer): Boolean;
 begin
-  Result := MenuTxt[MenuDefs[sel].Start + idx] = '';
+  Result := MenuTxt[MenuDefs[sel].Start + MenuRowToIdx(sel, idx)] = '';
 end;
 
 { Move the popdown cursor by delta rows, WRAPPING and SKIPPING dividers -- a rule
@@ -6060,7 +6048,7 @@ end;
 function MenuStepItem(sel, fromItem, delta: Integer): Integer;
 var n, i, p: Integer;
 begin
-  n := MenuDefs[sel].Count;
+  n := MenuCount(sel);
   p := fromItem;
   for i := 1 to n do
   begin
@@ -6077,9 +6065,10 @@ end;
   (a direction) and Edit|Line Endings (the save settings). The kind drives the
   box geometry, the entry names and the commit, so a new flyout is one case
   per function.
-  ⚠ These are ITEM INDICES: Options is Display 0, Tabs 1; Paragraph's List Indent
-  is 15; Edit's Line Endings is 10. Reordering a menu moves them -- same hazard as
-  MenuIsEnabled and ExecuteMenuItem. }
+  ⚠ The idx is a ROW, converted via MenuRowToIdx: Options is Display table 0,
+  Tabs table 1 (row 0 on mono, where Display is hidden); Paragraph's List Indent
+  is row 15; Edit's Line Endings is row 10. Reordering a menu moves them -- same
+  hazard as MenuIsEnabled and ExecuteMenuItem. }
 const
   FLY_TABS = 0;
   FLY_LISTINDENT = 1;
@@ -6087,7 +6076,7 @@ const
 
 function FlyoutKind(sel, idx: Integer): Integer;
 begin
-  if (sel = MENU_OPTIONS) and (idx = 1) then
+  if (sel = MENU_OPTIONS) and (MenuRowToIdx(sel, idx) = 1) then
     Result := FLY_TABS
   else if (sel = MENU_PARAGRAPH) and (idx = 15) then
     Result := FLY_LISTINDENT
@@ -6966,7 +6955,7 @@ begin
       print 'Not available yet' on a line. }
     else if MenuIsDivider(MenuSel, MenuItem) then desc := ''
     else if not MenuIsEnabled(MenuSel, MenuItem) then desc := 'Not available yet'
-    else desc := MenuDescs[MenuDefs[MenuSel].Start + MenuItem];
+    else desc := MenuDescs[MenuDefs[MenuSel].Start + MenuRowToIdx(MenuSel, MenuItem)];
     PutStr(2, STATUS_ROW, desc, aStatus);
     right := FormatPos;
     PutStr(COLS - Length(right) + 1, STATUS_ROW, right, aStatus);
@@ -7160,7 +7149,7 @@ begin
     if PopLeft < 1 then PopLeft := 1;
   end;
   PopTop := MENU_ROW + 1;
-  PopH := MenuDefs[MenuSel].Count + 2;
+  PopH := MenuCount(MenuSel) + 2;
 end;
 
 { The open flyout's box, as DrawFlyout computes it: hung off the CURRENT parent row. }
@@ -7207,7 +7196,7 @@ begin
      (MouseRow < PopTop) or (MouseRow >= PopTop + PopH) then Exit;
   Result := True;
   i := MouseRow - (PopTop + 1);
-  if (i < 0) or (i >= MenuDefs[MenuSel].Count) then Exit;   { top/bottom border }
+  if (i < 0) or (i >= MenuCount(MenuSel)) then Exit;         { top/bottom border }
   if MenuIsDivider(MenuSel, i) then Exit;                   { a rule is not a target }
   MenuItem := i;
   { ExecuteMenuItem owns every consequence: it opens the flyout for a setting, runs the
@@ -7317,12 +7306,12 @@ begin
     if left < 1 then left := 1;
   end;
   top := MENU_ROW + 1;
-  h := MenuDefs[MenuSel].Count + 2;
+  h := MenuCount(MenuSel) + 2;
   FillRect(left, top, left+w-1, top+h-1, 32, aDialog);
   DrawBox(left, top, left+w-1, top+h-1, aDialog);
-  for i := 0 to MenuDefs[MenuSel].Count - 1 do
+  for i := 0 to MenuCount(MenuSel) - 1 do
   begin
-    idx := MenuDefs[MenuSel].Start + i;
+    idx := MenuDefs[MenuSel].Start + MenuRowToIdx(MenuSel, i);
     { A divider is a rule across the interior, not a row of text: no label, no
       shortcut, no flyout pointer, and never the inverse attr (it cannot be the
       selected item -- navigation skips it -- but drawing it inverse would also
@@ -7341,7 +7330,8 @@ begin
       the margin check below, never in the label. }
     if MenuHasFlyout(MenuSel, i) and (FlyoutKind(MenuSel, i) = FLY_TABS) then
       lab := TabItemLabel
-    else if (MenuSel = MENU_OPTIONS) and (i = 3) then lab := HighlightItemLabel
+    else if (MenuSel = MENU_OPTIONS) and (MenuRowToIdx(MenuSel, i) = 3) then
+      lab := HighlightItemLabel
     else lab := MenuTxt[idx];
     { The selected row is a FULL-WIDTH inverse bar (EDIT's shape): the label is
       only as wide as its text, the highlight spans the interior. }
@@ -7368,7 +7358,7 @@ begin
         end;
     { Wrap shows its state as the margin check (the flyout's idiom), on only; the
       mark takes the row's attr so it inverts with the selected bar. }
-    if (MenuSel = MENU_OPTIONS) and (i = 2) and WrapOn then
+    if (MenuSel = MENU_OPTIONS) and (MenuRowToIdx(MenuSel, i) = 2) and WrapOn then
       PutCell(left+1, top+1+i, G_CHECK, attr);
     { The Ctrl chord prints right-aligned ("Ctrl+Z") and is ALWAYS dim, to read as
       secondary against the item text (user 2026-12-08): the disabled ink on the plain
@@ -7854,7 +7844,7 @@ end;
 
 function MenuHotKey(sel, idx: Integer): Char;
 begin
-  Result := MenuHot[MenuDefs[sel].Start + idx];
+  Result := MenuHot[MenuDefs[sel].Start + MenuRowToIdx(sel, idx)];
 end;
 
 procedure HandleEsc; forward;
@@ -8046,10 +8036,11 @@ begin
   end
   else if MenuSel = MENU_OPTIONS then
   begin
-    { Display is 0 and opens its own window; Tabs is 1, the flyout, and was
-      handled above before this case ran; Wrap is 2, a plain toggle; 3 is the
-      divider is 4; Save Settings is 5. Indices follow the table order. }
-    case MenuItem of
+    { Display is table 0 and opens its own window -- UNREACHABLE on mono, where
+      the row is hidden; Tabs is table 1, the flyout, handled above before this
+      case ran; Wrap is table 2; divider 4; Save Settings 5. Keyed on TABLE
+      indices: on mono the rows are shifted by MenuRowToIdx. }
+    case MenuRowToIdx(MENU_OPTIONS, MenuItem) of
       0: ShowDisplayDialog;
       2: ToggleWrap;
       3: ToggleHighlight;

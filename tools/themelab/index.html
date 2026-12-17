@@ -28,11 +28,11 @@
 
   ⚠ BUILTIN MUST MIRROR `TThemes` ROW FOR ROW, IN TABLE ORDER. The export emits the
   whole array and is pasted straight back over it, so a row missing HERE is a row
-  silently DELETED from the app -- which is why the mono-only `Light` row is carried
-  here even though this lab neither edits nor previews it, and why every `dimMono`
-  passes through the export untouched. After editing either side, parse both and
-  diff rows, order and values. `onKinds` round-trips per row. This is a design aid,
-  not a build input -- no gate covers it.
+  silently DELETED from the app, and why every `dimMono` passes through the export
+  untouched. After editing either side, parse both and diff rows, order and values.
+  `onKinds` round-trips per row. This is a design aid, not a build input -- no gate
+  covers it. (The mono-only `Light` row was REMOVED from the app 2026-12-16 and
+  from here with it; `Dark` is now the only mono row.)
 -->
 <style>
   :root {
@@ -206,8 +206,8 @@
         <span id="savemsg" class="ok"></span>
       </div>
       <div class="row">
+        <button data-load="Edit Blue">Load Edit Blue</button>
         <button data-load="Dark">Load Dark</button>
-        <button data-load="Blue">Load Blue</button>
         <button id="rand">Random CGA</button>
         <button id="save">Save to library</button>
       </div>
@@ -379,15 +379,13 @@ const ALL_KINDS = KINDS.map(x => x.k);
 
 /* Mirrors TThemes in dos/markit.pas ROW FOR ROW, in table order. The whole-array
    export below is meant to be pasted straight back over TThemes, so a row missing
-   here is a row silently DELETED from the app -- that is why this list still
-   carries Light even though the lab cannot preview mono. Keep it in step with the
+   here is a row silently DELETED from the app. Keep it in step with the
    table, including each row's dimMono, which the export passes through unchanged.
    Visibility stays a set per row because the next theme need not be either
    "everywhere" or "colour-only". */
 const BUILTIN = {
+  'Edit Blue': { name: "Edit Blue", kinds: ["cga","ega","vga"], body: [7, 1], chrome: [0, 7], dialog: [0, 7], status: [0, 3], dim: [8, 7], dimMono: [8, 7] },
   Dark:  { name: "Dark",  kinds: ["mono","cga","ega","vga"], body: [7, 0], chrome: [0, 7], dialog: [0, 7], status: [0, 7], dim: [8, 7], dimMono: [8, 7] },
-  Blue:  { name: "Blue",  kinds: ["cga","ega","vga"],         body: [7, 1], chrome: [0, 7], dialog: [0, 7], status: [0, 3], dim: [8, 7], dimMono: [8, 7] },
-  Light: { name: "Light", kinds: ["mono"],                    body: [0, 7], chrome: [7, 0], dialog: [15, 0], status: [7, 0], dim: [8, 7], dimMono: [7, 0] },
   Red:      { name: "Red",      kinds: ["cga","ega","vga"], body: [7, 4], chrome: [0, 7], dialog: [0, 7], status: [0, 5], dim: [8, 7], dimMono: [8, 7] },
   Pink:     { name: "Pink",     kinds: ["cga","ega","vga"], body: [7, 5], chrome: [0, 7], dialog: [0, 7], status: [7, 4], dim: [8, 7], dimMono: [8, 7] },
   Terminal: { name: "Terminal", kinds: ["cga","ega","vga"], body: [2, 0], chrome: [0, 2], dialog: [0, 2], status: [0, 2], dim: [8, 2], dimMono: [8, 2] },
@@ -396,7 +394,7 @@ const BUILTIN = {
   Winter:   { name: "Winter",   kinds: ["cga","ega","vga"], body: [0, 3], chrome: [7, 1], dialog: [7, 1], status: [7, 1], dim: [8, 1], dimMono: [8, 1] }
 };
 
-let theme = clone(BUILTIN.Blue);
+let theme = clone(BUILTIN['Edit Blue']);
 let fmt = "pascal";
 
 function clone(t) { return JSON.parse(JSON.stringify(t)); }
