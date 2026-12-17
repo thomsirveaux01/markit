@@ -327,6 +327,11 @@ var
     overwrite (user, 2026-12-10); OVR indicator only in overwrite; overwrite
     replaces the WHOLE char under the caret, no-op at EOL. }
   Overwrite: Boolean;
+  { The prompt's own cursor shape at launch (AH=03 shape + BDA 0087 ctl bits,
+    captured in InitVideo): insert reproduces it so the app caret looks like
+    the command prompt on whatever adapter (user, 2026-12-17); ExitApp
+    restores it. }
+  PromptCurStart, PromptCurEnd, PromptCurCtl: Byte;
   { Overwrite run buffer: a contiguous overwrite run is ONE undo patch, matching
     how a typed insert run coalesces (TapeRecord only coalesces pure inserts, so
     per-char records would peel an overwritten word letter by letter). The arena
@@ -1369,11 +1374,24 @@ end;
 
 procedure InitVideo;
 var useColor, egaMono: Boolean;
+    reg: Registers;
 begin
   { Mode 7 mono at $B000 when a mono display is attached, color mode 3 at $B800
     when a colour one is. CGA-class has no mode 7 and no $B000 at all, so it can
     only ever take the color branch. /M and /C force either one. }
   OrigMode := GetVideoMode;
+  { Capture the machine's prompt cursor shape before the app switches modes or
+    programs any shape: insert mode copies it and ExitApp hands it back
+    (user, 2026-12-17). AH=03h asks the BIOS for its live shape -- BDA
+    0083/0084 is NOT the source: DOSBox leaves them at 0/24 while painting a
+    thin prompt cursor (measured 2026-12-17). The ctl byte has no AH=03
+    equivalent, so 0087 is read directly. }
+  FillChar(reg, SizeOf(reg), 0);
+  reg.AH := $03;
+  Intr($10, reg);
+  PromptCurStart := reg.CH;
+  PromptCurEnd   := reg.CL;
+  PromptCurCtl   := PByte(Ptr($0040, $0087))^;
   { The DISPLAY decides mono vs colour, not the card. BDA 40:63 names the
     adapter the BIOS drives TEXT to ($3B4 mono, $3D4 colour) and measured
     correct on all four target machines: an EGA or VGA nearly always has a
@@ -1528,9 +1546,8 @@ end;
 
 { CH/CL are scanlines WITHIN the character cell and the font height varies with
   the mode (BDA 0040:0085: 16 at 25 rows, 8 at 43/50 -- SetScreenRows' font
-  verify already relies on it), so both caret shapes derive from it: insert =
-  one-scanline underscore at the cell bottom, overwrite = full block (user,
-  2026-12-10). The registers hold 5 bits, hence the clamp. }
+  verify already relies on it), hence the clamp. Insert = the prompt's captured
+  shape; overwrite = full block (user, 2026-12-17). }
 procedure ApplyCursorShape;
 var reg: Registers; h: Byte;
 begin
@@ -1548,17 +1565,6 @@ begin
       begin
         h := PByte(Ptr($0040, $0085))^;
         if (h < 1) or (h > 14) then h := 14;
-        { EGA BIOS "cursor emulation" (0040:0087 bit0=0, the power-on default)
-          rescales AX=01 CH/CL from an 8-line basis -- IBM's algorithm adds 5 to
-          any value > 4 -- so a raw 13/13 lands on 18/18, outside the 14-scanline
-          cell: invisible (user's IBM-EGA 86Box VM, 2026-12-17: prompt cursor at
-          the BIOS's own 6/6 -> 11/11 blinks fine, our shape never renders; the
-          container's EGA BIOS does not emulate, which is why it passed there).
-          IBM's prescribed cure for programs that own the scanlines: SET bit0=1,
-          which disables emulation (0=on, 1=off per the guide's prose and
-          VGABIOS.TXT 0:487h; on VGA the documented switch is AX=12/BL=34, but VGA
-          is not affected in the field and stays untouched). }
-        Mem[$0040:$0087] := Mem[$0040:$0087] or $01;
       end;
   else
     h := PByte(Ptr($0040, $0085))^;
@@ -1566,8 +1572,43 @@ begin
   end;
   FillChar(reg, SizeOf(reg), 0);
   reg.AH := $01;
-  if Overwrite then begin reg.CH := 0; reg.CL := h - 1; end
-  else begin reg.CH := h - 1; reg.CL := h - 1; end;
+  if Overwrite then
+  begin
+    { Full block on raw scanlines. EGA BIOS "cursor emulation" (0040:0087
+      bit0=0, power-on default) rescales CH/CL from an 8-line basis -- IBM adds
+      5 to any value > 4 -- so the raw 0/13 must turn it off first, or 13 lands
+      on 18 and the block renders nowhere (user's IBM-EGA VM, 2026-12-17; IBM's
+      prescribed bit: 0=on, 1=off, Programmer's Guide + VGABIOS.TXT 0:487h).
+      VGA is not affected in the field and stays untouched. }
+    if VideoKind = vkEga then
+      Mem[$0040:$0087] := Mem[$0040:$0087] or $01;
+    reg.CH := 0; reg.CL := h - 1;
+  end
+  else
+  begin
+    { Insert: the prompt's captured shape and control bits, byte-for-byte --
+      NO clamping: the BDA values are pre-scaling inputs (DOSBox renders a
+      captured 0/24 as a thin underscore, a clamped 0/15 as a block --
+      measured 2026-12-17), so the BIOS must scale them exactly as it does at
+      the prompt, EGA emulation included. }
+    Mem[$0040:$0087] := PromptCurCtl;
+    reg.CH := PromptCurStart;
+    reg.CL := PromptCurEnd;
+  end;
+  Intr($10, reg);
+end;
+
+{ ExitApp: hand the prompt its own cursor back, shape and control bits as at
+  launch (user, 2026-12-17 -- the app's last shape used to persist at the
+  prompt on every adapter). }
+procedure RestorePromptCursor;
+var reg: Registers;
+begin
+  Mem[$0040:$0087] := PromptCurCtl;
+  FillChar(reg, SizeOf(reg), 0);
+  reg.AH := $01;
+  reg.CH := PromptCurStart;
+  reg.CL := PromptCurEnd;
   Intr($10, reg);
 end;
 
@@ -8982,7 +9023,7 @@ begin
   ClearShadow($07);
   FlushVideo;
   SetCursor(1, 1);
-  ShowCursor;
+  RestorePromptCursor;
   DoneMouse;   { no pointer at the prompt (user 2026-12-06) }
   Halt;
 end;
