@@ -3105,6 +3105,51 @@ begin
   if did then Modified := True;
 end;
 
+function WordChar(b: Byte): Boolean; forward;   { defined with the mouse word helpers }
+
+{ The $7F word-delete chord deletes the word LEFT of the cursor: the measured
+  producer of AL=$7F is Ctrl+Backspace (KEYDUMP, DOS 6.22, 2026-12-17 -- Ctrl+Del
+  emits NO key event on this stack at all). Mirrors MoveWordLeft's walk: past the
+  run of whitespace/punctuation, then the word. In-line only: never joins lines. }
+procedure DoWordDeleteLeft;
+var line: string;
+  b, s: Integer;
+  did: Boolean;
+begin
+  did := True;
+  line := Lines[CurLine];
+  if CurCol = 0 then did := False
+  else
+  begin
+    b := CurCol;   { 1-based index of the byte just LEFT of the caret }
+    while (b > 0) and not WordChar(Ord(line[b])) do Dec(b);
+    while (b > 0) and WordChar(Ord(line[b])) do Dec(b);
+    { b now IS the 0-based index of the word's first byte (the loop tests line[b],
+      the byte at 0-based b-1, and steps back past it) -- no adjustment. }
+    if b < CurCol then
+    begin
+      { The splice below deletes from 0-based b-1 (it eats the byte left of the
+        word too) through CurCol-1, so the tape must record exactly that span or
+        undo re-inserts one byte right. s = the deletion start; the clamp covers a
+        word starting at column 0 (there b-1 = -1; Copy(line,1,0) = '' matches a
+        record from 0). } 
+      s := b - 1;
+      if s < 0 then s := 0;
+      TapeRecord(CurLine, s, Copy(line, s+1, CurCol - s), '', Modified);
+      EditIdx := CurLine;
+      EditOldLen := Length(line);
+      Lines[CurLine] := Copy(line, 1, b-1) + Copy(line, CurCol+1, MaxInt);
+      if WrapOn then RMLineChanged(CurLine);
+      CurCol := s;   { caret at the deletion start, where the deleted text was }
+      Inc(DocRev);
+      LineDirty[CurLine] := True;
+    end
+    else did := False;   { only whitespace to the left: nothing to delete }
+  end;
+  { T37: a no-op must not set Modified, as in DoDelete. }
+  if did then Modified := True;
+end;
+
 { The tape owns the patch, the cursor and the Modified flag; the editor owns every
   cache the patch invalidates -- line lengths, the longest-line cache, the dirty rows. }
 procedure SyncAfterPatch;
@@ -3401,9 +3446,17 @@ begin
   SelRepaint;
 end;
 
+{ Ctrl+motion helpers live below WordChar (they share its word predicate). }
+procedure MoveWordLeft; forward;
+procedure MoveWordRight; forward;
+procedure MoveGrafUp; forward;
+procedure MoveGrafDown; forward;
+
 const
   MV_UP = 0; MV_DOWN = 1; MV_LEFT = 2; MV_RIGHT = 3;
   MV_HOME = 4; MV_END = 5; MV_PGUP = 6; MV_PGDN = 7;
+  MV_WORDLEFT = 8; MV_WORDRIGHT = 9;
+  MV_GRAFUP = 10; MV_GRAFDOWN = 11;
 
 { Shift held: anchor if needed, move, and collapse if the cursor lands back on the
   anchor. Plain motion drops the selection before moving. }
@@ -3420,6 +3473,10 @@ begin
     MV_END:   MoveEnd;
     MV_PGUP:  MovePgUp;
     MV_PGDN:  MovePgDn;
+    MV_WORDLEFT:  MoveWordLeft;
+    MV_WORDRIGHT: MoveWordRight;
+    MV_GRAFUP:    MoveGrafUp;
+    MV_GRAFDOWN:  MoveGrafDown;
   end;
   if extend and SelOn and (SelLine = CurLine) and (SelCol = CurCol) then
     SelOn := False;   { met again at the anchor: nothing to paint }
@@ -3507,6 +3564,86 @@ begin
   CurCol := s - 1;
   SelAnchor;
   CurCol := e;
+  SelRepaint;
+end;
+
+{ Ctrl+right: past the rest of this word, past the run that separates words, landing
+  on the next word's first byte; crosses line ends (blank lines included) and stops
+  at the document end. Ctrl+left mirrors it, including crossing to the line above. }
+procedure MoveWordRight;
+var line: string;
+  b: Integer;
+begin
+  repeat
+    line := Lines[CurLine];
+    b := CurCol;
+    while (b < Length(line)) and WordChar(Ord(line[b+1])) do Inc(b);
+    while (b < Length(line)) and not WordChar(Ord(line[b+1])) do Inc(b);
+    if b < Length(line) then
+    begin
+      CurCol := b;
+      Exit;
+    end;
+    if CurLine < High(Lines) then Inc(CurLine)
+    else begin CurCol := Length(line); Exit; end;
+  until False;
+end;
+
+procedure MoveWordLeft;
+var line: string;
+  b: Integer;
+begin
+  if CurCol > 0 then
+  begin
+    line := Lines[CurLine];
+    b := CurCol;   { index of the byte just LEFT of the caret }
+  end
+  else
+  begin
+    if CurLine = 0 then Exit;
+    Dec(CurLine);
+    line := Lines[CurLine];
+    b := Length(line);
+  end;
+  while (b > 0) and not WordChar(Ord(line[b])) do Dec(b);
+  while (b > 0) and WordChar(Ord(line[b])) do Dec(b);
+  CurCol := b;
+end;
+
+{ Ctrl+up/down (Ctrl+Home/End carry the SAME BIOS scans, $77/$75): previous/next
+  graf -- a graf is a run of non-blank lines, blank lines the separators, the wrap
+  model's paragraph definition. The column rides along, clamped to the target line;
+  at a document edge the caret clamps to the last/first line. }
+procedure MoveGrafDown;
+var i: Integer;
+begin
+  i := CurLine;
+  while (i <= High(Lines)) and not LineIsBlank(Lines[i]) do Inc(i);
+  while (i <= High(Lines)) and LineIsBlank(Lines[i]) do Inc(i);
+  if i > High(Lines) then i := High(Lines);
+  CurLine := i;
+  if CurCol > Length(Lines[i]) then CurCol := Length(Lines[i]);
+end;
+
+procedure MoveGrafUp;
+var i: Integer;
+begin
+  i := CurLine;
+  while (i >= 0) and not LineIsBlank(Lines[i]) do Dec(i);   { top of this graf }
+  while (i >= 0) and LineIsBlank(Lines[i]) do Dec(i);       { the separator above }
+  while (i >= 0) and not LineIsBlank(Lines[i]) do Dec(i);   { top of the one before }
+  Inc(i);
+  if i < 0 then i := 0;
+  CurLine := i;
+  if CurCol > Length(Lines[i]) then CurCol := Length(Lines[i]);
+end;
+
+{ Ctrl+A: the whole document as one selection. }
+procedure DoSelectAll;
+begin
+  SelOn := True;
+  SelLine := 0; SelCol := 0;
+  CurLine := High(Lines); CurCol := Length(Lines[High(Lines)]);
   SelRepaint;
 end;
 
@@ -9052,6 +9189,14 @@ begin
       $51: MoveSel(ShiftHeld, MV_PGDN);
       $53: if ShiftHeld then DoCut
            else if not EditSelection('') then DoDelete;   { Shift+Del = Cut }
+      { Ctrl+arrows carry their own legacy scans (KEYDUMP, DOS 6.22, 2026-12-17):
+        $73/$74 left/right, $77 up, $75 down -- never colliding with the plain
+        motion scans above. Ctrl+Home/End emit the SAME $77/$75 (one BIOS code per
+        pair on classic keyboards), so graf motion serves all four keys. }
+      $73: MoveSel(ShiftHeld, MV_WORDLEFT);
+      $74: MoveSel(ShiftHeld, MV_WORDRIGHT);
+      $77: MoveSel(ShiftHeld, MV_GRAFUP);
+      $75: MoveSel(ShiftHeld, MV_GRAFDOWN);
       { Bound on the bare scan, never the Ctrl flag: NextKey samples 0040:17 after Intr() and
         that sample is unreliable under Ctrl. Ctrl+Ins measured inert on target. }
       $52: ToggleOverwrite;   { Ins = OVR toggle, modifiers ignored (user 2026-12-10); the old
@@ -9103,6 +9248,11 @@ begin
         (Replace keeps its R accelerator but drops its chord). } 
       #$06: DoFind;
       #$15: DoUnderline;
+      { Ctrl+A ($01) selects all. $7F is NON-extended (AL=$7F scan $0E) and its
+        measured producer is Ctrl+BACKSPACE, not Ctrl+Del, which emits no key event
+        on this stack -- hence delete-word-LEFT. Nothing else claimed $7F. }
+      #$01: DoSelectAll;
+      #$7F: if not EditSelection('') then DoWordDeleteLeft;
       { Ctrl+\\ is Clear Format, measured plain byte $1C. Ctrl+[ IS the Esc byte
         ($1B) below, so outdent has no chord; Ctrl+Plus collapses to $1D, so
         Increase Heading has none either. } 
@@ -9112,8 +9262,14 @@ begin
       #$1B: SelClear;
       #13: if not EditSelection(#10) then
            begin SelClear; InsertNewline; end;
-      #8:  if not EditSelection('') then
-           begin SelClear; DoBackspace; end;
+      { Ctrl+H arrives as AL=$08 -- the SAME byte as Backspace -- with H's scan $23
+        (KEYDUMP, DOS 6.22, 2026-12-17): gate on the scan so it stops deleting a
+        character. Inert until a Replace chord claims it. }
+      #8:  if KeyScan <> $23 then
+           begin
+             if not EditSelection('') then
+               begin SelClear; DoBackspace; end;
+           end;
       { Tab and Ctrl+I share AL $09 (Webster's DOS Guide App C); the scan code splits
         them: Tab is $0F, I is $17 (the app's own LetterFromScan agrees). }
       #9:  if KeyScan = $17 then DoEmphasis
