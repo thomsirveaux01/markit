@@ -108,7 +108,7 @@ immediately before a deploy**.
    make the intended VM frontmost immediately before capturing (the typer already does) and re-read the rect
    every time, because 86Box moves windows between launches.
 5. **Dead ends — spend nothing on these (re-tested; do not retry):** `AXUIElementPostKeyboardEvent`
-   (including the Xcode `RunCodeSnippet` + `dlsym` recipe) **returns 0 and delivers nothing**;
+   (including the variant run through Xcode's `RunCodeSnippet` with `dlsym`) **returns 0 and delivers nothing**;
    `CGEvent.postToPid` does not deliver; a locally compiled AX helper gets `kAXErrorAPIDisabled` (-25202),
    because only Xcode's runner is Accessibility-trusted; `AXRaise` steals focus and still does not fix
    capture. **Xcode MCP is not part of this loop.** Swift + AX memory rule (violating it SIGTRAPs): bind the
@@ -214,7 +214,7 @@ request if hand-testing needs an unambiguous About string; never silently.
   `.DSK` each running VM has open** — it also reveals what is really in a VM's A: (one VM was found
   hand-testing from `markit35.DSK` while its "own" mktest disk sat unused, so never assume a VM↔disk
   pairing), and it is how an attach is confirmed (the fd path changes). The **`kill -9` → rewrite → start**
-  workflow stays as the recipe for *rewrites* of an image file, and as the fallback if an attach misbehaves.
+  workflow stays as the procedure for *rewrites* of an image file, and as the fallback if an attach misbehaves.
   Never `mcopy` into an image a VM has open, including the deploy image.
 - **Scripting the attach (86Box 6.0):** the **Media** menu-bar item is native and AX-visible
   (`get name of every menu bar item of menu bar 1` lists it) but its items expose **no position/size**, so

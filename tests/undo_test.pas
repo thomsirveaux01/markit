@@ -54,7 +54,7 @@ begin
     ',' + IntToStr(c) + ') want (' + IntToStr(wl) + ',' + IntToStr(wc) + ')' + #10; end;
 end;
 
-{ ---------- 1. SplicePatch, the primitive every path goes through ---------- }
+{ 1. SplicePatch, the primitive every path goes through }
 
 procedure TestSplice;
 var d: TLines;
@@ -125,7 +125,7 @@ begin
   Chk(not ok, 'splice: empty document refused');
 end;
 
-{ ---------- 2. Tape policy: coalescing, redo, Modified, capacity ---------- }
+{ 2. Tape policy: coalescing, redo, Modified, capacity }
 
 procedure TestTapePolicy;
 var d: TLines;
@@ -192,7 +192,7 @@ begin
   Chk(not TapeCanUndo, 'tape: oversized patch not recorded');
 end;
 
-{ ---------- 3. Differential sweep: random edits, undo/redo against snapshots ---------- }
+{ 3. Differential sweep: random edits, undo/redo against snapshots }
 
 var seed: LongInt;
 
@@ -388,7 +388,7 @@ begin
   SetLength(snap, 0);
 end;
 
-{ ---------- 4. Selection spans, and typing / Enter over a selection ---------- }
+{ 4. Selection spans, and typing / Enter over a selection }
 
 procedure TestSpanAndReplace;
 var d: TLines;
@@ -443,7 +443,7 @@ begin
   ChkDoc(d, 'abcdef', 'replace: undo restores the deleted selection');
 end;
 
-{ ---------- 5. A realistic session, end to end ---------- }
+{ 5. A realistic session, end to end }
 
 procedure TestSession;
 var d: TLines;
@@ -477,7 +477,7 @@ begin
   Chk(TapeCanRedo, 'session: the undone delete can be redone');
 end;
 
-{ ---------- 6. Paste: a block insert, i.e. an Inserted that carries breaks ---------- }
+{ 6. Paste: a block insert, i.e. an Inserted that carries breaks }
 
 procedure TestPaste;
 var d: TLines;
@@ -531,7 +531,7 @@ begin
   ChkDoc(d, 'hello|bravo|world', 'paste over selection: one undo restores the deleted span');
 end;
 
-{ ---------- 7. A pasted block is its own undo unit, on both sides ---------- }
+{ 7. A pasted block is its own undo unit, on both sides }
 
 procedure TestNoCoalesce;
 var d: TLines;

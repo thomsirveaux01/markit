@@ -8,6 +8,12 @@ Apple `container` CLI v1.7.1 — **not** Docker/Colima/OrbStack. Ubuntu 26.04, a
 4 CPU / 1 GB, host port 8386. Main process `sleep infinity`; drive it with `container exec`. No
 `container ps` — use `container list`; `container stop` prints a spurious `options.json` error but works. Stop it when not needed; GUI-stack
 shutdown procedure is in `rules.md`.
+- **`container exec` drops stdin unless you pass `-i`.** `container exec <c> bash -c 'cat > /root/f' <
+  localfile` writes a **zero-byte file and exits 0** — no error, and the empty file then fails in ways
+  that look like a broken guest (measured 2026-12-24: an emptied driver made every run report "never
+  reached a clean exit" for 20 minutes while the container was fine). Always `container exec -i` when
+  piping a file in, and **verify with `wc -c` after staging**. For runs longer than a minute use
+  `container exec -d`; a `nohup … &` inside a plain exec is not reliably left alive.
 - **Two containers.** `dosbox-test` (host port 8386) = MS-DOS 3.30 (`/dos/dos33.img`), the long-standing
   build/test box. `dos622-test` = MS-DOS **6.22** (`/dos/dos622.img`); it carries EDIT.COM / QBASIC /
   EDIT.HLP, so it is the only place EDIT can be run as a reference. No port published — every helper runs
@@ -55,31 +61,43 @@ shutdown procedure is in `rules.md`.
   booting to `C:\>` (6.22 also launches EDIT.COM, by readback).
 - **Boot is done by the conf's `[autoexec]`, not by a script.** Both containers' confs carry
   `imgmount 2 /dos/<image> -t hdd -fs none -chs 965,10,17` then `boot -l c`, so `start-stack.sh` alone
-  boots straight to `C:\>` — **there is no `Z:` prompt to catch and the `boot*.sh` scripts must NOT be
-  run** (they wait for `Z:`, never see it, and then type `mount` lines as keystrokes into whatever is in
-  the foreground; measured 2026-12-02 against a running MARKIT — it looks exactly like a startup-paint
-  bug and is not one). `boot.sh` / `bootc.sh` / `boot622.sh` are **obsolete**, including for A: —
-  **never mount a floppy at boot** (see the A: bullet: boot-time `imgmount 1` gives an unreadable A:;
-  swap it in at runtime instead).
+  boots straight to `C:\>` — **there is no `Z:` prompt to catch**. The old `boot*.sh` scripts waited for
+  `Z:`, never saw it, and then typed `mount` lines as keystrokes into whatever was in the foreground
+  (measured 2026-12-02 against a running MARKIT — it looks exactly like a startup-paint bug and is not
+  one); they are **deleted** (2026-12-19 cleanup) — do not recreate them. **Never mount a floppy at
+  boot** (see the A: bullet: boot-time `imgmount 1` gives an unreadable A:; swap it in at runtime instead).
 - **Reboot cycle:** `POST /control/shutdown` → ~8 s → confirm no non-`Z` dosbox row →
   `container exec -d <c> /root/start-stack.sh` → token reappears in 10–40 s → guest is at `C:\>` within
   ~20 s. It can stall at "Booting from drive C…" on the first try after a fresh stack: shut down cleanly
   and repeat.
 - **Helpers:** `/root/dostype.py "cmd"` (types + Enter; never hand-roll curl JSON) ·
   `/root/doskey.py <key>…` (raw keys, **no Enter** — the tool for menus; unknown names exit silently
-  sending nothing; `pagedown` invalid → `pgdn`) · `/root/doslowsype.py "<text>" <cps>` (10 cps no drops,
-  30 cps drops) · `/root/ks.py <key>` (**delivery-checked**, 3 retries, DELIVERED/dropped) ·
+  sending nothing; `pagedown` invalid → `pgdn`) ·
   `/root/screen.sh` (80×25, **bash**) · `python3 /root/vread.py [seg] [len]` (text screen from `0xB800`,
   every even byte — works while the app runs) · `/root/start-stack.sh` (idempotent; only when the GUI is
   needed).
-- **`tools/container/` is the backup of every harness script** (31, each md5-verified against the container).
-  They run from the container's `/root/` and nowhere else, so **restore = copy them back to `/root/`** and run
-  with `bash` / `python3` (several are not executable). `boot622.sh` is from `dos622-test`, the rest from
-  `dosbox-test`. Beyond the helpers above it holds **`gapi.sh`** (API wrapper: status/mem/key/type/frame/
-  shutdown — the graceful-shutdown route), **`b1scr.py`** (screen readback, what `smoke.sh`/`mp.sh` call),
-  **`keyseq.py`** (raw press/release sequence), and the size rig **`mapagg.py`** · **`symsize.py`** ·
-  **`symsize2.py`** · **`symdiff.py`**. **Losing a container only costs these if the dir is stale — copy back
-  any fix you make in `/root/`.**
+  ⚠ **`doslowsype.py` and `ks.py` are NOT installed** in `dosbox-test:/root` (checked 2026-12-24) — they
+  are in `tools/container/` only. Copy them to `/root/` before calling them: `doslowsype.py "<text>"
+  <cps>` (10 cps no drops, 30 cps drops) and `ks.py <key>` (**delivery-checked**, 3 retries,
+  DELIVERED/dropped). `ks.py` is additionally documented broken elsewhere in this file — read that
+  before trusting its DELIVERED.
+- **The screen gates live in `tools/gates/`**, not in `/root/`: `run_gates.sh` runs them from
+  `/root/tools/gates/`, and that directory is the canonical copy. `tools/container/` still holds older
+  standalone versions of `menugate.py`, `themegate.py`, `fxopen.py` and `wrapgate.py` — those back up the
+  dead `/root/*.py` copies and are **not** what the matrix executes. They predate `gatelib` and still
+  snapshot the bearer token at import, so do not run one and assume you ran a gate.
+- **`tools/container/` is the backup of the harness scripts** (consolidated 2026-12-19: obsolete boot
+  scripts and superseded per-iteration loops deleted, current gates and drivers synced from the live
+  containers; pruned again 2026-12-24, now 34 files). They run from the container's `/root/` and nowhere
+  else, so **restore = copy them back to `/root/`** and run with `bash` / `python3` (several are not
+  executable). Most are from `dosbox-test`;
+  `gen_shells.py` / `compile_shells.sh` / `run_rmdiff2.py` (the RM-block differential gate drivers) come
+  from `dos622-test`. Beyond the helpers above it holds **`gapi.sh`** (API wrapper: status/mem/key/type/
+  frame/shutdown — the graceful-shutdown route), **`h.py`** (shared API helper library the drivers exec),
+  **`functest.py`**, the bench drivers **`b61run.py`** + **`b6p4loop.sh`** (the loop
+  pattern; one variant per run) + **`raben.sh`/`rarun2.py`** (RM-block A/B bench), and the size rig
+  **`mapagg.py`** · **`symsize.py`** · **`symsize2.py`** · **`symdiff.py`**. **Losing a container only
+  costs these if the dir is stale — copy back any fix you make in `/root/`.**
 - **Snapshots:** stop → `cp -c …/containers/dosbox-test/rootfs.ext4 <local>` (**never Dropbox**); revert =
   stop → `rm` + `cp -c` back → start. **Those run on the Mac** — `-c` is BSD `cp` clonefile; the container's
   GNU `cp` has no `-c` (`invalid option`, measured 2026-12-02), so an in-container image backup is plain
@@ -334,6 +352,11 @@ feel questions need a VM.
   mandatory** — without it stdin is not forwarded: destination empty, and `bash -s <<'EOF'` runs *nothing*
   while looking like a no-op; the destination directory must already exist), pull binaries via
   `container exec <c> base64 <file>` then `base64 -D` (`cat` yields 0 bytes for binary; text is fine).
+  **Pushing a binary through `cat >` is NOT safe either** — measured 2026-12-24: a 325,410-byte EXE
+  landed as 323,584 B and a second as 320,512 B, no error, exit 0. Push binaries as base64 text
+  (`base64` out of the build container, `cat >` the `.b64`, `base64 -d` in the run container) and
+  **md5-verify both ends** — the two runs that would have been compared against those files were
+  already queued. Text (`.pas`, `.py`, `.sh`) pushes fine through `cat >`.
   Host `mktemp -d` is unreachable from the container — stage into a fixed host dir. **Host has no mtools**:
   do image work in the container, base64 out.
 - **Wipe and reformat a disk image every time a new build goes on it** (both images); never accumulate
@@ -445,9 +468,24 @@ feel questions need a VM.
   via the memory API (reads 640 KB, no code). Free memory: `MemAvail` inside the program.
 
 ## Building
+**Use `tools/build_dos.sh`** (`--repo <root> --out <dir> [--gh] [--bench]`): it prints
+EXE size, DGROUP and md5 per flavour, builds each flavour in its own directory, refuses to run if a
+`.ppu` sits in the source tree, and reproduces the deployed binary byte-for-byte (verified
+2026-12-23 against build 73: MARKIT 260,828 B / DGROUP 43,994 / md5 `d1e7209b…`, MARKITGH 277,996 B
+/ 44,594 / `3bf94fd7…`). The hand-rolled command below is kept as the reference for what the script
+actually invokes.
+
+**The bench build (`MARKITBK.EXE`) always carries `-dINVARIANT`** — there is no flag to turn it off,
+and stock flavours never get it. It checks that all seven per-line arrays match the document at every
+shape change and every paint, and the bench log ends with `shadow checks=… failing=…` plus a named
+line per array. **A bench log without `failing=0` prints `BENCH INVALID` and is not evidence:** a
+mis-sized array makes a guard skip its work silently, so the timings describe a document no real
+load produces.
+
 **Full DOS build (LARGE model):**
 ```
-cd /root/tui   # markit.pas + cmark.pas + cmarkutil.pas + undotape.pas + entities.inc + casefold.inc + punctsym.inc
+cd /root/tui   # markit.pas + mdstate.pas + cmark.pas + cmarkutil.pas + undotape.pas + mdspan.pas
+               # + entities.inc + casefold.inc + punctsym.inc
 rm -f cmark.ppu cmark.a cmarkutil.ppu cmarkutil.a markit.a markit-large.exe
 /root/fpc-dos/bin/ppcross8086 -Tmsdos -WmLarge -CX -XX -O2 -Os -Xm \
   -Fu/root/fpc-dos/lib/fpc/3.2.2/units/msdos/8086-large/rtl \
@@ -460,8 +498,11 @@ echo "COMPILE_EXIT=${PIPESTATUS[0]}"   # MUST verify 0 — `tail` in a pipe hide
 map's DGROUP-group segment sizes:
 `python3 -c "import sys;print(sum(int(l.split()[4],16) for l in open('m.map',errors='ignore') if len(l.split())==5 and l.split()[2]=='DGROUP'))"`
 DGROUP is a HARD 65,536 B ceiling: over it the link is a fatal `Data segment "DGROUP" too large`,
-not a warning (`-WmLarge` = far code, near data, so every unit's data shares it). Record DGROUP
-beside the EXE size for each flavour; headroom = 65,536 - DGROUP.
+not a warning. **`-WmLarge` is LARGE: far code AND far data** (corrected 2026-12-23 -- this line
+used to say "far code, near data", which is COMPACT, and is wrong: the generated assembly loads
+every global as a dword and sets `es` from it). DGROUP is still one 64 KB segment because the
+linker groups the *static* data, not because the model addresses it near. Record DGROUP beside the
+EXE size for each flavour; headroom = 65,536 - DGROUP.
 [MEAS 2026-12-13] main @ F3: CM EXE 241,746 / DGROUP 52,268 (headroom 13,268); GH EXE 258,914 /
 DGROUP 52,868 (headroom 12,668). Pre-F3 (9d77f33): CM 235,312 / 51,780; GH 252,496 / 52,380 —
 F3 costs +488 B DGROUP and ~+6.4 KB EXE per flavour. The F2 spellcheck branch overflows:
@@ -492,7 +533,10 @@ from the other flavour in a shared dir silently yields a wrong binary (a fake GH
   text-only version of the same call. Stage both builds in a fresh guest dir (`mmd` + `mcopy -o`, `mrmdir`
   after) and never into an image DOSBox has open.
 - **`-WmLarge` LOCKED** (small model overflows the 64 KB code limit); `-CX -XX` smartlink required.
-- **Stack comes from the SOURCE:** `{$M $2000,$0}` in `dos/markit.pas` (8 KB) — the recipe needs no `-Cs`
+- **Flag changes already priced -- do not re-measure:** range/overflow checks are OFF and expensive
+to turn on (`-Cr+` alone costs **+49,216 B**: 310,044 vs 260,828, measured 2026-12-23), and `-Os` on
+top of `-O2` buys only **48 B**. Both are settled; the size levers are elsewhere.
+- **Stack comes from the SOURCE:** `{$M $2000,$0}` in `dos/markit.pas` (8 KB) — these build steps need no `-Cs`
   and a build cannot silently revert to the RTL's 16 KB default. Verify
   `grep '^ STACK||STACK' MARKIT.map` → `0x2000`.
 - **`-O2 -Os` belongs in EVERY build, shipped and test** (user-approved; the T6 hardware debt is retired —
@@ -633,7 +677,7 @@ exception tables, not features); most of the data segment is the engine's consta
 The floppy is **wiped and rebuilt every deploy, never refreshed in place** (user order: in-place
 `mcopy -o` over an EXE can fragment it, and nothing on a test floppy is precious):
 1. Increment `APP_BUILD`. No floppy backup: the deploy image is disposable (user, 2026-12-10) and every deployed state is rebuildable from committed source.
-2. Rebuild fresh in a new container dir with the recipe above (md5-verify sources both sides).
+2. Rebuild fresh in a new container dir with the build steps above (md5-verify sources both sides).
 3. `dd if=/dev/zero` a fresh 1,474,560 B image → `mkfs.fat -F 12 -s 1 -r 224 -i 8B5248A9` (blessed
    geometry; `mkfs.fat` needs the file to EXIST first) → `mlabel -i IMG ::MARKIT` → `mcopy -oi` the payload in
    (currently MARKIT.EXE + MARKITGH.EXE + SAMPLE.MD — KEYDUMP.EXE removed 2026-12-10). `fsck.fat -v`,
@@ -662,7 +706,7 @@ The floppy is **wiped and rebuilt every deploy, never refreshed in place** (user
   failure** (`finally p.Destroy` silently wiped every later log). **Halt from inside every handler.**
 - **Observer effect is severe:** health checks inside `Parse`'s loop moved the failure (E5 at k=16; E6 four
   checks deeper hung at k=8) — checks and their locals change the stack frame and allocation order. Prefer
-  semantic no-op ablations over added instrumentation, keep instrumentation statics small (five
+  semantic no-op removals over added instrumentation, keep instrumentation statics small (five
   `array[0..51] of packed record … array[0..15] of Char end` busted DGROUP by **2,176 B**), and always
   re-run the unmodified control in the same boot.
 - **A probe build moves the cliff it measures:** `on E: Exception`/`on E: TObject` pulls in the exception
@@ -793,3 +837,15 @@ are the **thin `$18/$19/$1A/$1B`**, not the solid triangles.
   `dosbox-test:/root/sizes/inputs/`
   (`t01,t02,t04,t06,t08,t10,t12,t16,t20,t24,t32,t40,t48,t51`) — regenerate the rest. Nothing in the ladder
   reaches 2,000 lines yet: the gap T28 must close.
+
+### Bench session (PROVEN — the only way to quote a bench number)
+- `tools/gates/benchrun.py <disk> [exe-bytes]`: waits for the prompt, swaps A:, and with the byte count
+  given it types `dir a:` and **refuses to launch unless that size is on screen**, then runs
+  `A:\MARKIT.EXE /B /P` and exits through the menu.
+- `benchsession.sh <disk> <exe-bytes> <out-log>` (container `/root`, source `tools/gates/`) wraps the whole
+  session: stack down → `mdel` `C:\MARKITBK.LOG` (only while the stack is DOWN — a live FAT cache ignores
+  it) → boot → `benchrun.py` → stack down → pull the log → print its **md5** and the `shadow checks=` line.
+- Both guards exist because each has already produced a false result: a `/drive/swap` can answer
+  `{"status":"ok"}` and never reach the guest, and a log pull can silently re-read the previous run's file
+  (2026-12-23: a "new" bench log came back byte-identical, md5 included, to a different binary's run).
+  **A bench number without a size proof and a fresh log md5 is not a measurement.**

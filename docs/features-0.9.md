@@ -7,9 +7,11 @@ what is **feasible, what it costs, and what is still undecided**; landed items c
 and their resolved decisions. Each item is taken up one at a time, and the open questions are
 resolved with the user before code.
 
-**Status (2026-12-09):** F1, F4, F6, F7, F8 done (F1 reworked to continuous-paragraph wrap 2026-12-08;
-latency measurement owed in the VM block) · F2 and F3 delegated to a subagent workstream, to be merged
-later · F5 awaits its feasibility pass. **v0.8.0a released to GitHub 2026-12-09** (build 42).
+**Status (2026-12-21):** F1, F3, F4, F6, F7, F8 done — F3 (syntax highlighting) landed on main
+2026-12-13, disentangled from the spellcheck workstream and shipped without it · **F2
+(spellcheck) in progress** on the `bionic/f2-spellcheck` workstream · F5 awaits its feasibility
+pass. **Released: v0.8.0a (build 42, 2026-12-09) · v0.8.1a · v0.8.2a — current deploy is
+build 65** (GitHub-Flavored variant `MARKITGH.EXE` ships alongside since the GFM merge).
 
 Order of the master to-do entries in `rules.md` is F1..F8; the recommended *execution* order is at
 the bottom, and it is not the same.

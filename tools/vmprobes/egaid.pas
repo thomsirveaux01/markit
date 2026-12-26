@@ -42,7 +42,7 @@
   it had run and printed nothing). Run on ALL FOUR machines -- the CGA column is
   what proves AX=1210h does not lie the other way.
 
-  Build: docs/harness-dosbox.md recipe. 8.3 name is mandatory: DOS 6.22 silently
+  Build: docs/harness-dosbox.md, *Building*. 8.3 name is mandatory: DOS 6.22 silently
   will not run a 9-character program name. }
 {$mode objfpc}{$H+}
 { The mode switch is MANDATORY, not style: ppcross8086 compiles a bare file in a

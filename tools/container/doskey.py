@@ -5,14 +5,15 @@ Combos: shift+tab, ctrl+c, alt+x (modifiers held for that combo only)"""
 import json, sys, urllib.request
 
 MAP = {
-    "enter": "KBD_enter", "esc": "KBD_esc", "tab": "KBD_tab",
+    "enter": "KBD_enter", "esc": "KBD_esc", "tab": "KBD_tab", "space": "KBD_space",
     "up": "KBD_up", "down": "KBD_down", "left": "KBD_left", "right": "KBD_right",
     "back": "KBD_backspace", "del": "KBD_delete",
     "f1": "KBD_f1", "f2": "KBD_f2", "f3": "KBD_f3", "f4": "KBD_f4", "f5": "KBD_f5", "f6": "KBD_f6", "f7": "KBD_f7", "f8": "KBD_f8", "f9": "KBD_f9", "f10": "KBD_f10", "end": "KBD_end", "home": "KBD_home", "pgup": "KBD_pageup", "pgdn": "KBD_pagedown", "ins": "KBD_insert",
 }
 MODS = {"shift": "KBD_leftshift", "ctrl": "KBD_leftctrl", "alt": "KBD_leftalt"}
-for ch in "abcdefghijklmnopqrstuvwxyz0123456789.\\/-_":
+for ch in "abcdefghijklmnopqrstuvwxyz0123456789\\/-_":
     MAP[ch] = "KBD_" + ch
+MAP["."] = "KBD_period"   # the API rejects KBD_. (400), measured 2026-12-09
 MAP[chr(92)] = "KBD_backslash"   # API rejects the raw name (400); backslash is KBD_backslash
 
 def name_of(p):

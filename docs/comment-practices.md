@@ -32,7 +32,7 @@ docs.
 11. Rule 7 — link external references (RFCs, standards, design docs) where
     they are most helpful to the reader.
 12. Rule 8 — add a comment when fixing bugs, especially quirks, workarounds,
-    and ordering constraints; reference the tracker issue when one exists.
+    and ordering constraints; tracker IDs live in commit messages, not comments.
 13. Rule 9 — mark incomplete implementations with standard-format TODOs (and
     tracker references) so the debt is measurable.
 14. The headline: code tells you how; comments tell you why.

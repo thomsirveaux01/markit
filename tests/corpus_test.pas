@@ -67,7 +67,7 @@ var
   f: file;
 
 begin
-  { inline HTML: every branch of the grammar --------------------- }
+  { inline HTML: every branch of the grammar }
   T(1, 'a <!-- c --> b');
   T(2, 'a <!--> b');
   T(3, 'a <!---> b');
@@ -161,7 +161,7 @@ begin
   T(89, '<textarea>' + #10 + '  x' + #10 + '</textarea>');
   T(90, '<PRE>' + #10 + '  x' + #10 + '</PRE>');
   T(91, '<x>' + #10 + #10 + '</x>');
-  { link reference definitions, single-line and multi-line ------- }
+  { link reference definitions, single-line and multi-line }
   T(92, '[foo]: /url' + #10 + #10 + '[foo]');
   T(93, '[foo]: /url "title"' + #10 + #10 + '[foo]');
   T(94, '[foo]: /url ' + #10 + '  "title"' + #10 + #10 + '[foo]');
@@ -217,7 +217,7 @@ begin
   T(142, '1) a' + #10 + '10) b');
   T(143, '1000000. a');
   T(144, '* a' + #10 + '* 10. b');
-  { block-tag blob: IsBlockTagName concat site ------------------ }
+  { block-tag blob: IsBlockTagName concat site }
   T(145, '<search>x</search>');
   T(146, '<searchinput>x');
   T(147, '<hgroup>x');
@@ -226,7 +226,7 @@ begin
   T(150, '<param x="1">y');
   T(151, '<track>x');
   T(152, '<search>x' + #10 + #10 + 'para');
-  { mixed documents that hit several sites at once -------------- }
+  { mixed documents that hit several sites at once }
   { inline HTML skipped inside link labels: exercises ScanHtmlEnd's per-branch
     return offsets (i+1 / i / i+2), where a naive grammar merge would drift. }
   T(157, '[<![CDATA[x]]>]');
@@ -245,14 +245,14 @@ begin
   T(170, '[`<![CDATA[x]]>`]');
   T(171, '[<![CDATA[x]]>`t`]');
   T(172, '[x]' + #10 + #10 + '[x]: /u "t<![CDATA[y]]>u"');
-  { ref def destination paren rules ----------------------------- }
+  { ref def destination paren rules }
   T(173, '[a]: b)c' + #10 + #10 + '[a]');
   T(174, '[a]: (b)c' + #10 + #10 + '[a]');
   T(175, '[a]: b(c)d' + #10 + #10 + '[a]');
   T(176, '[a]: b((c))d' + #10 + #10 + '[a]');
   T(177, '[a]: b(c' + #10 + '"t"' + #10 + #10 + '[a]');
   T(178, '[a]:' + #10 + 'b)c' + #10 + #10 + '[a]');
-  { HTML block vs inline HTML boundary ------------------------- }
+  { HTML block vs inline HTML boundary }
   T(179, '<!-- x -->' + #10 + '*a*');
   T(180, '<!-- x -->*a*');
   T(181, '<![CDATA[x]]>*a*');
@@ -262,7 +262,7 @@ begin
   T(185, '<!DOCTYPE html>*a*');
   T(186, '<?php ?>*a*');
   T(187, '<!-- x --><b>t</b>');
-  { GFM leak guards (CommonMark flavour must stay literal) ------
+  { GFM leak guards (CommonMark flavour must stay literal)
     G1-G4 add GFM-gated branches to the emphasis, raw-HTML, list,
     inline-delimiter and block-structure paths; these pin the CommonMark
     behaviour those branches must not touch. }
@@ -272,11 +272,11 @@ begin
   T(191, '- [ ] foo' + #10 + '- [x] bar');
   T(192, 'A proper ~strikethrough~.' + #10 + #10 + '~~two~~ ~~~three~~~ ~mismatch~~');
   T(193, '| a | b |' + #10 + '| --- | --- |' + #10 + '| c | d |');
-  { mixed documents that hit several sites at once -------------- }
+  { mixed documents that hit several sites at once }
   T(153, #10 + '<div>' + #10 + '<!-- c -->' + #10 + '<![CDATA[x]]>' + #10 + '<?y?>' + #10 + '<!z>' + #10 + '</div>' + #10 + #10 + '## Head' + #10 + #10 + '5. [a][r]' + #10 + #10 + '[r]: /u "t"');
   T(154, StringOfChar('x', 3000) + ' <b>bold</b> ' + StringOfChar('y', 3000));
   T(155, '<div>' + #10 + StringOfChar('z', 4000) + #10 + '</div>');
-  { the project's own sample document --------------------------- }
+  { the project's own sample document }
   s := '';
   if ParamCount >= 1 then
   begin

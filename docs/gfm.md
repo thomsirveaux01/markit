@@ -99,7 +99,7 @@ the page.
   code at 64 KB). No near/far procedures are declared in the unit.
 - `ClosesTableRow`'s `ParseListMarker` locals are `Integer`, not `LongInt`:
   call-by-var requires an exact type match on i8086 (16-bit Integer).
-- Shipped recipe (container, `-O2 -Os -Xm`), post-split 2026-12-09:
+- Shipped build (container, `-O2 -Os -Xm`), post-split 2026-12-09:
   `markit.exe` (CM) **233,516 B**, DGROUP **51,710 B**, STACK 0x2000 —
   md5 88be794275ddea3fae4d59521322fcf8, **byte-identical to the v0.8.0a
   build-42 release EXE**. `markitGH.exe` (GFM, `-dGFM`) **250,662 B**,
