@@ -1880,32 +1880,9 @@ begin
   KeyQueued := PWord(Ptr($0040, $001A))^ <> PWord(Ptr($0040, $001C))^;
 end;
 
-{ Ring tail/head as displayed by the /P telemetry (raw offsets inside segment
-  40; the buffer itself is normally $001E..$003D). }
-function KbTail: Word;
-begin
-  KbTail := PWord(Ptr($0040, $001A))^;
-end;
-
-function KbHead: Word;
-begin
-  KbHead := PWord(Ptr($0040, $001C))^;
-end;
-
-{ 0040:1E - kept ONLY so the telemetry can show that it is not the tail. }
-function Bda1E: Word;
-begin
-  Bda1E := PWord(Ptr($0040, $001E))^;
-end;
-
-{ /P A-B control: 0040:0049 holds the video mode and must read $03 in CGA mode 3
-  ($07 mono), so Mem[] vs Ptr()^ disagreement about one byte is visible. }
-function Bda17Mem: Byte; begin Bda17Mem := Mem[$0040:$0017]; end;
+{ /P telemetry readout of the BIOS flags byte; the Ptr()^ form is the proven
+  absolute read (fpc-dos skill: Mem[] and Ptr()^ are interchangeable). }
 function Bda17Ptr: Byte; begin Bda17Ptr := PByte(Ptr($0040, $0017))^; end;
-function Bda18Mem: Byte; begin Bda18Mem := Mem[$0040:$0018]; end;
-function Bda18Ptr: Byte; begin Bda18Ptr := PByte(Ptr($0040, $0018))^; end;
-function Bda49Mem: Byte; begin Bda49Mem := Mem[$0040:$0049]; end;
-function Bda49Ptr: Byte; begin Bda49Ptr := PByte(Ptr($0040, $0049))^; end;
 
 { Left/right Alt held, per BIOS flags 0040:17 bit 3 and 0040:18 bit 3; any poll
   that sees it bumps AltSeen, so Alt+letter proves the flag is readable. }
@@ -7017,12 +6994,6 @@ function HexB(b: Byte): string;
 const D: array[0..15] of Char = '0123456789ABCDEF';
 begin
   Result := D[b shr 4] + D[b and $0F];
-end;
-
-{ four-digit uppercase hex (keyboard ring offsets), for the telemetry line }
-function HexW(w: Word): string;
-begin
-  HexW := HexB(Hi(w)) + HexB(Lo(w));
 end;
 
 function FormatPos: string;
